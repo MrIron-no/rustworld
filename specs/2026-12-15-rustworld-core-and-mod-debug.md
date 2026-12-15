@@ -1771,7 +1771,12 @@ rm -rf /private/tmp/claude-501/s/722405987362/scratchpad/rustworld-* || true
 - **ircu3 limits as merged.** KILL and GLINE need a pseudo-user actor. Rate limits, a `channel.join` override,
   `ChannelTs` and service-to-service messages are not built. SASL queries are flooded across members (directed routing
   open), which is why RustWorld v1 refuses `sasl.answer`.
-- **Rules v7** is unreleased in ircu3. Until it ships, running on a real network requires
+- **Rules collapse ahead.** ircu3 will merge rules v1–v7 into a single v1 and remove the old-version gates. That
+  changes rules constants and the extended config encoding's version numbers, but not the `ircu3-service` API.
+  The adapter must not hard-code rules version numbers. It reads whatever "unreleased" means from ircu3
+  (`SUPPORTED_MAX_RULES` or its successor), so `allow_unreleased_rules` keeps working, or becomes a no-op, after the
+  collapse.
+- **Rules v7** is unreleased in ircu3 (until the collapse above). Until it ships, running on a real network requires
   `allow_unreleased_rules = true` and is for test networks only.
 - **ircu3 path dependency.** The ircu3 working tree at `/Users/erik/Code/ircu3` is shared with the ircu3 session. Its
   checked-out branch must be `feat/mesh-core-foundation`. If `ircu3-core` APIs change under the build, the build
