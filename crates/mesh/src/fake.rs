@@ -757,9 +757,13 @@ fn apply(
 }
 
 /// The user a confirmed introduction of `spec` adds: owned by this member, with the spec's user modes (`+i` and
-/// the replicated ones, `+o` as `pseudo_oper`: shown as an operator, no operator grant; unknown letters are ignored).
+/// the replicated ones, `+o` as `pseudo_oper`: shown as an operator, no operator grant; unknown letters are ignored),
+/// and `+z` when the spec says it is connected over TLS.
 fn pseudo_user(spec: &PseudoSpec, member_id: ServerId, stamp: Stamp) -> User {
-    let mut umodes = UserModes::default();
+    let mut umodes = UserModes {
+        tls: spec.tls,
+        ..UserModes::default()
+    };
     let mut invisible = false;
     let mut on = true;
     for c in spec.umodes.chars() {
@@ -1049,6 +1053,31 @@ mod tests {
         let plain = &state.users[&sid(SESSION_BASE + 1)];
         assert_eq!(plain.ip, "127.0.0.1");
         assert_eq!(plain.account, None);
+    }
+
+    /// An introduced user shows `+z` as its spec's `tls` says.
+    #[tokio::test]
+    async fn an_introduce_shows_tls_as_its_spec_says() {
+        let (mut handle, ctl) = fake_with(network()).await;
+        for (n, tls) in [(0, true), (1, false)] {
+            let spec = crate::types::PseudoSpec {
+                tls,
+                session: sid(SESSION_BASE + n),
+                nick: format!("Tls{n}"),
+                ident: "svc".into(),
+                host: "rw.example".into(),
+                realname: "service".into(),
+                umodes: "+i".into(),
+                ip: None,
+                account: None,
+            };
+            let id = u64::try_from(n).unwrap() + 1;
+            let (outcome, _) = act(&mut handle, id, Action::Introduce(spec)).await;
+            assert_eq!(outcome, Outcome::Confirmed);
+        }
+        let state = ctl.state();
+        assert!(state.users[&sid(SESSION_BASE)].umodes.tls);
+        assert!(!state.users[&sid(SESSION_BASE + 1)].umodes.tls);
     }
 
     #[tokio::test]

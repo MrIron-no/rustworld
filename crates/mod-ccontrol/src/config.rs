@@ -5,7 +5,7 @@
 //!
 //! `[oper_classes]` maps an oper level (`uhs`, `oper`, `admin`, `smt`, `coder`, any case) to the IRC operator class
 //! `auto_op` gives an oper of that level (see "Remote oper" in the crate documentation). A level without an entry
-//! gets the default class of the member's grant. The class names are not checked against the network here (the
+//! gets [`FALLBACK_OPER_CLASS`], which the grant then lists first, as its default. The class names are not checked against the network here (the
 //! network refuses a class the grant does not list); they only have to be one word of at most [`MAX_CLASS_NAME`]
 //! characters.
 
@@ -120,9 +120,14 @@ pub struct Config {
     /// Services account made a CODER when the oper table is empty, so a fresh install has someone to run ADDUSER.
     /// Ignored once any oper exists.
     pub bootstrap_coder: Option<String>,
-    /// The IRC operator class `auto_op` gives an oper, by level; a level without an entry gets the grant's default.
+    /// The IRC operator class `auto_op` gives an oper, by level; a level without an entry gets
+    /// [`FALLBACK_OPER_CLASS`].
     pub oper_classes: BTreeMap<Level, String>,
 }
+
+/// The class `auto_op` gives an oper whose level has no `[oper_classes]` entry: ircu3's default operator class. The
+/// grant lists it first (its default) whenever some level has no entry.
+pub const FALLBACK_OPER_CLASS: &str = "oper";
 
 fn invalid(key: &str, what: impl std::fmt::Display) -> ModuleError {
     ModuleError::Config(format!("{key}: {what}"))
@@ -169,9 +174,11 @@ fn oper_classes(raw: BTreeMap<String, String>) -> Result<BTreeMap<Level, String>
 }
 
 impl Config {
-    /// The class `auto_op` gives an oper of `level`; `None` for the grant's default.
-    pub fn oper_class(&self, level: Level) -> Option<&str> {
-        self.oper_classes.get(&level).map(String::as_str)
+    /// The class `auto_op` gives an oper of `level`: its `[oper_classes]` entry, or [`FALLBACK_OPER_CLASS`].
+    pub fn oper_class(&self, level: Level) -> &str {
+        self.oper_classes
+            .get(&level)
+            .map_or(FALLBACK_OPER_CLASS, String::as_str)
     }
 
     /// Parses and validates a config table.
@@ -533,9 +540,9 @@ bootstrap_coder = "Alice"
                 (Level::Coder, "net-admin".to_owned()),
             ])
         );
-        assert_eq!(cfg.oper_class(Level::Coder), Some("net-admin"));
-        // A level without an entry takes the grant's default class.
-        assert_eq!(cfg.oper_class(Level::Uhs), None);
+        assert_eq!(cfg.oper_class(Level::Coder), "net-admin");
+        // A level without an entry takes the fallback class.
+        assert_eq!(cfg.oper_class(Level::Uhs), FALLBACK_OPER_CLASS);
     }
 
     #[test]

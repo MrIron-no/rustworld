@@ -8,11 +8,7 @@ use rustworld_core::Scope;
 use rustworld_core::grant::{NetworkNeeds, RegistrationCheck};
 
 use crate::access::Level;
-use crate::config::Config;
-
-/// The class remote oper asks for when `[oper_classes]` names none: ircu3's default operator class. Every oper with
-/// `auto_op` then gets the grant's default class, so the grant needs one.
-pub const FALLBACK_OPER_CLASS: &str = "oper";
+use crate::config::{Config, FALLBACK_OPER_CLASS};
 
 /// Why the module needs each scope it asks for.
 const SCOPE_NOTES: [(Scope, &str); 13] = [
@@ -66,28 +62,27 @@ pub fn network_needs(config: &Config) -> NetworkNeeds {
     }
 }
 
-/// The classes `[oper_classes]` names, distinct, the lowest level's first (it becomes the grant's default, which the
-/// levels without an entry get); [`FALLBACK_OPER_CLASS`] when it names none.
+/// The classes `auto_op` asks for, distinct: [`FALLBACK_OPER_CLASS`] first (the grant's default) when some level
+/// has no `[oper_classes]` entry, then the entries' classes, the lowest level's first.
 fn oper_classes(config: &Config) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    if Level::ALL
+        .into_iter()
+        .any(|l| !config.oper_classes.contains_key(&l))
+    {
+        out.push(FALLBACK_OPER_CLASS.to_owned());
+    }
     for level in Level::ALL {
-        if let Some(class) = config.oper_class(level)
-            && !out.iter().any(|c| c == class)
-        {
+        let class = config.oper_class(level);
+        if !out.iter().any(|c| c == class) {
             out.push(class.to_owned());
         }
-    }
-    if out.is_empty() {
-        out.push(FALLBACK_OPER_CLASS.to_owned());
     }
     out
 }
 
 fn oper_classes_note(config: &Config) -> &'static str {
-    if Level::ALL
-        .into_iter()
-        .any(|l| config.oper_class(l).is_some())
-    {
+    if !config.oper_classes.is_empty() {
         "auto_op, the classes of [oper_classes]"
     } else {
         "auto_op; [oper_classes] names none, so every oper gets this default class"
@@ -139,6 +134,21 @@ msgchan = "#opers"
             "[oper_classes]\ncoder = \"net-admin\"\nadmin = \"admin\"\nsmt = \"admin\"\noper = \"oper\"\n",
         );
         assert_eq!(oper_classes(&cfg), ["oper", "admin", "net-admin"]);
+    }
+
+    #[test]
+    fn a_partial_oper_classes_puts_the_fallback_class_first() {
+        // Only CODER has a class: every other level gets the fallback, which must be the grant's default.
+        let cfg = config("[oper_classes]\ncoder = \"net-admin\"\n");
+        assert_eq!(oper_classes(&cfg), [FALLBACK_OPER_CLASS, "net-admin"]);
+        // The lowest level's class is not the fallback: the fallback still goes first.
+        let cfg = config("[oper_classes]\nuhs = \"helper\"\nadmin = \"admin\"\n");
+        assert_eq!(oper_classes(&cfg), [FALLBACK_OPER_CLASS, "helper", "admin"]);
+        // Every level has a class: no fallback.
+        let cfg = config(
+            "[oper_classes]\nuhs = \"helper\"\noper = \"local\"\nadmin = \"admin\"\nsmt = \"admin\"\ncoder = \"admin\"\n",
+        );
+        assert_eq!(oper_classes(&cfg), ["helper", "local", "admin"]);
     }
 
     #[test]

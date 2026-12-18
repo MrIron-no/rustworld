@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use argon2::{Algorithm, Argon2, Params, PasswordHasher, Version};
 use axum::Router;
@@ -9,7 +11,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::routing::get;
 use http_body_util::BodyExt;
-use rustworld_api::metrics::{CONTENT_TYPE, Render};
+use rustworld_api::metrics::{CONTENT_TYPE, MetricsLimits, Render};
 use rustworld_api::{
     Access, ApiError, ApiServer, ApiSettings, BoxFuture, CoreApi, MetricsServer, ModuleOp,
     TokenSpec,
@@ -117,6 +119,136 @@ async fn the_listener_serves_over_tcp() {
         .unwrap();
     assert_eq!(resp.status(), 200);
     assert!(resp.text().await.unwrap().contains("x 1"));
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+/// A render that counts its calls and takes `delay`, or never finishes without one.
+fn counting(delay: Option<Duration>) -> (Render, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let render: Render = Arc::new(move || {
+        let n = seen.fetch_add(1, Ordering::SeqCst) + 1;
+        Box::pin(async move {
+            match delay {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending::<()>().await,
+            }
+            format!("calls {n}\n# EOF\n")
+        })
+    });
+    (render, calls)
+}
+
+#[tokio::test]
+async fn concurrent_scrapes_share_one_render() {
+    let (render, calls) = counting(Some(Duration::from_millis(50)));
+    let app = MetricsServer::new(None, render)
+        .with_limits(MetricsLimits {
+            cache_ttl: Duration::from_millis(300),
+            ..MetricsLimits::default()
+        })
+        .router();
+    let mut scrapes = tokio::task::JoinSet::new();
+    for _ in 0..5 {
+        let app = app.clone();
+        scrapes.spawn(async move { send(&app, Method::GET, "/metrics", None).await });
+    }
+    while let Some(r) = scrapes.join_next().await {
+        let (status, _, body) = r.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "calls 1\n# EOF\n");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // Once the cached body is older than its lifetime the next scrape renders again.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (_, _, body) = send(&app, Method::GET, "/metrics", None).await;
+    assert_eq!(body, "calls 2\n# EOF\n");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_cached_body_still_needs_the_token() {
+    let (render, calls) = counting(Some(Duration::ZERO));
+    let app = MetricsServer::new(Some(hash("scrape")), render).router();
+    let (status, _, _) = send(&app, Method::GET, "/metrics", Some("scrape")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = send(&app, Method::GET, "/metrics", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!body.contains("calls"), "{body}");
+    let (status, _, _) = send(&app, Method::GET, "/metrics", Some("wrong")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn requests_past_the_concurrency_limit_are_refused() {
+    let (render, calls) = counting(None);
+    let app = MetricsServer::new(None, render)
+        .with_limits(MetricsLimits {
+            max_concurrent: 2,
+            ..MetricsLimits::default()
+        })
+        .router();
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let app = app.clone();
+        held.push(tokio::spawn(async move {
+            send(&app, Method::GET, "/metrics", None).await
+        }));
+    }
+    while calls.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // Let the second request reach the cache too.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let (status, _, body) = send(&app, Method::GET, "/metrics", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("busy"), "{body}");
+    for h in held {
+        h.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_past_its_timeout_is_answered_503() {
+    let (render, _) = counting(None);
+    let app = MetricsServer::new(None, render)
+        .with_limits(MetricsLimits {
+            request_timeout: Duration::from_secs(3),
+            ..MetricsLimits::default()
+        })
+        .router();
+    let (status, _, body) = send(&app, Method::GET, "/metrics", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("timeout"), "{body}");
+}
+
+#[tokio::test]
+async fn a_connection_that_never_finishes_its_headers_is_closed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = MetricsServer::new(None, render())
+        .with_limits(MetricsLimits {
+            header_read_timeout: Duration::from_millis(200),
+            ..MetricsLimits::default()
+        })
+        .serve_listener(listener, async move {
+            let _ = stopped.await;
+        })
+        .unwrap();
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(b"GET /metrics HTTP/1.1\r\nHost: x\r\n")
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), conn.read_to_end(&mut rest))
+        .await
+        .expect("the server closes the connection")
+        .ok();
+    assert!(!String::from_utf8_lossy(&rest).contains("200 OK"));
     stop.send(()).unwrap();
     task.await.unwrap().unwrap();
 }

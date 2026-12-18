@@ -47,7 +47,7 @@ use rustworld_core::{
 use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, SessionId, State};
 use rustworld_util::command::AccountGate;
 
-use crate::commands::{CloneSettings, Clones, CtxNet, Followed};
+use crate::commands::{CloneSettings, Clones, CtxNet, Followed, InFlight};
 pub use crate::config::Config;
 use crate::timers::Timers;
 
@@ -153,6 +153,7 @@ pub struct Cloner {
     timers: Timers,
     rng: StdRng,
     refusals: Refusals,
+    in_flight: InFlight,
 }
 
 impl Cloner {
@@ -170,6 +171,7 @@ impl Cloner {
             timers: Timers::new(),
             rng: random::rng(seed),
             refusals: Refusals::default(),
+            in_flight: InFlight::default(),
         }
     }
 
@@ -209,6 +211,7 @@ impl Cloner {
             ctx,
             msg: Some(msg),
             state,
+            in_flight: Some(&mut self.in_flight),
         };
         commands::run(&mut self.clones, self.cfg.max_clones, &mut net, &msg.text);
     }
@@ -251,6 +254,7 @@ impl Cloner {
                 ctx,
                 msg: None,
                 state,
+                in_flight: None,
             },
             session,
             settings,
@@ -288,6 +292,7 @@ impl Cloner {
             ctx,
             msg: None,
             state,
+            in_flight: Some(&mut self.in_flight),
         };
         let t = self
             .timers
@@ -365,6 +370,9 @@ impl Module for Cloner {
                 NetEvent::Timer { id } if self.timers.fired(*id) => self.tick(ctx, &d.snapshot),
                 NetEvent::Shutdown { .. } => self.timers.stop(ctx),
                 NetEvent::Ready => self.reconcile_now(ctx),
+                NetEvent::PacedDone { id, .. } => self.in_flight.ended(*id),
+                // A recovery: a `PacedDone` may have been lost on the way.
+                NetEvent::Resync => self.in_flight.clear(),
                 NetEvent::LinkLost { .. } => self.clones.link_lost(),
                 _ => {}
             }
@@ -387,3 +395,5 @@ impl Module for Cloner {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bulk;

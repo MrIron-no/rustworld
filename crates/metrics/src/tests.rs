@@ -440,3 +440,34 @@ fn user_pool_families_count_by_instance_kind_and_reason() {
         assert!(text.contains(line), "{line} in {text}");
     }
 }
+
+#[test]
+fn concurrent_renders_each_encode_their_own_view() {
+    let m = metrics();
+    // Both renders meet in the network source, inside their encoding, so each has handed over its view before
+    // either reads one.
+    let meet = Arc::new(std::sync::Barrier::new(2));
+    let gate = Arc::clone(&meet);
+    m.set_network_source(move || {
+        gate.wait();
+        NetworkSize::default()
+    });
+    let view = |instance: &str| ScrapeView {
+        modules: vec![ModuleView {
+            instance: instance.into(),
+            kind: "debug".into(),
+            state: "running",
+            ..ModuleView::default()
+        }],
+        ..ScrapeView::default()
+    };
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| m.render(view("alpha")));
+        let b = s.spawn(|| m.render(view("beta")));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(a.contains(r#"instance="alpha""#), "{a}");
+    assert!(!a.contains(r#"instance="beta""#), "{a}");
+    assert!(b.contains(r#"instance="beta""#), "{b}");
+    assert!(!b.contains(r#"instance="alpha""#), "{b}");
+}

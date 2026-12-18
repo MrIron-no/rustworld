@@ -778,6 +778,29 @@ mod tests {
         assert_eq!(spec.ip_text(), "2001:db8::7");
     }
 
+    /// A spec handed over by a RustWorld from before `tls` reads as connected over TLS.
+    #[test]
+    fn a_spec_handed_over_without_tls_reads_as_tls() {
+        let spec = PseudoSpec {
+            tls: false,
+            session: s(1),
+            nick: "n".into(),
+            ident: "i".into(),
+            host: "h".into(),
+            realname: "r".into(),
+            umodes: String::new(),
+            ip: None,
+            account: None,
+        };
+        let mut json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(
+            json.as_object_mut().unwrap().remove("tls"),
+            Some(false.into())
+        );
+        let read: PseudoSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(read, PseudoSpec { tls: true, ..spec });
+    }
+
     /// Text with every character `sanitised` replaces.
     const DIRTY: &str = "a\rb\nc\0d";
     const CLEAN: &str = "a b c d";

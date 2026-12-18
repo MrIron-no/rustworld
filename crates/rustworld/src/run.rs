@@ -118,7 +118,7 @@ pub fn check_config(path: &Path) -> anyhow::Result<()> {
     for warning in config::warnings(&loaded.core)
         .into_iter()
         .chain(config::log_sink_warnings(&loaded.core, &declared))
-        .chain(config::file_warnings(path, euid))
+        .chain(config::file_warnings(&loaded, path, euid))
     {
         eprintln!("warning: {warning}");
     }

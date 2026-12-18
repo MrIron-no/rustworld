@@ -40,6 +40,8 @@ stop() {
     exit 0
 }
 trap stop TERM
+trap 'echo "HUP $me" >> "$FAKE_DIR/signals"' HUP
+trap 'echo "USR2 $me" >> "$FAKE_DIR/signals"' USR2
 case "$mode" in
     upgrade | upgrade-crash)
         FAKE_SUCCESSOR=1 "$0" "$@" &
@@ -221,6 +223,41 @@ fn a_clean_stop_exits_0_and_ctl_processes_are_not_daemons() {
         );
         let _ = ctl.kill();
         let _ = ctl.wait();
+    }
+}
+
+/// `docker kill --signal HUP` (rehash) and `--signal USR2` (hot upgrade) reach the daemon in the pidfile, once each,
+/// and neither stops it or the entry point; a stop afterwards still exits 0.
+#[test]
+fn hup_and_usr2_reach_the_daemon() {
+    for shell in shells() {
+        let s = Setup::new(&shell, "serve");
+        let mut entry = s.start(&[]);
+        let daemon = until("daemon started", || {
+            let pid = std::fs::read_to_string(s.pidfile()).ok()?;
+            Some(pid.trim().to_owned()).filter(|p| !p.is_empty())
+        });
+        kill(&entry.id().to_string(), "-HUP");
+        until("HUP forwarded", || {
+            s.read("signals").contains("HUP").then_some(())
+        });
+        kill(&entry.id().to_string(), "-USR2");
+        until("USR2 forwarded", || {
+            s.read("signals").contains("USR2").then_some(())
+        });
+        assert_eq!(
+            s.read("signals"),
+            format!("HUP {daemon}\nUSR2 {daemon}\n"),
+            "{shell}"
+        );
+        assert!(alive(&daemon), "{shell}: the daemon was stopped");
+        assert_eq!(
+            entry.try_wait().unwrap(),
+            None,
+            "{shell}: the entry point ended"
+        );
+        kill(&entry.id().to_string(), "-TERM");
+        assert_eq!(exit_code(&mut entry), Some(0), "{shell}");
     }
 }
 

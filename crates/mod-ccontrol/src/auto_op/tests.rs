@@ -302,8 +302,8 @@ async fn ready_opers_the_auto_op_opers_present_with_the_class_of_their_level() {
         [
             (sid(1), oper_as(Some("admin"))),
             (sid(2), oper_as(Some("oper"))),
-            // UHS has no entry: the grant's default.
-            (sid(3), oper_as(None)),
+            // UHS has no entry: the fallback class.
+            (sid(3), oper_as(Some("oper"))),
         ]
     );
     // A resync before the outcomes asks nothing twice.
@@ -370,7 +370,7 @@ async fn operators_suspended_opers_and_users_without_accounts_are_left_alone() {
     h.tables.opers.get_mut("bob").unwrap().suspended_until = Some(i64::MAX);
     h.deliver(NetEvent::Ready);
     // alice and ann are operators already (OPER, another service), bob is suspended, carol has no account.
-    assert_eq!(h.modes(), [(sid(3), oper_as(None))]);
+    assert_eq!(h.modes(), [(sid(3), oper_as(Some("oper")))]);
 }
 
 #[tokio::test]
@@ -394,9 +394,9 @@ async fn a_level_change_re_classes_a_user_it_opered() {
     // Another change to a level of the same class changes nothing.
     h.change_oper("bob", |o| o.level = Level::Smt.as_i16());
     assert!(h.modes().is_empty());
-    // To a level without an entry: the grant's default, `oper`.
+    // To a level without an entry: the fallback class, `oper`.
     h.change_oper("bob", |o| o.level = Level::Uhs.as_i16());
-    assert_eq!(h.modes(), [(sid(2), oper_as(None))]);
+    assert_eq!(h.modes(), [(sid(2), oper_as(Some("oper")))]);
 }
 
 /// Opers `alice` (session 1) and confirms it.
@@ -509,7 +509,10 @@ async fn a_reload_recognises_its_own_grants_from_the_network() {
     // Not opered again; bob and uma are.
     assert_eq!(
         h.modes(),
-        [(sid(2), oper_as(Some("oper"))), (sid(3), oper_as(None))]
+        [
+            (sid(2), oper_as(Some("oper"))),
+            (sid(3), oper_as(Some("oper")))
+        ]
     );
     h.change_oper("alice", |o| o.auto_op = false);
     assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
@@ -669,4 +672,163 @@ async fn without_a_network_config_it_goes_by_the_sessions_it_opered() {
     h.change_oper("dave", |o| o.auto_op = false);
     h.change_oper("alice", |o| o.auto_op = false);
     assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
+}
+
+/// Connects `alice` (session 1), whose `+o` is left awaiting its outcome; returns the act.
+fn alice_oper_pending() -> (Harness, (ActionId, SessionId, UserOpMode)) {
+    let mut h = Harness::new(users().build());
+    h.deliver(NetEvent::UserConnected {
+        session: sid(1),
+        nick: "alice".into(),
+    });
+    let mut acts = h.acts();
+    assert_eq!(acts.len(), 1);
+    (h, acts.remove(0))
+}
+
+#[tokio::test]
+async fn a_logout_while_the_oper_is_in_flight_deopers_once_it_is_confirmed() {
+    let (mut h, (id, target, mode)) = alice_oper_pending();
+    h.set_account(1, None);
+    assert!(h.modes().is_empty());
+    h.answer(id, target, &mode, Outcome::Confirmed);
+    assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
+}
+
+#[tokio::test]
+async fn an_oper_removed_while_its_oper_is_in_flight_is_deopered_once_it_is_confirmed() {
+    let (mut h, (id, target, mode)) = alice_oper_pending();
+    h.tables.opers.remove("alice");
+    h.deliver(NetEvent::Timer { id: 1 });
+    assert!(h.modes().is_empty());
+    h.answer(id, target, &mode, Outcome::Confirmed);
+    assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
+}
+
+#[tokio::test]
+async fn a_logout_while_a_re_class_is_in_flight_deopers_once_it_is_refused() {
+    let mut h = alice_opered();
+    h.change_oper("alice", |o| o.level = Level::Oper.as_i16());
+    let acts = h.acts();
+    assert_eq!(acts.len(), 1);
+    h.set_account(1, None);
+    assert!(h.modes().is_empty());
+    for (id, target, mode) in acts {
+        h.answer(id, target, &mode, Outcome::Refused("no".into()));
+    }
+    assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
+}
+
+#[tokio::test]
+async fn a_refused_deoper_is_not_asked_again_at_once() {
+    let mut h = alice_opered();
+    h.set_account(1, None);
+    for (id, target, mode) in h.acts() {
+        h.answer(id, target, &mode, Outcome::Refused("no".into()));
+    }
+    assert!(h.modes().is_empty());
+}
+
+#[tokio::test]
+async fn a_timed_out_oper_is_sent_again() {
+    let (mut h, (id, target, mode)) = alice_oper_pending();
+    h.answer(id, target, &mode, Outcome::TimedOut);
+    assert_eq!(h.modes(), [(sid(1), oper_as(Some("admin")))]);
+    assert_eq!(lock_wanted(&h.auto.wanted).len(), 1);
+}
+
+#[tokio::test]
+async fn a_timed_out_oper_after_a_logout_is_not_sent_again() {
+    let (mut h, (id, target, mode)) = alice_oper_pending();
+    h.set_account(1, None);
+    h.answer(id, target, &mode, Outcome::TimedOut);
+    assert!(h.modes().is_empty());
+    assert!(h.auto.opered.is_empty());
+}
+
+#[tokio::test]
+async fn a_timed_out_deoper_is_sent_again() {
+    let mut h = alice_opered();
+    h.set_account(1, None);
+    for (id, target, mode) in h.acts() {
+        h.answer(id, target, &mode, Outcome::TimedOut);
+    }
+    assert_eq!(h.modes(), [(sid(1), UserOpMode::Deoper)]);
+}
+
+#[tokio::test]
+async fn with_only_coder_classed_the_other_levels_get_the_fallback_class() {
+    // The grant `rustworld grant` prints for this config: the fallback first, then the configured class.
+    let state = users()
+        .netconfig(netconfig(&[GrantScope::UserOpmode], &["oper", "net-admin"]))
+        .build();
+    let mut h = Harness::new(state);
+    h.config = Config::parse(
+        &toml::from_str(&CONFIG.replace(
+            "[oper_classes]\noper = \"oper\"\nadmin = \"admin\"\nsmt = \"admin\"\ncoder = \"admin\"",
+            "[oper_classes]\ncoder = \"net-admin\"",
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    h.deliver(NetEvent::Ready);
+    assert_eq!(
+        h.modes(),
+        [
+            (sid(1), oper_as(Some("net-admin"))),
+            (sid(2), oper_as(Some(crate::config::FALLBACK_OPER_CLASS))),
+            (sid(3), oper_as(Some(crate::config::FALLBACK_OPER_CLASS))),
+        ]
+    );
+}
+
+/// A class the network grant does not list is not asked for: one WARN names it, and levels whose class the grant
+/// lists are still opered.
+#[tokio::test]
+async fn a_class_the_grant_lacks_is_not_asked_for_and_warned_once() {
+    let state = users()
+        .netconfig(netconfig(&[GrantScope::UserOpmode], &["admin"]))
+        .build();
+    let mut h = Harness::new(state);
+    h.deliver(NetEvent::Ready);
+    // alice (CODER) maps to admin; bob (OPER) and uma (UHS, unmapped) ask for oper, which the grant lacks.
+    assert_eq!(h.modes(), [(sid(1), oper_as(Some("admin")))]);
+    h.deliver(NetEvent::Resync);
+    assert!(h.modes().is_empty());
+    let warnings: Vec<String> = h
+        .logs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(l, m)| *l == tracing::Level::WARN && m.contains("do not list oper"))
+        .map(|(_, m)| m.clone())
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+/// A user opered with one class whose level changes to a class the grant lacks is deopered, not left with the old
+/// (higher) class; it is not opered again at that level.
+#[tokio::test]
+async fn a_demotion_to_a_class_the_grant_lacks_deopers() {
+    let state = users()
+        .netconfig(netconfig(&[GrantScope::UserOpmode], &["admin"]))
+        .build();
+    let mut h = Harness::new(state);
+    h.deliver(NetEvent::UserConnected {
+        session: sid(1),
+        nick: "alice".into(),
+    });
+    assert_eq!(h.confirm_all(), [(sid(1), oper_as(Some("admin")))]);
+    h.logs();
+    // alice drops to UHS: no entry, so `oper`, which the grant lacks.
+    h.change_oper("alice", |o| o.level = Level::Uhs.as_i16());
+    assert_eq!(h.confirm_all(), [(sid(1), UserOpMode::Deoper)]);
+    assert!(
+        h.logs()
+            .iter()
+            .any(|(_, l)| l.contains("REMOTE DEOPER (-o): class oper not granted")),
+        "no deoper line"
+    );
+    h.deliver(NetEvent::Resync);
+    assert!(h.modes().is_empty());
 }

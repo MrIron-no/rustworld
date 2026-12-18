@@ -17,6 +17,7 @@ blake3.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 axum-server.workspace = true
+hyper-util.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]

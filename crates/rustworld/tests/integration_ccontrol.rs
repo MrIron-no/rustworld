@@ -1519,31 +1519,27 @@ async fn auto_op_opers_on_login_with_the_class_of_the_level_and_deopers_when_swi
     })
     .await;
 
-    // bob's level maps to a class the grant does not list: refused, logged once.
+    // bob's level maps to a class the grant does not list: never asked for, and a WARN names it once.
     connect(&env, 3, "bob", "bob");
     connect(&env, 4, "bob2", "bob");
-    env.wait_channel_line(MSGCHAN, "the refusal", |l| {
-        l.contains("auto_op: +o netadmin refused") && l.contains("operator class not granted")
+    env.wait_channel_line(MSGCHAN, "the warning", |l| {
+        l.contains("auto_op: the network grant's oper_classes do not list netadmin")
     })
     .await;
-    until_secs(20, "both of bob's clients asked", || {
-        env.actions()
-            .iter()
-            .filter(|a| {
-                matches!(a, Action::UserOpMode { target, .. } if *target == sid(3) || *target == sid(4))
-            })
-            .count()
-            == 2
-    })
-    .await;
-    // The module handles events in order: once a later command is answered, both outcomes were handled.
+    // The module handles events in order: once a later command is answered, both connects were handled.
     env.alice("HELP").await;
     assert_eq!(
         env.channel_lines(MSGCHAN)
             .iter()
-            .filter(|l| l.contains("auto_op: +o netadmin refused"))
+            .filter(|l| l.contains("do not list netadmin"))
             .count(),
         1
+    );
+    assert!(
+        !env.actions().iter().any(|a| {
+            matches!(a, Action::UserOpMode { target, .. } if *target == sid(3) || *target == sid(4))
+        }),
+        "a class the grant lacks was asked for"
     );
     assert_eq!(grant_of(&env, 3), None);
 

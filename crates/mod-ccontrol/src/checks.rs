@@ -40,6 +40,7 @@ use tracing::Level;
 
 use crate::config::Config;
 use crate::limits::{self, Limits};
+use crate::own::UnknownMember;
 use crate::store::{Snapshot, Store};
 
 /// The state of the registration-check path (see the module documentation).
@@ -53,6 +54,8 @@ pub struct Checks {
     evaluated: BTreeSet<SessionId>,
     /// When the instance was loaded (unix ms): users connected before it are not evaluated at a `Resync`.
     loaded_ms: u64,
+    /// The warning that this member is not in the network config, so its own users cannot be told apart.
+    unknown_member: UnknownMember,
 }
 
 /// [`Checks`] shared between the runner and the module task. The lock is only held for synchronous work, never across
@@ -154,7 +157,7 @@ impl Checks {
         if !self.evaluated.insert(session) {
             return;
         }
-        if own_user(ctx, session) {
+        if self.own_user(ctx, session) {
             return;
         }
         self.limits.handle_connect(
@@ -169,17 +172,68 @@ impl Checks {
             },
         );
     }
+
+    /// Whether `session` is a user of this member's own server: a module's pseudo-user or a pool user (mod.cloner's
+    /// clones). They are not clients and are never held to the connection limits: they share the member's address,
+    /// so counting them would G-line that address, and with it the member's own services. GNUWorld's services stay
+    /// out the same way, by their IP of 0.0.0.0. Unknown (`false`, with a warning once) while the network config does
+    /// not name this member.
+    fn own_user(&mut self, ctx: &Ctx, session: SessionId) -> bool {
+        let Some(own) = self.unknown_member.own_server(
+            ctx,
+            "holding this member's own pseudo-users and clones to the connection limits",
+        ) else {
+            return false;
+        };
+        ctx.net()
+            .user(session)
+            .is_some_and(|u| u.owner.server == own)
+    }
 }
 
-/// Whether `session` is a user of this member's own server: a module's pseudo-user or a pool user (mod.cloner's
-/// clones). They are not clients and are never held to the connection limits: they share the member's address, so
-/// counting them would G-line that address, and with it the member's own services. GNUWorld's services stay out the
-/// same way, by their IP of 0.0.0.0. Unknown while the network config does not name this member.
-fn own_user(ctx: &Ctx, session: SessionId) -> bool {
-    let Some(own) = crate::operchan::own_server(ctx) else {
-        return false;
-    };
-    ctx.net()
-        .user(session)
-        .is_some_and(|u| u.owner.server == own)
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::RwLock;
+
+    use rustworld_core::CtxParts;
+    use rustworld_mesh::testkit::StateBuilder;
+
+    use super::*;
+
+    /// While the network config does not name this member, its own users cannot be told apart: a connect says so
+    /// once, and the user is evaluated like any other.
+    #[test]
+    fn a_connect_while_this_member_is_unknown_warns() {
+        let net = StateBuilder::new()
+            .user(1, "a", "a", "a.example", "10.0.0.1")
+            .build();
+        let (mut parts, _rx) = CtxParts::for_test("ccontrol");
+        parts.snapshot = Arc::new(RwLock::new(Arc::new(net)));
+        let ctx = Ctx::new(parts);
+        let mut checks = Checks::default();
+        checks.set_tables(Arc::new(Snapshot::default()));
+        let connected = NetEvent::UserConnected {
+            session: SessionId(1),
+            nick: "a".to_owned(),
+        };
+        let config = Config::parse(
+            &toml::from_str(
+                r##"
+nick = "uworld"
+ident = "uworld"
+host = "uworld.example.net"
+realname = "Oper services"
+channels = ["#opers"]
+msgchan = "#opers"
+limitschan = "#opers"
+"##,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        checks.handle(&ctx, &connected, &ctx.snapshot(), &config);
+        assert!(checks.unknown_member.warned());
+        assert!(checks.evaluated.contains(&SessionId(1)));
+    }
 }

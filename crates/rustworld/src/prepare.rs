@@ -62,6 +62,17 @@ fn plain_http_warning(bind: &str, tls: bool) -> Option<String> {
     })
 }
 
+/// The ERROR to log when the metrics listener's task has ended with `result`: none for a clean stop.
+fn metrics_end_error(
+    result: Result<std::io::Result<()>, tokio::task::JoinError>,
+) -> Option<String> {
+    match result {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("metrics listener stopped: {e}")),
+        Err(e) => Some(format!("metrics listener task failed: {e}")),
+    }
+}
+
 /// The modules compiled into the binary, by kind.
 pub fn registry() -> Registry {
     let mut registry = Registry::new();
@@ -126,7 +137,7 @@ pub async fn prepare(path: &Path, bootstrap: Option<SeedWait<'_>>) -> anyhow::Re
     {
         tracing::warn!(target: TARGET, "{}: {warning}", path.display());
     }
-    for warning in config::file_warnings(path, ircu3_platform::effective_uid()) {
+    for warning in config::file_warnings(&loaded, path, ircu3_platform::effective_uid()) {
         tracing::warn!(target: TARGET, "{warning}");
     }
 
@@ -301,11 +312,16 @@ impl Prepared {
             })
             .context("cannot start the API")?;
         if let (Some(server), Some(listener)) = (&metrics_server, metrics_listener) {
-            server
+            let task = server
                 .serve_listener(listener, async move {
                     let _ = metrics_stop_rx.wait_for(|stop| *stop).await;
                 })
                 .context("cannot start the metrics listener")?;
+            tokio::spawn(async move {
+                if let Some(error) = metrics_end_error(task.await) {
+                    tracing::error!(target: API_TARGET, "{error}");
+                }
+            });
         }
 
         // IRC log sinks, one task each so every sink keeps its own rate.
@@ -697,6 +713,21 @@ mod tests {
         assert!(warning("localhost:8095").is_some());
         // TLS: never warned.
         assert_eq!(plain_http_warning("0.0.0.0:8095", true), None);
+    }
+
+    #[tokio::test]
+    async fn a_metrics_listener_that_ends_with_an_error_is_reported() {
+        assert_eq!(metrics_end_error(Ok(Ok(()))), None);
+        let failed = metrics_end_error(Ok(Err(std::io::Error::other("accept failed"))));
+        assert_eq!(
+            failed.as_deref(),
+            Some("metrics listener stopped: accept failed")
+        );
+        let panicked = tokio::spawn(async { panic!("boom") })
+            .await
+            .map(|()| Ok(()));
+        let text = metrics_end_error(panicked).unwrap();
+        assert!(text.starts_with("metrics listener task failed: "), "{text}");
     }
 
     #[test]

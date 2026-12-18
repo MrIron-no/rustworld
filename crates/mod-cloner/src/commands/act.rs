@@ -8,7 +8,16 @@ use rustworld_util::join::join_allowed;
 use super::clones::{Clones, DelayedJoin};
 use rustworld_util::command::is_numeric;
 
-use super::{Net, action_text, digits, with_channel_prefix};
+use super::{BULK_BUSY, Net, action_text, digits, with_channel_prefix};
+
+/// Whether a bulk command must wait for the batch still being sent ([`Net::bulk_running`]); if so, says so.
+fn bulk_refused(net: &mut dyn Net) -> bool {
+    let running = net.bulk_running();
+    if running {
+        net.reply(BULK_BUSY);
+    }
+    running
+}
 
 /// The channel named `name` in `state`.
 fn find_channel<'a>(state: &'a State, name: &str) -> Option<&'a Channel> {
@@ -119,6 +128,9 @@ pub(super) fn join(clones: &mut Clones, net: &mut dyn Net, command: &str, st: &T
         return;
     }
 
+    if bulk_refused(net) {
+        return;
+    }
     let joined = join_clones(clones, net, total, &channel);
     net.reply(&format!("Done. {joined} clones joined."));
 }
@@ -142,6 +154,9 @@ pub(super) fn part(clones: &mut Clones, net: &mut dyn Net, command: &str, st: &T
         .copied()
         .filter(|s| chan.members.contains_key(s))
         .collect();
+    if bulk_refused(net) {
+        return;
+    }
 
     let mut n = 0;
     let mut pos_reason = 2;
@@ -250,6 +265,9 @@ pub(super) fn say(clones: &Clones, net: &mut dyn Net, command: &str, st: &Tokens
             }
         }
     };
+    if bulk_refused(net) {
+        return;
+    }
     let (kind, text) = match how {
         Say::Message => (MsgKind::Privmsg, text.to_owned()),
         Say::Action => (MsgKind::Privmsg, action_text(text)),

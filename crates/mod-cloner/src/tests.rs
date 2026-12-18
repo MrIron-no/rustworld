@@ -17,14 +17,14 @@ use tracing_subscriber::{Layer, Registry};
 use super::*;
 
 /// The pseudo-user's session.
-const ME: u128 = 0x10;
+pub(super) const ME: u128 = 0x10;
 /// The sender's session.
-const USER: u128 = 0x20;
+pub(super) const USER: u128 = 0x20;
 
 const LISTS: &str =
     "fakehost = [\"clone.example\"]\nfakeuser = [\"bill\"]\nfakeaccount = [\"rwclone1\"]\n";
 
-fn table(extra: &str) -> toml::Table {
+pub(super) fn table(extra: &str) -> toml::Table {
     toml::from_str(&format!("{LISTS}{extra}")).unwrap()
 }
 
@@ -32,7 +32,7 @@ fn access(extra: &str) -> Access {
     Access::new(&Config::parse(&table(extra)).unwrap())
 }
 
-fn state(oper: bool) -> State {
+pub(super) fn state(oper: bool) -> State {
     let b = StateBuilder::new().user(USER, "someone", "some", "host.example", "10.0.0.1");
     if oper { b.oper(USER, "oper") } else { b }.build()
 }
@@ -132,7 +132,7 @@ fn ctx() -> (Ctx, mpsc::Receiver<HostRequest>) {
     (Ctx::new(parts), rx)
 }
 
-async fn run(m: &mut Cloner, ctx: &Ctx, state: State, msg: InboundMessage) {
+pub(super) async fn run(m: &mut Cloner, ctx: &Ctx, state: State, msg: InboundMessage) {
     let d = Delivery {
         event: NetEvent::Message(msg),
         snapshot: Arc::new(state),
@@ -160,7 +160,7 @@ async fn ignored_messages_get_no_reply() {
 }
 
 /// The texts of the replies the host was sent.
-fn replies(rx: &mut mpsc::Receiver<HostRequest>) -> Vec<String> {
+pub(super) fn replies(rx: &mut mpsc::Receiver<HostRequest>) -> Vec<String> {
     let mut out = Vec::new();
     while let Ok(req) = rx.try_recv() {
         if let HostRequest::Submit {
@@ -181,7 +181,7 @@ fn replies(rx: &mut mpsc::Receiver<HostRequest>) -> Vec<String> {
 }
 
 /// A command from `MrIron` to the pseudo-user.
-fn cmd(text: &str) -> InboundMessage {
+pub(super) fn cmd(text: &str) -> InboundMessage {
     message(
         Some("MrIron"),
         InboundTarget::Pseudo(SessionId(ME)),
@@ -213,7 +213,7 @@ async fn accepted_commands_are_answered() {
     assert_eq!(m.clones().total(), 0);
 }
 
-fn deliver(event: NetEvent, state: State) -> Delivery {
+pub(super) fn deliver(event: NetEvent, state: State) -> Delivery {
     Delivery {
         event,
         snapshot: Arc::new(state),
@@ -222,7 +222,7 @@ fn deliver(event: NetEvent, state: State) -> Delivery {
 }
 
 /// Delivers `event` with an empty state.
-async fn event(m: &mut Cloner, ctx: &Ctx, event: NetEvent) {
+pub(super) async fn event(m: &mut Cloner, ctx: &Ctx, event: NetEvent) {
     m.handle(ctx, deliver(event, State::new())).await.unwrap();
 }
 
@@ -669,14 +669,25 @@ async fn bulk_commands_do_not_flood_the_host_queue() {
             .iter()
             .filter_map(|r| match r {
                 HostRequest::SubmitPaced {
+                    id,
                     actions,
                     per_interval,
                     ..
-                } => Some((actions.len(), *per_interval)),
+                } => Some((*id, actions.len(), *per_interval)),
                 _ => None,
             })
             .collect();
-        assert_eq!(paced, [(4096, commands::BULK_BURST)], "{kind}");
+        let [(id, len, per_interval)] = paced[..] else {
+            panic!("{kind}: {paced:?}");
+        };
+        assert_eq!((len, per_interval), (4096, commands::BULK_BURST), "{kind}");
+        // The next bulk command waits for this batch to end.
+        let done = NetEvent::PacedDone {
+            id,
+            sent: len,
+            cancelled: false,
+        };
+        m.handle(&ctx, deliver(done, net.clone())).await.unwrap();
         assert!(reqs.len() <= 2, "{kind}: {} requests", reqs.len());
         // Another module's request still finds room.
         other.set_timer(std::time::Duration::from_secs(1)).unwrap();

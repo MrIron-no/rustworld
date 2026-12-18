@@ -2368,6 +2368,7 @@ dependencies = [
  "axum-server",
  "blake3",
  "http-body-util",
+ "hyper-util",
  "rcgen",
  "reqwest",
  "rustls",

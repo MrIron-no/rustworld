@@ -129,7 +129,7 @@ fn bad_core_tables_are_errors_naming_the_module_file_and_key() {
         (
             "[core]\ndatabase = \"nope\"\n",
             "core.database",
-            "unknown database \"nope\"",
+            "names no [database.*] pool",
         ),
         (
             "[core]\ndatabase = 3\n",
@@ -179,6 +179,15 @@ fn database_errors_do_not_echo_the_url() {
     let (_, _, message) =
         invalid("[core.database]\nurl = \"postgres://u:s3cr3t@h/db\"\nmax_connections = \"x\"\n");
     assert!(!message.contains("s3cr3t"), "{message}");
+}
+
+#[test]
+fn a_url_given_as_a_shared_pool_name_is_not_echoed() {
+    let (_, key, message) = invalid("[core]\ndatabase = \"postgres://u:s3cr3t@h/db\"\n");
+    assert_eq!(key, "core.database");
+    assert!(!message.contains("s3cr3t"), "{message}");
+    assert!(!message.contains("postgres://"), "{message}");
+    assert!(message.contains("names no [database.*] pool"), "{message}");
 }
 
 #[test]

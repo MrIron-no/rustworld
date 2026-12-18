@@ -26,7 +26,7 @@ are errors. Only `permit_user` and `allow_opers` change on `reload-config`; the 
 | `umodes` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
 | `permit_user` | none | Accounts allowed to use the module, compared case-insensitively |
 | `allow_opers` | `true` | Whether IRC operators may use it too |
-| `fakehost` | required | Hosts the clones take, at least one, each a valid hostname or IP address. A host that is an IP address is also the clone's address; with a name the clone gets a random IPv4 address, as in GNUWorld, so the clones of one load do not all count against one address in connection limits |
+| `fakehost` | required | Hosts the clones take, at least one, each a valid hostname or IP address. A host that is an IP address is also the clone's address; with a name the clone gets a random IPv4 address, as in GNUWorld, so the clones of one load do not all count against one address in connection limits. The random addresses are drawn from 198.18.0.0/15, the benchmarking range (RFC 2544), so clones never share a limit group with real users and a G-line on their addresses hits no real range |
 | `fakeuser` | required | Idents the clones take, at least one |
 | `fakeaccount` | required | Accounts `-r` logs clones in to, at least one, each at most 12 characters ircu3 accepts. None may be in `permit_user` |
 | `clonedescription` | `This is a clone, this is only a clone...` | The clones' real name |
@@ -161,8 +161,10 @@ member), the module's own pseudo-user, or one of its clones.
 - **PART's reason** comes after the optional count: `PART <#channel> [# of clones] [reason]`.
 - **The SAYALL family refuses** services, the module's own clones and `+k` users as nick targets: the clones are logged
   in to accounts, and a service that trusts accounts would take their messages for the account owners'.
-- **Bulk actions are paced:** 256 per 100 ms, and the module's batches go one after the other, so several bulk
-  commands in a row do not add up to a faster rate.
+- **Bulk actions are paced:** 256 per 100 ms, one batch at a time. While the module's last batch is still being
+  sent, JOIN, PART and the SAYALL family reply `A bulk action is still running; try again when it has finished.` and
+  do nothing, so bulk commands in a row do not add up to a faster rate. A batch whose end the module never hears of
+  stops counting a minute after it should have finished, or at once when the module resyncs.
 - **Refused clones are retried.** A clone the core refuses (a nick in use, say) is queued again, twice at most, then
   dropped. The refusals are logged at WARN, once per second.
 - **QUIT `n` quits fewer** when some of the first `n` clones are no longer the core's, and the reply counts the ones

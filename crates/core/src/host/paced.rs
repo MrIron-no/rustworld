@@ -10,10 +10,6 @@
 //!   `PacedTick`. The ticks come from a small pacing task per batch that sleeps on a `tokio::time` interval and only
 //!   ever sends into the host request queue: the host itself never waits. A cancel wakes the pacing task early so the
 //!   `PacedDone` follows promptly;
-//! - a load's batches go **one after the other**: only its oldest batch sends rounds, and a later one waits (its pacing
-//!   task ticks, and the host ignores the ticks) until every earlier batch has ended. So a module that queues several
-//!   batches at once sends at one batch's pace, not at the sum of them (only where one batch ends and the next begins
-//!   can two rounds meet in one interval). A cancelled or empty batch ends at once all the same;
 //! - the host itself enforces the pace: it remembers when it sent a batch's last round and ignores a tick that comes
 //!   less than `interval` after it (a cancelled batch excepted). A tick held back by a full host queue therefore
 //!   cannot make two rounds go out back to back, and neither can a stray or forged tick;
@@ -209,21 +205,18 @@ impl PacedQueues {
     }
 
     /// Takes the next round of started batch `id` at `now`: up to `per_interval` actions, and its end if this was the
-    /// last round (or the batch was cancelled). `None` if there is no such started batch, or, unless it was cancelled,
-    /// if an earlier batch of the load has not ended yet (an empty batch excepted: it ends at once) or its last round was
-    /// less than `interval` before `now`.
+    /// last round (or the batch was cancelled). `None` if there is no such started batch, or if its last round was
+    /// less than `interval` before `now` and it was not cancelled.
     fn round(&self, id: PacedId, now: Instant) -> Option<Round> {
         let mut inner = self.lock();
         let Inner {
             batches, queued, ..
         } = &mut *inner;
-        let waiting = batches.range(..id).next().is_some();
         let batch = batches.get_mut(&id).filter(|b| b.started)?;
         if !batch.cancelled
-            && ((waiting && !batch.pending.is_empty())
-                || batch
-                    .last_round
-                    .is_some_and(|last| now < last + batch.interval))
+            && batch
+                .last_round
+                .is_some_and(|last| now < last + batch.interval)
         {
             return None;
         }
@@ -283,8 +276,7 @@ impl PacedQueues {
 }
 
 impl ModuleHost {
-    /// Starts paced batch `id` of slot `idx`: sends its first round now (unless an earlier batch of the load is still
-    /// going) and, if the batch has not ended, spawns its pacing task.
+    /// Starts paced batch `id` of slot `idx`: sends its first round now and, if more is left, spawns its pacing task.
     pub(super) fn start_paced(
         &mut self,
         idx: usize,
@@ -306,8 +298,9 @@ impl ModuleHost {
                 return;
             }
         }
-        // A batch waiting behind an earlier one sends nothing yet, but needs its pacing task all the same.
-        self.paced_round(idx, id);
+        if !self.paced_round(idx, id) {
+            return;
+        }
         let Some(wake) = paced.wake(id) else { return };
         let slot = &self.slots[idx];
         let ticker = spawn_ticker(
@@ -324,18 +317,19 @@ impl ModuleHost {
 
     /// Sends the next round of paced batch `id` of slot `idx`, each action as its own submit under the id `Ctx`
     /// allocated for it (scope re-checked; a refusal becomes its `ActionOutcome`), and delivers `PacedDone` once the
-    /// batch has ended. Nothing happens if the batch is gone or its next round is not due yet.
-    pub(super) fn paced_round(&mut self, idx: usize, id: PacedId) {
+    /// batch has ended. `true` if the batch goes on. Nothing happens if the batch is gone or its next round is not due
+    /// yet.
+    pub(super) fn paced_round(&mut self, idx: usize, id: PacedId) -> bool {
         let now = Instant::now();
         let Some(round) = self.slots[idx].paced.round(id, now) else {
-            return;
+            return false;
         };
         let instance = self.slots[idx].instance.clone();
         let generation = self.slots[idx].generation;
         for (action_id, action) in round.actions {
             // A delivery below may have unloaded the module (inbox overflow); its queues are gone then.
             if !self.slots[idx].running() {
-                return;
+                return false;
             }
             match self.host_check(idx, &action) {
                 Ok(()) => {
@@ -360,7 +354,7 @@ impl ModuleHost {
             }
         }
         let Some(done) = round.done else {
-            return;
+            return true;
         };
         if self.slots[idx].running() {
             let d = self.host_delivery(NetEvent::PacedDone {
@@ -370,6 +364,7 @@ impl ModuleHost {
             });
             self.offer_at(idx, d, now);
         }
+        false
     }
 }
 
@@ -502,44 +497,6 @@ mod tests {
                 cancelled: true
             })
         );
-    }
-
-    #[test]
-    fn a_loads_batches_go_one_after_the_other() {
-        let q = PacedQueues::default();
-        let t0 = Instant::now();
-        let first = q.reserve(3).unwrap();
-        let second = q.reserve(2).unwrap();
-        let third = q.reserve(1).unwrap();
-        assert_eq!(q.start(first, notice(3), 2, FIVE), Start::Started);
-        assert_eq!(q.start(second, notice(2), 2, FIVE), Start::Started);
-        assert_eq!(q.start(third, notice(1), 1, FIVE), Start::Started);
-        assert_eq!(q.round(first, t0).unwrap().actions.len(), 2);
-        // The later batches wait while the first has actions left, however late their ticks come.
-        assert!(q.round(second, t0).is_none());
-        assert!(q.round(second, t0 + FIVE * 3).is_none());
-        assert_eq!(q.lock().queued, 4, "nothing taken by a waiting batch");
-        // A waiting batch that is cancelled ends at once, without waiting its turn.
-        assert!(q.cancel(third));
-        let r = q.round(third, t0).unwrap();
-        assert!(r.actions.is_empty());
-        assert_eq!(
-            r.done,
-            Some(Done {
-                sent: 0,
-                cancelled: true
-            })
-        );
-        let r = q.round(first, t0 + FIVE).unwrap();
-        assert_eq!(r.actions.len(), 1);
-        assert!(r.done.is_some());
-        // An empty batch ends at once, without waiting its turn either.
-        let empty = q.reserve(0).unwrap();
-        assert_eq!(q.start(empty, Vec::new(), 1, FIVE), Start::Started);
-        assert!(q.round(empty, t0).unwrap().done.is_some());
-        // The first has ended: the second takes its turn, at its own pace.
-        assert_eq!(q.round(second, t0 + FIVE).unwrap().actions.len(), 2);
-        assert_eq!(q.lock().queued, 0);
     }
 
     #[test]

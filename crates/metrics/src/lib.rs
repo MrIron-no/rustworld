@@ -23,7 +23,7 @@
 #![warn(missing_docs)]
 
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::gauge::{ConstGauge, Gauge};
@@ -72,7 +72,7 @@ struct Inner {
     api: ApiMetrics,
     db: DbMetrics,
     modules: ModuleHub,
-    view: Arc<view::ViewCollector>,
+    network: Mutex<Option<view::NetworkSource>>,
 }
 
 /// The process's metrics: the registry and the handles to record into. Cheap to clone.
@@ -118,8 +118,6 @@ impl Metrics {
         let upgrade = UpgradeMetrics::register(&mut registry);
         let api = ApiMetrics::register(&mut registry);
         let db = DbMetrics::register(&mut registry);
-        let view = Arc::new(view::ViewCollector::default());
-        registry.register_collector(Box::new(Arc::clone(&view)));
         let modules = ModuleHub::default();
         registry.register_collector(Box::new(modules.collector()));
         Metrics {
@@ -131,7 +129,7 @@ impl Metrics {
                 api,
                 db,
                 modules,
-                view,
+                network: Mutex::new(None),
             }),
         }
     }
@@ -169,14 +167,32 @@ impl Metrics {
     /// Installs the function that reads the network size at scrape time (the core's latest live state). The last
     /// one installed wins.
     pub fn set_network_source(&self, source: impl Fn() -> NetworkSize + Send + Sync + 'static) {
-        self.inner.view.set_network(Arc::new(source));
+        *self
+            .inner
+            .network
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(source));
     }
 
     /// Encodes every family as OpenMetrics text, with `view` as the scrape-time values. Ends with `# EOF`.
+    ///
+    /// Each call encodes its own `view` (in a registry of its own, next to the shared one), so concurrent renders never
+    /// mix their values.
     pub fn render(&self, view: ScrapeView) -> String {
-        self.inner.view.set_view(view);
+        use prometheus_client::encoding::text::{encode_eof, encode_registry};
+        let network = self
+            .inner
+            .network
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut scraped = Registry::default();
+        scraped.register_collector(Box::new(view::ViewCollector::new(view, network)));
         let mut out = String::new();
-        if prometheus_client::encoding::text::encode(&mut out, &self.inner.registry).is_err() {
+        let encoded = encode_registry(&mut out, &self.inner.registry)
+            .and_then(|()| encode_registry(&mut out, &scraped))
+            .and_then(|()| encode_eof(&mut out));
+        if encoded.is_err() {
             // Writing to a String cannot fail; a collector's error leaves a partial text, so end it properly.
             out.clear();
             let _ = writeln!(out, "# EOF");

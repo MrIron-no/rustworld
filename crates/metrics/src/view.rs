@@ -1,10 +1,11 @@
 //! Values read at scrape time: module status, database pools, the audit queue, logging drops and the network size.
 //!
 //! The scrape handler gathers a [`ScrapeView`] (some of it needs an answer from the core actor) and hands it to
-//! [`crate::Metrics::render`], which keeps it here for the encoding that follows. The network size comes from a
-//! function the core installs ([`crate::Metrics::set_network_source`]), which reads its latest live state.
+//! [`crate::Metrics::render`], which encodes it with a collector of that render's own, so concurrent scrapes never see
+//! each other's values. The network size comes from a function the core installs
+//! ([`crate::Metrics::set_network_source`]), which reads its latest live state.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use prometheus_client::collector::Collector;
 use prometheus_client::encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric};
@@ -105,13 +106,12 @@ pub struct ScrapeView {
     pub log: Option<LogView>,
 }
 
-type NetworkSource = Arc<dyn Fn() -> NetworkSize + Send + Sync>;
+pub(crate) type NetworkSource = Arc<dyn Fn() -> NetworkSize + Send + Sync>;
 
-/// Encodes the latest [`ScrapeView`] and the network size.
-#[derive(Default)]
+/// Encodes one render's [`ScrapeView`] and the network size.
 pub(crate) struct ViewCollector {
-    view: Mutex<ScrapeView>,
-    network: Mutex<Option<NetworkSource>>,
+    view: ScrapeView,
+    network: Option<NetworkSource>,
 }
 
 impl std::fmt::Debug for ViewCollector {
@@ -121,12 +121,8 @@ impl std::fmt::Debug for ViewCollector {
 }
 
 impl ViewCollector {
-    pub(crate) fn set_view(&self, view: ScrapeView) {
-        *self.view.lock().unwrap_or_else(PoisonError::into_inner) = view;
-    }
-
-    pub(crate) fn set_network(&self, source: NetworkSource) {
-        *self.network.lock().unwrap_or_else(PoisonError::into_inner) = Some(source);
+    pub(crate) fn new(view: ScrapeView, network: Option<NetworkSource>) -> ViewCollector {
+        ViewCollector { view, network }
     }
 }
 
@@ -181,12 +177,7 @@ fn single(
 
 impl Collector for ViewCollector {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let network = self
-            .network
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(source) = network {
+        if let Some(source) = &self.network {
             let n = source();
             let gauge = MetricType::Gauge;
             single(
@@ -218,7 +209,7 @@ impl Collector for ViewCollector {
                 n.servers_linked,
             )?;
         }
-        let view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = &self.view;
         encode_modules(&mut encoder, &view.modules)?;
         encode_pools(&mut encoder, &view.pools)?;
         if let Some(a) = view.audit {

@@ -1,9 +1,15 @@
 //! Tests of the commands that act as every clone: what they may target, and that they act in batches.
 
+#![allow(clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use rustworld_core::PacedId;
 use rustworld_mesh::{Action, MsgTarget, SessionId};
 use rustworld_util::join::JoinRefusal;
 
 use super::tests::{CLONES, VISITOR, cmd, joins, landed, net, sid};
+use super::{BULK_BURST, BULK_BUSY, BULK_GRACE, BULK_INTERVAL, InFlight};
 
 /// The SAYALL family does not message a service: a user of a service member, a `+k` user, one of the clones or the
 /// module's own pseudo-user. Any other user, and channels, may be messaged.
@@ -83,4 +89,66 @@ fn join_stops_scanning_once_enough_clones_are_found() {
         ["Done. 3 clones joined."]
     );
     assert_eq!(n.skipped, [JoinRefusal::Banned]);
+}
+
+/// While a bulk batch is running, JOIN, PART and the SAYALL family are refused and submit nothing. Their usage and
+/// lookups are still answered, and JOIN `-d`, QUIT and KILLALL, which send no batch of their own, go on.
+#[test]
+fn bulk_commands_wait_for_the_running_batch() {
+    let mut c = landed();
+    let mut n = net();
+    n.running = true;
+    for text in [
+        "JOIN #open",
+        "PART #here",
+        "SAYALL #open hi",
+        "NOTICEALL visitor hi",
+    ] {
+        assert_eq!(cmd(&mut c, &mut n, text), [BULK_BUSY], "{text}");
+    }
+    assert!(n.batches.is_empty() && n.actions.is_empty());
+    assert_eq!(
+        cmd(&mut c, &mut n, "SAYALL #nowhere hi"),
+        ["Unable to find channel: #nowhere"]
+    );
+    assert_eq!(
+        cmd(&mut c, &mut n, "JOIN #open 2 -d 1"),
+        ["Queuing 1 clones per second (2 in total)."]
+    );
+    assert_eq!(
+        cmd(&mut c, &mut n, "QUIT 1"),
+        ["Done. 1 clones have been killed."]
+    );
+    n.running = false;
+    assert!(cmd(&mut c, &mut n, "SAYALL #open hi").is_empty());
+    assert_eq!(n.batches, [3]);
+}
+
+/// A batch is in flight from its submission until its end, or until it has overrun its pace by [`BULK_GRACE`];
+/// clearing forgets every batch.
+#[test]
+fn in_flight_batches_end_clear_or_time_out() {
+    let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap();
+    let mut f = InFlight::default();
+    assert!(!f.running(0));
+    f.started(PacedId(1), 1, 1_000);
+    f.started(PacedId(2), 1, 1_000);
+    assert!(f.running(1_000));
+    f.ended(PacedId(1));
+    assert!(f.running(1_000), "the other batch still runs");
+    f.ended(PacedId(7));
+    f.ended(PacedId(2));
+    assert!(!f.running(1_000));
+
+    f.started(PacedId(3), 1, 0);
+    f.clear();
+    assert!(!f.running(0));
+
+    // A batch of three rounds is given its three intervals and the grace, then forgotten.
+    let actions = 2 * BULK_BURST as usize + 1;
+    f.started(PacedId(4), actions, 0);
+    let deadline = ms(BULK_INTERVAL * 3 + BULK_GRACE);
+    assert!(f.running(deadline - 1));
+    assert!(!f.running(deadline));
+    assert!(!f.running(0), "forgotten for good");
 }

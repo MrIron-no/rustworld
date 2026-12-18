@@ -16,7 +16,9 @@ token_hash = "$argon2id$..."      # optional; output of `rustworld hash-token`
 With `token_hash` every scrape needs `Authorization: Bearer <token>` and gets 401 without it or with another token
 (verifications are cached for a minute, as for the API). Without it anyone who reaches `bind` may scrape: keep it on
 loopback or a private interface, or firewall it. The daemon warns at start when `bind` is not a loopback address and no
-token is set. A rehash reloads `token_hash`; a new `bind` takes a restart or a hot upgrade.
+token is set. The listener has no TLS, so a token travels in clear: on a `bind` that is not a loopback address the
+daemon warns about that too; keep the scrape path on a trusted network or put a TLS proxy in front. A rehash reloads
+`token_hash`; a new `bind` takes a restart or a hot upgrade.
 
 ```sh
 curl -s http://127.0.0.1:9095/metrics | head
@@ -51,8 +53,17 @@ by the process that ran on. Module families restart from zero on every module re
 Counters and histograms recorded on the way (actions, deliveries, API requests) are atomic increments. Everything
 that is state rather than an event (module status, inbox depth, database pools, the audit queue, logging totals,
 network size) is read when a scrape comes, not tracked on every update. A scrape asks the core for the module status
-and waits for it at most 1 s; without an answer the module families are left out of that scrape. Scrapes keep working
-while the core is frozen for an upgrade.
+and waits for it at most 1 s; without an answer the families read from it (`rustworld_module_state` and the
+`rustworld_module_inbox_*`, `rustworld_module_events_*`, `rustworld_module_resyncs_total`,
+`rustworld_module_log_records_dropped_total` and `rustworld_module_checks_failed_open_total` families) are left out
+of that scrape. Scrapes keep working while the core is frozen for a hot upgrade, but the frozen core does not answer:
+a scrape during the freeze waits the full 1 s and comes without those families.
+
+A rendered body is reused for 1 s, and scrapes that arrive while one is being rendered wait for it, so any number of
+scrapers (an HA Prometheus pair, say) cost the core one query a second at most; the token is still checked on every
+request. The listener also bounds its clients: request headers must arrive within 5 s (the connection is closed
+otherwise), at most 8 requests are served at once (one more gets 503 at once), and each must be answered within 10 s
+(503 otherwise). These limits are fixed, not settings.
 
 ## Labels
 
@@ -110,7 +121,7 @@ Modules (`instance` and `kind` from the config; counts read from the host are si
 | `rustworld_module_reloads_total` | counter | `instance`, `kind` | Reloads |
 | `rustworld_module_failures_total` | counter | `instance`, `kind`, `reason` | Instances that went down unasked: `panic`, `init`, `overflow` (inbox full for 5 s), `other` |
 | `rustworld_module_metric_series_overflow_total` | counter | `instance`, `kind` | Module metric samples not exported: past a family's series bound or with the wrong number of label values |
-| `rustworld_module_<kind>_<name>` | any | `instance`, the module's | The module's own families ([modules.md](modules.md#metrics)) |
+| `rustworld_module_<kind>_<name>` | any | `instance`, the module's | The module's own families ([modules.md](modules.md#metrics)); `<kind>` is the instance's configured `kind`, lower-cased with every character outside `[a-z0-9]` turned into `_` |
 
 `mod.debug`:
 

@@ -2,8 +2,9 @@
 # PID 1 of the RustWorld container. The daemon is not exec'ed: a hot upgrade (`rustworld ctl upgrade`, SIGUSR2)
 # replaces the running daemon with a new process that the old one started and that outlives it, so the container
 # must not end with the first one. This script starts the daemon with a pidfile (every successor rewrites it),
-# forwards SIGTERM/SIGINT to the pid in the pidfile, reaps the processes re-parented to it (each upgraded-away
-# daemon), and exits once no daemon is left.
+# forwards SIGTERM/SIGINT (stop) and SIGHUP/SIGUSR2 (rehash, hot upgrade) to the pid in the pidfile, reaps the
+# processes re-parented to it (each upgraded-away daemon), and exits once no daemon is left. As PID 1 it would
+# otherwise ignore every signal it has no trap for, so `docker kill --signal HUP` would reach nobody.
 #
 # Exit status: 0 when the last daemon stopped cleanly (it writes 0 to `<pidfile>.status`; a process upgraded away
 # writes nothing) or a stop signal was forwarded; otherwise the first daemon's exit status if that was not 0, else 1
@@ -121,8 +122,21 @@ forward() {
     fi
 }
 
+# A signal that is no stop (SIGHUP: rehash; SIGUSR2: hot upgrade) goes to the daemon the pidfile names, once. Between an
+# upgrade's commit and the successor rewriting the pidfile there is none: the signal is dropped with a note, never sent
+# to every daemon (a second SIGUSR2 would start a second upgrade).
+relay() {
+    if pid=$(current_pid); then
+        kill "-$1" "$pid" 2>/dev/null || true
+    else
+        echo "entrypoint: SIG$1 not forwarded: no daemon in the pidfile (an upgrade in progress?); send it again" >&2
+    fi
+}
+
 trap 'forward TERM' TERM
 trap 'forward INT' INT
+trap 'relay HUP' HUP
+trap 'relay USR2' USR2
 
 rm -f "$PIDFILE" "$STATUS_FILE"
 "$BINARY" run "$@" &

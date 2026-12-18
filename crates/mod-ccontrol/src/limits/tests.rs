@@ -741,7 +741,13 @@ fn loopback_addresses_are_never_held_to_the_limits() {
         vec![group(1, "default32", 1, 1)],
         &[("0.0.0.0/0", 1), ("::/0", 1)],
     );
-    for ip in ["127.0.0.1", "127.3.2.1", "::1"] {
+    for ip in [
+        "127.0.0.1",
+        "127.3.2.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::ffff:0.0.0.0",
+    ] {
         let n = net(&[(1, "a", "a", ip), (2, "b", "b", ip), (3, "c", "c", ip)]);
         assert_eq!(
             answer(&t, &n, &check(1, "d", "a", ip)),

@@ -618,9 +618,7 @@ batch instead, and the host sends at most `per_interval` of its actions per `int
 once, the next one `interval` later, and so on. It never blocks and returns a `PacedBatch { id, actions }`: `id` is
 the batch's `PacedId`, `actions` the `ActionId` of each action, in the order given. The host holds to the pace
 even when it is busy: a round that went out late moves the next one back, so two rounds are never less than
-`interval` apart. Your batches go **one after the other**: a batch queued while an earlier one still has actions
-waits until that one has ended, so several batches together are sent at one batch's pace, not faster. A cancelled
-or empty batch ends at once all the same.
+`interval` apart.
 
 - **All or nothing.** Every action is scope-checked up front; if any is refused, `Err(SubmitError::Scope(..))` and
   nothing is queued. `per_interval` must be at least 1 and `interval` at least 100 ms (`MIN_PACED_INTERVAL`), else

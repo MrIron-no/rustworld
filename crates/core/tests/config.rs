@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rustworld_core::config::{
-    Access, Backend, ConfigError, LoadedConfig, ModuleSettings, file_warnings, load, load_module,
-    warnings,
+    Access, Backend, ConfigError, LoadedConfig, ModuleSettings, load, load_module, warnings,
 };
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -326,7 +325,24 @@ fn unknown_database_rejected() {
     let msg = err.to_string();
     assert!(msg.contains(&core.display().to_string()), "{msg}");
     assert!(msg.contains("module[0].databases"), "{msg}");
-    assert!(msg.contains("\"nope\""), "{msg}");
+    assert!(msg.contains("names no [database.*] pool"), "{msg}");
+
+    // A URL put where a pool name goes is not echoed.
+    let core = write(
+        &dir,
+        "rustworld.toml",
+        &format!(
+            "{BASE}{}",
+            module(
+                "debug",
+                "a.toml",
+                "databases = [\"postgres://u:s3cr3t@h/db\"]"
+            )
+        ),
+    );
+    let msg = load(&core).unwrap_err().to_string();
+    assert!(msg.contains("module[0].databases"), "{msg}");
+    assert!(!msg.contains("s3cr3t"), "{msg}");
 }
 
 /// `[audit] database` must name a `[database.*]` pool; without `[audit]` there is no audit database.
@@ -353,7 +369,17 @@ fn audit_database_must_be_known() {
     assert!(matches!(err, ConfigError::Invalid { .. }), "{err:?}");
     let msg = err.to_string();
     assert!(msg.contains("audit.database"), "{msg}");
-    assert!(msg.contains("\"nope\""), "{msg}");
+    assert!(msg.contains("names no [database.*] pool"), "{msg}");
+
+    // A URL put where a pool name goes is not echoed.
+    let core = write(
+        &dir,
+        "rustworld.toml",
+        &format!("{BASE}\n[audit]\ndatabase = \"postgres://u:s3cr3t@h/db\"\n"),
+    );
+    let msg = load(&core).unwrap_err().to_string();
+    assert!(msg.contains("audit.database"), "{msg}");
+    assert!(!msg.contains("s3cr3t"), "{msg}");
 
     let core = write(
         &dir,
@@ -745,35 +771,6 @@ fn upgrade_max_freeze_ms_is_bounded() {
     assert!(warnings(&two.core).is_empty());
 }
 
-/// `rustworld.toml` names a binary the daemon executes (`[upgrade] binary`): one others could change is warned about.
-#[test]
-fn a_config_file_others_could_change_is_warned_about() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = temp_dir("config-perms");
-    let core = write(&dir, "rustworld.toml", BASE);
-    std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let euid = owner(&core);
-    assert!(file_warnings(&core, euid).is_empty());
-    for mode in [0o660, 0o646] {
-        std::fs::set_permissions(&core, std::fs::Permissions::from_mode(mode)).unwrap();
-        let w = file_warnings(&core, euid);
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].contains("writable by group or others"), "{w:?}");
-    }
-    std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o644)).unwrap();
-    if euid != 0 {
-        let w = file_warnings(&core, euid + 1);
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].contains(&format!("owned by uid {euid}")), "{w:?}");
-    }
-    assert!(file_warnings(&dir.join("missing.toml"), euid).is_empty());
-}
-
-fn owner(path: &Path) -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).unwrap().uid()
-}
-
 /// The old `[upgrade] socket` key still loads, so existing configs keep working, and is reported as unused.
 #[test]
 fn old_upgrade_socket_key_loads_with_a_warning() {
@@ -845,4 +842,21 @@ fn metrics_section_is_validated() {
     let w = warnings(&load(&open).unwrap().core);
     assert_eq!(w.len(), 1, "{w:?}");
     assert!(w[0].contains("metrics.bind 0.0.0.0:9095"), "{w:?}");
+
+    // A token on a non-loopback bind travels in clear: the listener has no TLS.
+    let exposed = write(
+        &dir,
+        "exposed.toml",
+        &format!("{BASE}\n[metrics]\nbind = \"0.0.0.0:9095\"\ntoken_hash = \"$argon2id$x\"\n"),
+    );
+    let w = warnings(&load(&exposed).unwrap().core);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("metrics.bind 0.0.0.0:9095"), "{w:?}");
+    assert!(w[0].contains("in clear"), "{w:?}");
+    let local = write(
+        &dir,
+        "local.toml",
+        &format!("{BASE}\n[metrics]\nbind = \"127.0.0.1:9095\"\ntoken_hash = \"$argon2id$x\"\n"),
+    );
+    assert_eq!(warnings(&load(&local).unwrap().core), Vec::<String>::new());
 }

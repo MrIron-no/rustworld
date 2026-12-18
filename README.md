@@ -71,93 +71,13 @@ To build a container image, see [docs/deployment.md](docs/deployment.md).
 
 ## Quick start: link RustWorld to an ircu3 network
 
-RustWorld joins a network as a service member, so linking it takes two sides: the network operator adds it to the
-signed network config, and you configure and start it. These steps bring up a stealth `mod.debug`, the smallest
-useful setup. [docs/deployment.md](docs/deployment.md) does the same with the container image, and
-[docs/operating.md](docs/operating.md#joining-a-real-ircu3-network) covers the details.
+[INSTALL.md](INSTALL.md) is the step-by-step guide: build (binary or container image), make the member's certificate,
+write the config, hand the grant to the network admin, run under systemd or in a container, verify, and operate.
 
-**1. Build.** You need a Rust toolchain (`rust-toolchain.toml` selects stable). The build fetches the pinned ircu3
-commit; the network must run a build of the same ircu3 commit.
-
-```sh
-cargo build --release -p rustworld
-```
-
-**2. Make the member's certificate.** Its subject alternative name is the member name. Give a pin to the network
-operator: `cert_sha256` (SHA-256 of the certificate) or `key_sha256` (SHA-256 of its public key, the
-SubjectPublicKeyInfo DER, which a renewal with the same key keeps). `ircd pin member.crt` prints both; with openssl:
-
-```sh
-NAME=uworld.example.net
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
-  -subj "/CN=$NAME" -addext "subjectAltName=DNS:$NAME" -keyout member.key -out member.crt
-openssl x509 -in member.crt -outform der | sha256sum                                     # cert_sha256
-openssl x509 -in member.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum  # key_sha256
-```
-
-**3. Have the network operator add the member.** They add it to the network config, link it to the hubs, give it a
-grant, sign the next version with the network admin key (`ircd network sign`) and roll it out. The grant is what the
-enabled modules need: once RustWorld is configured (step 4), `rustworld grant --config rustworld.toml` prints it,
-with the reason for every value; for a stealth mod.debug alone it is the `[[service]]` below:
-
-```toml
-[[member]]
-name = "uworld.example.net"         # = [member] name and the certificate's SAN
-id = 900                            # = [member] id
-role = "service"                    # zero votes, no address
-cert_sha256 = "<the pin from step 2>"  # or key_sha256
-
-[[link]]                            # one per hub the member dials
-a = "uworld.example.net"
-b = "hub1.example.net"
-
-[[service]]
-member = "uworld.example.net"
-scopes = ["server.notice"]          # all a stealth mod.debug needs
-```
-
-Ask them for the network admin **public** key and the mesh address of one or more running members (hubs) to join
-from: the seeds. (Or, to start from a copy instead, the signed config file `network.toml`.)
-
-**4. Configure RustWorld.** Copy `examples/` and edit `rustworld.toml`:
-
-- `[member]`: `name` and `id` as in the network config, `cert` and `key` from step 2, `network_admin_key` the admin
-  public key, `network_cache` a file in a writable directory, a `[[member.seed]]` with the `address` of each seed, and
-  `backend = "ircu3"`. At its first start RustWorld fetches the signed network config from a seed, verifies it against
-  `network_admin_key` and keeps it in `network_cache`; later starts read the cache. (To start from a copy instead, set
-  `network_config` to the signed file and leave `network_cache` and the seeds out.) Add a `[[member.peer]]` with
-  `address` for each other hub the network config lists without one (each seed is dialled as the hub it authenticated
-  as).
-- `[[module]] debug`: as in the example, `instance`, `kind` and `config` only. mod.debug asks for `server.notice`
-  (stealth) itself; the grant must give it. Its settings, `[core]` table included, are in `modules/debug.toml`.
-- `[[api.token]]`: the hash of a token of your own (`echo 'a-long-random-token' | target/release/rustworld
-  hash-token`).
-- `modules/debug.toml`: your account in `permit_user`.
-
-**5. Check and start.**
-
-```sh
-target/release/rustworld check-config --config rustworld.toml
-target/release/rustworld run --config rustworld.toml
-```
-
-At the first start the log shows the network config being fetched from a seed (retried until a seed answers with a
-config that lists this member: until the operator's step 3 is rolled out, it waits), then the backend dialing the
-hubs, then `mesh linked`. `GET /readyz` answers 200 once the first network
-state has arrived:
-
-```sh
-curl -i http://127.0.0.1:8095/readyz
-RUSTWORLD_TOKEN='a-long-random-token' target/release/rustworld ctl status
-```
-
-**6. Talk to it.** From IRC, logged in to an account in `permit_user`:
-
-```
-/msg debug@uworld.example.net SERVERS
-```
-
-It answers with NOTICEs listing every member, this one included. Anyone else gets no answer.
+In short: RustWorld joins as a service member, so the network admin adds it to the signed network config with a grant
+(`rustworld grant` prints what your modules need), and you configure `[member]` with the admin's public key and a
+seed's mesh address. At its first start RustWorld fetches the signed network config from the seed and keeps it in
+a cache.
 
 **No network at hand?** ircu3's `just irc-up` starts a test network in Docker with a service member already granted,
 and `just milestone` runs RustWorld against it ([docs/testing.md](docs/testing.md#testing-against-a-real-ircu3-mesh)).
@@ -178,6 +98,7 @@ just db-up     # PostgreSQL for the database tests (see docs/testing.md)
 
 | Document | For |
 |---|---|
+| [INSTALL.md](INSTALL.md) | Installing: build, configure, get the grant, run, verify, upgrade |
 | [docs/modules.md](docs/modules.md) | Writing a module |
 | [docs/config.md](docs/config.md) | Every config key, defaults and validation |
 | [docs/operating.md](docs/operating.md) | Running, signals, joining an ircu3 network, and the index of the operating documents below |

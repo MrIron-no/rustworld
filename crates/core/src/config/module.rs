@@ -240,10 +240,10 @@ fn parse_settings(
                 return Err(invalid(
                     path,
                     "core.database".to_owned(),
-                    format!(
-                        "unknown database \"{name}\" (not defined in [database.*] of rustworld.toml; for a pool of \
-                         the module's own, make [core.database] a table with `url`)"
-                    ),
+                    // The value is not shown: it may be a URL with a password put where a pool name goes.
+                    "names no [database.*] pool of rustworld.toml (the value is not shown; for a pool of the \
+                     module's own, make [core.database] a table with `url`)"
+                        .to_owned(),
                 ));
             }
             Some(ModuleDatabase::Shared(name))

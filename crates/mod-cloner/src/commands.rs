@@ -16,10 +16,10 @@ mod tests;
 #[cfg(test)]
 mod tests_bulk;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rustworld_core::{Ctx, Scope};
+use rustworld_core::{Ctx, PacedId, Scope};
 use rustworld_mesh::{Action, InboundMessage, SessionId, Source, State};
 use rustworld_util::command::Tokens;
 use rustworld_util::join::JoinRefusal;
@@ -67,6 +67,11 @@ pub trait Net {
     }
     /// A clone's join was skipped because the channel's join rules refuse it; counted in the module's metrics.
     fn join_skipped(&mut self, _refusal: &JoinRefusal) {}
+    /// Whether a batch the module submitted ([`Net::act_all`]) is still being sent: a bulk command waits until it has
+    /// ended, so that bulk commands in a row do not add up to a faster rate.
+    fn bulk_running(&mut self) -> bool {
+        false
+    }
 }
 
 /// How many actions of a batch ([`Net::act_all`]) the host sends per [`BULK_INTERVAL`].
@@ -74,6 +79,48 @@ pub const BULK_BURST: u32 = 256;
 
 /// The pause between two bursts of a batch.
 pub const BULK_INTERVAL: Duration = rustworld_core::MIN_PACED_INTERVAL;
+
+/// The reply to a bulk command while a batch is still being sent ([`Net::bulk_running`]).
+pub const BULK_BUSY: &str = "A bulk action is still running; try again when it has finished.";
+
+/// How long a batch may overrun its pace before it no longer counts as running: its `PacedDone` may have been lost.
+pub const BULK_GRACE: Duration = Duration::from_secs(60);
+
+/// The paced batches the module submitted that have not ended yet (`NetEvent::PacedDone`), each with the wall-clock
+/// time (unix ms) at which it is given up on: its rounds at [`BULK_BURST`] per [`BULK_INTERVAL`], and [`BULK_GRACE`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InFlight {
+    batches: BTreeMap<PacedId, u64>,
+}
+
+impl InFlight {
+    /// Batch `id` of `actions` actions was submitted at `now_ms`.
+    pub fn started(&mut self, id: PacedId, actions: usize, now_ms: u64) {
+        let burst = usize::try_from(BULK_BURST).unwrap_or(usize::MAX);
+        let rounds = u32::try_from(actions.div_ceil(burst)).unwrap_or(u32::MAX);
+        let pace = BULK_INTERVAL
+            .saturating_mul(rounds)
+            .saturating_add(BULK_GRACE);
+        let pace = u64::try_from(pace.as_millis()).unwrap_or(u64::MAX);
+        self.batches.insert(id, now_ms.saturating_add(pace));
+    }
+
+    /// Batch `id` ended; an unknown one is ignored.
+    pub fn ended(&mut self, id: PacedId) {
+        self.batches.remove(&id);
+    }
+
+    /// Forgets every batch: after a resync, whose `PacedDone`s may have been lost.
+    pub fn clear(&mut self) {
+        self.batches.clear();
+    }
+
+    /// Whether a batch is running at `now_ms`; one past its time is forgotten.
+    pub fn running(&mut self, now_ms: u64) -> bool {
+        self.batches.retain(|_, until| now_ms < *until);
+        !self.batches.is_empty()
+    }
+}
 
 /// The clone `action` is taken as: the session joining, parting or speaking.
 fn actor(action: &Action) -> Option<SessionId> {
@@ -95,6 +142,8 @@ pub struct CtxNet<'a> {
     pub msg: Option<&'a InboundMessage>,
     /// The state the command came with.
     pub state: &'a State,
+    /// The batches in flight, which [`Net::act_all`] adds to; `None` where no batch is sent.
+    pub in_flight: Option<&'a mut InFlight>,
 }
 
 impl Net for CtxNet<'_> {
@@ -157,7 +206,12 @@ impl Net for CtxNet<'_> {
         }
         let n = actions.len();
         match self.ctx.submit_paced(actions, BULK_BURST, BULK_INTERVAL) {
-            Ok(_) => n,
+            Ok(batch) => {
+                if let Some(in_flight) = self.in_flight.as_deref_mut() {
+                    in_flight.started(batch.id, n, rustworld_util::time::now_unix_ms());
+                }
+                n
+            }
             Err(e) => {
                 tracing::warn!(instance = %self.ctx.instance(), "{n} clone actions refused: {e}");
                 0
@@ -187,6 +241,12 @@ impl Net for CtxNet<'_> {
 
     fn join_skipped(&mut self, refusal: &JoinRefusal) {
         crate::metrics::join_skipped(self.ctx, refusal);
+    }
+
+    fn bulk_running(&mut self) -> bool {
+        self.in_flight
+            .as_deref_mut()
+            .is_some_and(|f| f.running(rustworld_util::time::now_unix_ms()))
     }
 }
 

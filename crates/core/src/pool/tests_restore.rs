@@ -61,3 +61,19 @@ fn the_announcement_keeps_only_users_of_this_member() {
         "the foreign user is not quit"
     );
 }
+
+/// A spec handed over by a RustWorld from before `tls` reads as connected over TLS.
+#[test]
+fn a_spec_handed_over_without_tls_reads_as_tls() {
+    let spec = UserSpec {
+        tls: false,
+        ..spec(1, "one")
+    };
+    let mut json = serde_json::to_value(&spec).unwrap();
+    assert_eq!(
+        json.as_object_mut().unwrap().remove("tls"),
+        Some(false.into())
+    );
+    let read: UserSpec = serde_json::from_value(json).unwrap();
+    assert_eq!(read, UserSpec { tls: true, ..spec });
+}

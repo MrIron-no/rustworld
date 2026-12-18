@@ -193,7 +193,7 @@ Where the shared audit log is stored (see [modules.md](modules.md#audit-log) and
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `database` | string | required | Name of a `[database.<name>]` pool; any other name is a config error (`audit.database: unknown database "x" (not defined in [database.*])`). A pool that some module also uses (its `[core] database`, or an old `databases` list) is allowed but logs a WARN: use a dedicated pool ([audit.md](audit.md#a-dedicated-audit-role)) |
+| `database` | string | required | Name of a `[database.<name>]` pool; any other name is a config error (`audit.database: names no [database.*] pool (the value is not shown)`). A pool that some module also uses (its `[core] database`, or an old `databases` list) is allowed but logs a WARN: use a dedicated pool ([audit.md](audit.md#a-dedicated-audit-role)) |
 
 ```toml
 [audit]
@@ -266,7 +266,10 @@ Hot upgrade by process handover ([hot-upgrade.md](hot-upgrade.md#hot-upgrade)).
 
 Every upgrade reads `[upgrade]` from the config file again, so a changed `binary` or `max_freeze_ms` needs no rehash.
 Since `rustworld.toml` names a binary the daemon executes, a `rustworld.toml` that is writable by group or others, or
-owned by someone other than root or the daemon's user, is warned about at start and by `check-config`.
+owned by someone other than root or the daemon's user, is warned about at start and by `check-config`. So is the file
+of every enabled module. A file that holds a database `url` (`rustworld.toml` with a `[database.*]` pool, a module
+file with `[core.database]`) is also warned about when others can read it (`chmod o-r`; group read, such as
+`root:rustworld` mode 640, is fine). These are warnings: the files still load.
 
 ### `[[module]]` (any number)
 
@@ -275,7 +278,7 @@ One entry per module instance: which module runs. Everything else about the inst
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `instance` | string | required | Unique name. API prefix `/api/<instance>`, log target `module::<instance>`, and the name of the module's own database pool |
-| `kind` | string | required | Factory name compiled into the binary (`debug`, `s3test`, `ccontrol`) |
+| `kind` | string | required | Factory name compiled into the binary (`debug`, `s3test`, `cloner`, `ccontrol`) |
 | `config` | path | required | The instance's own file, relative to `rustworld.toml`'s directory unless absolute |
 | `enabled` | bool | `true` | A disabled entry is not loaded and its file is not read by `check-config`. `ctl load` can load a configured instance |
 
@@ -350,7 +353,9 @@ rate = { lines = 5, per_secs = 2, burst = 10 }
 Validation, each error naming the module's file and the key (`core.database`, `core.inbox`, ...): unknown keys are
 errors; a string `database` must name a `[database.*]` pool; a module's own pool must not share its instance's name
 with a `[database.*]` pool (remove one of them, or name the shared one); `log.level` and `log.rate` follow the rules of
-an irc sink. A database URL is never echoed in an error.
+an irc sink. A database URL is never echoed in an error, nor is a value that names no pool (it may be a URL put
+where a pool name goes). A module file with `[core.database]` holds a URL: one that others can read is warned
+about (see [`[upgrade]`](#upgrade-optional)).
 
 A module's own pool is created lazily when the module loads, like any pool (a database that is down never prevents
 it), health-checked every 30 s and shown by `DBSTATUS` and the metrics under the instance name. It stays open while the
@@ -417,6 +422,7 @@ accepted: it only went into G-lines of unidented clients, which are reported her
 | `show_changline_ips` | boolean | `false` | Whether the IPs a channel G-line hits are logged |
 | `url_excessive_conn` | string | `""` | Appended to the reason of automatic G-lines for excessive connections |
 | `bootstrap_coder` | string | unset | A services account (printable ASCII, no spaces, at most 64 characters). If the oper table is empty when the instance loads, this account is added as a CODER, so a fresh install has an oper to run ADDUSER. Once any oper exists it is ignored |
+| `[oper_classes]` | table | empty | The IRC operator class remote oper (`auto_op`) gives each oper level: keys `uhs`, `oper`, `admin`, `smt`, `coder` (any case), values class names (one word, at most 32 characters). A level without an entry gets `oper`, ircu3's default class; `rustworld grant` lists the classes, `oper` first (the grant's default) whenever some level has no entry |
 
 Its database and the level and rate of its log channels go in the [`[core]` table](#the-core-table-of-a-module-file):
 `[core.database]` with the `url` of its own pool (or `[core] database = "<name>"` for a shared one); the module fails

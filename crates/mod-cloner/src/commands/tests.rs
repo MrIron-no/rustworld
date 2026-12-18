@@ -44,6 +44,8 @@ pub(super) struct FakeNet {
     pub(super) quit_batches: Vec<usize>,
     /// The module's own pseudo-user.
     pub(super) own: Option<SessionId>,
+    /// Whether a bulk batch is still running.
+    pub(super) running: bool,
 }
 
 impl Net for FakeNet {
@@ -91,6 +93,9 @@ impl Net for FakeNet {
     }
     fn join_skipped(&mut self, refusal: &JoinRefusal) {
         self.skipped.push(*refusal);
+    }
+    fn bulk_running(&mut self) -> bool {
+        self.running
     }
 }
 
@@ -191,6 +196,7 @@ fn net_with(state: State, granted: &[Scope]) -> FakeNet {
         batches: Vec::new(),
         quit_batches: Vec::new(),
         own: Some(SessionId(PSEUDO)),
+        running: false,
     }
 }
 

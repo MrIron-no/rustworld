@@ -378,10 +378,8 @@ fn validate_core(path: &Path, core: &CoreConfig) -> Result<(), ConfigError> {
         return Err(invalid(
             path,
             "audit.database".to_string(),
-            format!(
-                "unknown database \"{}\" (not defined in [database.*])",
-                audit.database
-            ),
+            // The value is not shown: it may be a URL with a password put where a pool name goes.
+            UNKNOWN_POOL.to_string(),
         ));
     }
     let mut seen = BTreeSet::new();
@@ -425,18 +423,21 @@ fn validate_core(path: &Path, core: &CoreConfig) -> Result<(), ConfigError> {
                 ));
             }
         }
-        for db in m.databases.iter().flatten() {
+        for (j, db) in m.databases.iter().flatten().enumerate() {
             if !core.database.contains_key(db) {
                 return Err(invalid(
                     path,
-                    format!("module[{i}].databases"),
-                    format!("unknown database \"{db}\" (not defined in [database.*])"),
+                    format!("module[{i}].databases[{j}]"),
+                    UNKNOWN_POOL.to_string(),
                 ));
             }
         }
     }
     Ok(())
 }
+
+/// The error of a key that should name a `[database.*]` pool and does not.
+const UNKNOWN_POOL: &str = "names no [database.*] pool (the value is not shown)";
 
 /// Config choices that are allowed but unsafe, one message each. [`load`] does not report them (at startup it runs
 /// before logging is up); its callers do: the daemon logs them at WARN at start and on rehash, `check-config` prints
@@ -450,6 +451,8 @@ fn validate_core(path: &Path, core: &CoreConfig) -> Result<(), ConfigError> {
 /// - `[upgrade] socket` is set: it is no longer used and is ignored.
 /// - `[upgrade] max_freeze_ms` is over [`WARN_FREEZE_MS`]: a freeze that long splits the member off.
 /// - `[metrics] bind` is not a loopback address and no `token_hash` is set: anyone who reaches it can scrape.
+/// - `[metrics] bind` is not a loopback address and a `token_hash` is set: the listener has no TLS, so the token
+///   travels in clear.
 ///
 /// [`file_warnings`] adds those about the file itself.
 pub fn warnings(core: &CoreConfig) -> Vec<String> {
@@ -482,33 +485,68 @@ pub fn warnings(core: &CoreConfig) -> Vec<String> {
                  can scrape; firewall it or set a token",
                 m.bind
             ));
+        } else if !loopback {
+            out.push(format!(
+                "metrics.bind {} is not a loopback address and the metrics listener has no TLS: the scrape token \
+                 travels in clear; keep it on a trusted network or put a TLS proxy in front",
+                m.bind
+            ));
         }
     }
     out
 }
 
-/// Warnings about `rustworld.toml` at `path` itself, shown with [`warnings`]: it names a binary the daemon executes
-/// (`[upgrade] binary`), so it should be owned by root or the daemon's user (`euid`) and not writable by group or
-/// others. A file that cannot be read gives none (loading it reports that).
-pub fn file_warnings(path: &Path, euid: u32) -> Vec<String> {
+/// Warnings about the config files themselves, shown with [`warnings`]: `rustworld.toml` at `path` (loaded as
+/// `loaded`) and the file of every enabled module. Each should be owned by root or the daemon's user (`euid`) and
+/// not writable by group or others: `rustworld.toml` names the binary a hot upgrade runs, a module file configures its
+/// module. A file that holds a database `url` (`rustworld.toml` with a `[database.*]` pool, a module file with
+/// `[core.database]`) should not be readable by others either (group read, as `root:rustworld` mode 0640, is fine). A file that cannot be read gives none
+/// (loading it reports that).
+pub fn file_warnings(loaded: &LoadedConfig, path: &Path, euid: u32) -> Vec<String> {
+    let mut out = one_file_warnings(
+        path,
+        euid,
+        "it names the binary a hot upgrade runs",
+        !loaded.core.database.is_empty(),
+    );
+    for (entry, _) in &loaded.modules {
+        out.extend(one_file_warnings(
+            &module::module_path(&loaded.base_dir, entry),
+            euid,
+            &format!("it configures module {}", entry.instance),
+            entry.own_database().is_some(),
+        ));
+    }
+    out
+}
+
+/// The [`file_warnings`] of one file, `why` saying what others could change through it; `holds_url`: it holds a
+/// database URL.
+fn one_file_warnings(path: &Path, euid: u32, why: &str, holds_url: bool) -> Vec<String> {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::metadata(path) else {
         return Vec::new();
     };
+    let mode = meta.mode() & 0o7777;
     let mut out = Vec::new();
     if meta.uid() != 0 && meta.uid() != euid {
         out.push(format!(
-            "{} is owned by uid {}, not by root or the daemon's user (uid {euid}); it names the binary a hot \
-             upgrade runs",
+            "{} is owned by uid {}, not by root or the daemon's user (uid {euid}); {why}",
             path.display(),
             meta.uid()
         ));
     }
-    if meta.mode() & 0o022 != 0 {
+    if mode & 0o022 != 0 {
         out.push(format!(
-            "{} is writable by group or others (mode {:o}); it names the binary a hot upgrade runs: chmod go-w it",
-            path.display(),
-            meta.mode() & 0o7777
+            "{} is writable by group or others (mode {mode:o}); {why}: chmod go-w it",
+            path.display()
+        ));
+    }
+    if holds_url && mode & 0o004 != 0 {
+        out.push(format!(
+            "{} is readable by others (mode {mode:o}); it holds a database URL, with any password in it: \
+             chmod o-r it",
+            path.display()
         ));
     }
     out

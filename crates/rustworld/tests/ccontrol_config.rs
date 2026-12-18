@@ -2,6 +2,7 @@
 //! config is valid with its commented mod.ccontrol blocks turned on.
 #![allow(clippy::unwrap_used)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,6 +148,10 @@ fn the_example_is_valid_with_ccontrol_enabled() {
             dir.join("modules").join(file),
         )
         .unwrap();
+    }
+    // Both hold a database URL: readable by the owner only, as a deployment's should be.
+    for file in ["rustworld.toml", "modules/ccontrol.toml"] {
+        std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     let out = check_config(&dir.join("rustworld.toml"));
     assert!(out.status.success(), "stderr: {}", stderr(&out));

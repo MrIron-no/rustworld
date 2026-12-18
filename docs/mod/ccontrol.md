@@ -146,8 +146,9 @@ smt = "admin"
 coder = "admin"
 ```
 
-The keys are the levels (`uhs`, `oper`, `admin`, `smt`, `coder`); a level without an entry gets the grant's default
-class (the first of its `oper_classes`). The class names are checked by the network, not here: a class the member's
+The keys are the levels (`uhs`, `oper`, `admin`, `smt`, `coder`); a level without an entry gets `oper`, ircu3's
+default class, which `rustworld grant` then lists first (the grant's default), so a table naming only `coder` gives
+the other levels `oper`, not the CODER class. The class names are checked by the network, not here: a class the member's
 grant does not list is refused (`operator class not granted`), logged at WARN once per class (not once per client),
 and that client is not asked again for it until its level's class changes or it reconnects. When an oper's level
 changes (MODUSER `-uf`) while one of its clients is opered by the member, the client is re-classed at once (no
@@ -160,9 +161,16 @@ services login or through another service keeps its status, also when its accoun
 the status itself (`MODE -o`) is opered again only when it is recognised again. Switching `auto_op` on, or lifting a
 suspension, opers nobody at once; the flag acts at the next recognition.
 
+**In flight.** One `+o` or `-o` is sent per client at a time. A change while one awaits its answer (a logout, a level
+change, a removal) is acted on once the answer comes, so a client that logs out while its `+o` is on the way is
+deopered once the `+o` is confirmed. A `+o` or `-o` that gets no answer in time is sent again if it is still wanted.
+
 **Requirements.** The module asks for `user.opmode` (an old `scopes` key in its `[[module]]` entry must not leave it
 out), and the signed network config must grant the
-member `user.opmode` with a non-empty `oper_classes` (ircu3 `e2b7d8f` or later). Without them the feature is inert:
+member `user.opmode` with a non-empty `oper_classes` (ircu3 `e2b7d8f` or later). Every class the opers' levels ask for must be in the grant's
+`oper_classes`, `oper` included when a level has no `[oper_classes]` entry: a class the grant lacks is never asked
+for (it would only be refused, and the grant's default class may be a higher one), and a WARN names it once; a
+client the module opered with another class whose level moves to such a class is deopered. Without them the feature is inert:
 nothing is sent, and the module logs one WARN saying what is missing (`auto_op is inert: ...`) once some oper has
 `auto_op` on.
 
@@ -215,9 +223,12 @@ counted on (`LIMITS addisp isp 10 64`; `chccidr` sets the IPv4 and IPv6 prefixes
 - **Service addresses are not clients.** A check or connect from an unspecified address (`0.0.0.0`, `::`, which
   GNUWorld's services carry) or a loopback one (`127.0.0.0/8`, `::1`) is never held to the limits or G-lined.
   Loopback is the address every RustWorld member gives a pseudo-user or clone without one of its own: several members
-  can share it, and a G-line on it would remove all their services. A user on this member's own server is skipped
+  can share it, and a G-line on it would remove all their services. The trade-off: a real client whose ircu3 server
+  reports a loopback address for it (one behind a local proxy or TLS terminator that does not pass the client's own
+  address on) is not held to the limits either. A user on this member's own server is skipped
   too, whatever its address (mod.cloner's clones with an IP for a host); the member is told apart by its name in the
-  network config, as for the oper channels.
+  network config, as for the oper channels. While the config does not name this member, its own users cannot be told
+  apart and are held to the limits like any client (those with a loopback address excepted); a WARN says so once.
 - **Checks fail open.** If the module cannot take a check (its inbox is full, or the module is not running) the core
   answers `OK` itself, writes a WARN on `rustworld::core` (at most once per 10 s) and counts it in
   `checks_failed_open` of the module in `rustworld ctl status` ([Core endpoints](../api.md#core-endpoints)). A rising count means
@@ -420,9 +431,9 @@ on_unreachable = "accept"
   module answers its `dronecheck` query, at most 5 s; an unreachable member lets the client in, as the module itself
   fails open. Only one module may hold `query.answer`.
 - `user.opmode` and `oper_classes`: [remote oper](#remote-oper-auto_op). The classes are the values of
-  `[oper_classes]`, the lowest level's first (it becomes the grant's default, which a level without an entry gets);
-  with no `[oper_classes]`, `"oper"`, ircu3's default class, which every oper with `auto_op` then gets. The network
-  config must define the classes. Leave `user.opmode` and `oper_classes` out where no oper uses `auto_op`.
+  `[oper_classes]`, the lowest level's first, after `"oper"` (ircu3's default class, which a level without an entry
+  gets) when some level has no entry; `"oper"` goes first then, as the grant's default. With no `[oper_classes]`, only
+  `"oper"`, which every oper with `auto_op` then gets. The network config must define the classes. Leave `user.opmode` and `oper_classes` out where no oper uses `auto_op`.
 
 ## Differences from GNUWorld
 

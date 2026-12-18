@@ -81,15 +81,12 @@ pub fn umodes(cfg: &Config, settings: &CloneSettings) -> String {
 
 /// A random IPv4 address for a clone whose host is a name, as GNUWorld gives its clones a random IP: the clones of
 /// one load spread over many addresses, so connection limits (mod.ccontrol's, or other services') do not see them as
-/// one host. Never in 0/8, 127/8 or 224/3 (multicast and reserved), which no client connects from.
+/// one host. Drawn from 198.18.0.0/15, the range set aside for benchmarking (RFC 2544), so that no clone shares a
+/// limit group with a real user and no service G-lines a real range for them; never ending in `.0` or `.255`.
 fn random_ip(rng: &mut StdRng) -> IpAddr {
-    loop {
-        let ip = Ipv4Addr::from(rng.random::<u32>());
-        let first = ip.octets()[0];
-        if first != 0 && first != 127 && first < 224 {
-            return IpAddr::V4(ip);
-        }
-    }
+    let [b, c] = rng.random::<[u8; 2]>();
+    let d = rng.random_range(1..=254);
+    IpAddr::V4(Ipv4Addr::new(198, 18 | (b & 1), c, d))
 }
 
 /// One of `values` at random; empty when there are none (the config requires at least one).
@@ -289,8 +286,12 @@ mod tests {
                     let Some(IpAddr::V4(ip)) = u.ip else {
                         panic!("no random IPv4 for {u:?}");
                     };
-                    let first = ip.octets()[0];
-                    assert!(first != 0 && first != 127 && first < 224, "{ip}");
+                    let [a, b, _, d] = ip.octets();
+                    assert!(
+                        a == 198 && (b == 18 || b == 19),
+                        "{ip} not in 198.18.0.0/15"
+                    );
+                    assert!(d != 0 && d != 255, "{ip}");
                     random.insert(ip);
                 }
                 ip => assert_eq!(u.ip, Some(ip.parse().unwrap())),
@@ -298,8 +299,14 @@ mod tests {
             seen.insert(u.host);
         }
         assert_eq!(seen.len(), 3);
-        // The clones with a name for a host do not share one address.
+        // The clones with a name for a host do not share one address, and spread over the whole range.
         assert!(random.len() > 50, "{}", random.len());
+        for b in [18, 19] {
+            assert!(
+                random.iter().any(|ip| ip.octets()[1] == b),
+                "none in 198.{b}"
+            );
+        }
     }
 
     #[test]

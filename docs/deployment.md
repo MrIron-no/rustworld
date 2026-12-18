@@ -161,6 +161,9 @@ chown -R 10001:10001 /srv/rustworld/etc
 chmod 600 /srv/rustworld/etc/member.key
 ```
 
+`rustworld.toml` and module files that hold a database `url` should not be readable by others either (`chmod 600`,
+or 640 with the daemon's group); the daemon warns about one that others can read.
+
 An API token: generate it, keep the token, and put the hash in `[[api.token]] hash`:
 
 ```sh
@@ -237,7 +240,8 @@ docker run -d --name rustworld \
 - **Stopping**: `docker stop` sends `SIGTERM` to the entry point, which forwards it to the daemon (the pid in the
   pidfile): a graceful shutdown (modules say goodbye, pseudo-users quit). It takes a few seconds at most, well inside
   Docker's default 10 s.
-- **Rehash**: after editing the config, `docker kill --signal HUP rustworld` reloads it (see
+- **Rehash**: after editing the config, `docker kill --signal HUP rustworld` reloads it (the entry point forwards
+  `SIGHUP`, and `SIGUSR2` for a hot upgrade, to the daemon) (see
   [operating.md](operating.md#signals) for what a rehash changes and what needs a restart).
 - **Logs**: the template logs to the console, so `docker logs -f rustworld`.
 

@@ -28,6 +28,7 @@ use rustworld_util::irc::casefold;
 use tracing::Level;
 
 use crate::config::Config;
+use crate::own::UnknownMember;
 
 /// The reason a user who is not an IRC operator is kicked from an oper channel with (GNUWorld's).
 pub const KICK_REASON: &str = "This is now an IRC Operator only channel";
@@ -49,20 +50,11 @@ pub fn oper_channels(config: &Config) -> BTreeSet<String> {
         .collect()
 }
 
-/// The server id of this member in `ctx`'s view of the network, if the network config names it.
-pub(crate) fn own_server(ctx: &Ctx) -> Option<ServerId> {
-    ctx.net()
-        .servers()
-        .into_iter()
-        .find(|s| s.name.eq_ignore_ascii_case(ctx.member_name()))
-        .map(|s| s.id)
-}
-
 /// What the oper-channel guard keeps between events.
 #[derive(Debug, Default)]
 pub struct OperChannels {
-    /// The warning that this member is not in the network config was logged, and the member has not been found since.
-    unknown_member_warned: bool,
+    /// The warning that this member is not in the network config.
+    unknown_member: UnknownMember,
 }
 
 /// Whether `session` of `net` may stay in an oper channel: an IRC operator, a network service (`+k`), the pseudo-user
@@ -104,20 +96,8 @@ impl OperChannels {
     /// This member's server, or `None` with a warning (once, until the member is found again) that oper channels are
     /// not cleared (see the module documentation).
     fn own_server_or_warn(&mut self, ctx: &Ctx) -> Option<ServerId> {
-        let own = own_server(ctx);
-        match own {
-            Some(_) => self.unknown_member_warned = false,
-            None if !std::mem::replace(&mut self.unknown_member_warned, true) => {
-                let text = format!(
-                    "not clearing the oper channels of non-operators: this member ({}) is not in the network config, \
-                     so its own pseudo-users cannot be told apart",
-                    ctx.member_name()
-                );
-                ctx.log_event(Level::WARN, None, &text);
-            }
-            None => {}
-        }
-        own
+        self.unknown_member
+            .own_server(ctx, "not clearing the oper channels of non-operators")
     }
 
     /// `session` joined `channel` (in `net`): when it is an oper channel, the pseudo-user landing secures it
@@ -473,13 +453,13 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         let mut guard = OperChannels::default();
         guard.on_join(&ctx, &net, &config(), "#Opers", sid(2));
         // Warned once: the flag holds until the member is found again.
-        assert!(guard.unknown_member_warned);
+        assert!(guard.unknown_member.warned());
         guard.secure_all(&ctx, &net, &config());
-        assert!(guard.unknown_member_warned);
+        assert!(guard.unknown_member.warned());
         let known = build(builder());
         let (known_ctx, _) = super::tests::ctx(&known);
         assert!(guard.own_server_or_warn(&known_ctx).is_some());
-        assert!(!guard.unknown_member_warned);
+        assert!(!guard.unknown_member.warned());
         let actions = all(&log).await;
         assert!(kicked(&actions).is_empty(), "{actions:?}");
         assert_eq!(modes(&actions), [("#Opers".to_owned(), "+ns".to_owned())]);

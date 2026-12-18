@@ -192,6 +192,8 @@ fn check_config_accepts_every_shipped_config_without_warnings() {
             .filter(|l| l.starts_with("warning:"))
             // The milestone shares mod.ccontrol's pool with the audit log on purpose.
             .filter(|l| !l.contains("audit.database"))
+            // A checkout's files are readable by others; that warning has its own tests.
+            .filter(|l| !l.contains("readable by others"))
             .collect();
         assert!(warnings.is_empty(), "{}: {warnings:?}", path.display());
     }

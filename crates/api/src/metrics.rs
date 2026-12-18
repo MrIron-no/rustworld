@@ -4,17 +4,26 @@
 //! API. Without a token hash every client may scrape; with one (an argon2 PHC string, like `[[api.token]] hash`) a
 //! scrape needs `Authorization: Bearer <token>` and gets 401 otherwise. Successful verifications are cached as in the
 //! API ([`crate::CACHE_TTL`]). Every other path is 404, every other method on `/metrics` 405.
+//!
+//! Scrapes are bounded ([`MetricsLimits`]): a client must send its request headers within a time limit, only so many
+//! requests run at once (the others get 503 at once), and each must be answered within a time limit (503 otherwise).
+//! A rendered body is reused for a short while, and concurrent scrapes wait for a single render, so a burst of scrapes
+//! costs one render (one query to the core); the token is still checked on every request.
 
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::auth::{Access, Authenticator, TokenSpec, VerifyError, bearer, error, unauthorized};
 use crate::core_routes::BoxFuture;
@@ -26,11 +35,44 @@ pub type Render = Arc<dyn Fn() -> BoxFuture<'static, String> + Send + Sync>;
 /// The `Content-Type` of a scrape.
 pub use rustworld_metrics::CONTENT_TYPE;
 
+/// How long requests in flight may still run once the listener stops accepting.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// The bounds a metrics listener puts on its clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MetricsLimits {
+    /// Requests served at once; one more is answered 503 at once.
+    pub max_concurrent: usize,
+    /// How long a request may take to be answered; past it, 503.
+    pub request_timeout: Duration,
+    /// How long a client may take to send its request headers; past it, the connection is closed.
+    pub header_read_timeout: Duration,
+    /// How long a rendered body is reused for later scrapes.
+    pub cache_ttl: Duration,
+}
+
+impl Default for MetricsLimits {
+    /// 8 requests at once, 10 s per request (Prometheus' default scrape timeout), 5 s for the headers, a body reused
+    /// for 1 s.
+    fn default() -> MetricsLimits {
+        MetricsLimits {
+            max_concurrent: 8,
+            request_timeout: Duration::from_secs(10),
+            header_read_timeout: Duration::from_secs(5),
+            cache_ttl: Duration::from_secs(1),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Shared {
     render: Render,
     /// `None`: scrapes need no token.
     auth: Arc<RwLock<Option<Arc<Authenticator>>>>,
+    limits: MetricsLimits,
+    permits: Arc<Semaphore>,
+    /// The last rendered body and when it was rendered. Held across a render, so concurrent scrapes wait for one.
+    cache: Arc<Mutex<Option<(Instant, String)>>>,
 }
 
 /// The metrics listener's app and its token. Cheap to clone; clones share the token.
@@ -57,14 +99,26 @@ fn authenticator(token_hash: Option<String>) -> Option<Arc<Authenticator>> {
 }
 
 impl MetricsServer {
-    /// A server answering scrapes with `render`; with `token_hash`, only for that bearer token.
+    /// A server answering scrapes with `render`, within the default [`MetricsLimits`]; with `token_hash`, only for
+    /// that bearer token.
     pub fn new(token_hash: Option<String>, render: Render) -> MetricsServer {
+        let limits = MetricsLimits::default();
         MetricsServer {
             shared: Shared {
                 render,
                 auth: Arc::new(RwLock::new(authenticator(token_hash))),
+                limits,
+                permits: Arc::new(Semaphore::new(limits.max_concurrent)),
+                cache: Arc::new(Mutex::new(None)),
             },
         }
+    }
+
+    /// The same server within `limits` instead.
+    pub fn with_limits(mut self, limits: MetricsLimits) -> MetricsServer {
+        self.shared.limits = limits;
+        self.shared.permits = Arc::new(Semaphore::new(limits.max_concurrent));
+        self
     }
 
     /// Replaces the token hash (`None`: no token needed); cached verifications of the old one are dropped.
@@ -72,15 +126,17 @@ impl MetricsServer {
         *self.shared.auth.write().unwrap_or_else(|e| e.into_inner()) = authenticator(token_hash);
     }
 
-    /// The app: `GET /metrics` and nothing else.
+    /// The app: `GET /metrics` and nothing else, within the concurrency limit and the request timeout.
     pub fn router(&self) -> Router {
         Router::new()
             .route("/metrics", get(scrape))
+            .layer(from_fn_with_state(self.shared.clone(), limit))
             .with_state(self.shared.clone())
     }
 
     /// Serves the app over plain HTTP on `listener` (bound beforehand, or handed over by the process before this
-    /// one) until `shutdown` completes; requests in flight then finish. Must be called within a tokio runtime.
+    /// one) until `shutdown` completes; requests in flight then have 5 s to finish. Must be called
+    /// within a tokio runtime.
     pub fn serve_listener(
         &self,
         listener: std::net::TcpListener,
@@ -95,14 +151,52 @@ impl MetricsServer {
             source,
         };
         listener.set_nonblocking(true).map_err(listen_err)?;
-        let listener = tokio::net::TcpListener::from_std(listener).map_err(listen_err)?;
+        let mut server = axum_server::from_tcp(listener);
+        server
+            .http_builder()
+            .http1()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(self.shared.limits.header_read_timeout);
+        let handle = axum_server::Handle::new();
+        let trigger = handle.clone();
+        let watcher = tokio::spawn(async move {
+            shutdown.await;
+            trigger.graceful_shutdown(Some(SHUTDOWN_GRACE));
+        });
         tracing::info!(target: "rustworld::api", addr = %addr, "metrics listening (http)");
         Ok(tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown)
-                .await
+            let result = server.handle(handle).serve(app.into_make_service()).await;
+            watcher.abort();
+            result
         }))
     }
+}
+
+/// Refuses requests past the concurrency limit and answers those past the request timeout with 503.
+async fn limit(State(shared): State<Shared>, req: Request, next: Next) -> Response {
+    let Ok(_permit) = Arc::clone(&shared.permits).try_acquire_owned() else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+    };
+    match tokio::time::timeout(shared.limits.request_timeout, next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => {
+            tracing::debug!(target: "rustworld::api", "metrics: scrape timed out");
+            error(StatusCode::SERVICE_UNAVAILABLE, "timeout")
+        }
+    }
+}
+
+/// The body to serve: the cached one while it is fresh, a new render otherwise.
+async fn body(shared: &Shared) -> String {
+    let mut cache = shared.cache.lock().await;
+    if let Some((at, body)) = &*cache
+        && at.elapsed() < shared.limits.cache_ttl
+    {
+        return body.clone();
+    }
+    let body = (shared.render)().await;
+    *cache = Some((Instant::now(), body.clone()));
+    body
 }
 
 async fn scrape(State(shared): State<Shared>, req: Request) -> Response {
@@ -124,8 +218,7 @@ async fn scrape(State(shared): State<Shared>, req: Request) -> Response {
             }
         }
     }
-    let body = (shared.render)().await;
-    let mut resp = body.into_response();
+    let mut resp = body(&shared).await.into_response();
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(CONTENT_TYPE));
     resp

@@ -4,7 +4,8 @@
 //! of its clients that is not an operator yet: a user that connects with the oper's services account, a user whose
 //! account changes to it, and every such user present at `Ready` and `Resync`. The module sends a server-sourced user
 //! `OPMODE +o` ([`UserOpMode::Oper`], scope `user.opmode`) with the class `[oper_classes]` names for the oper's level
-//! (see [`crate::config`]), or the grant's default class for a level without an entry.
+//! (see [`crate::config`]), or [`crate::config::FALLBACK_OPER_CLASS`] for a level without an entry, which the grant
+//! lists first.
 //!
 //! # Whose operator status it touches
 //!
@@ -29,6 +30,10 @@
 //! `REMOTE OPER` line. A refusal (a class the grant does not list: `operator class not granted`) is logged at WARN
 //! once per class and reason, not once per user, and that session is not asked again for that class until its level's
 //! class changes or it reconnects.
+//!
+//! One act is in flight per session; a change meanwhile is acted on when its outcome comes (the session is looked at
+//! again after every outcome but a refused `-o`). An act that times out is forgotten and the session looked at again,
+//! so a `+o` or `-o` still wanted is sent again.
 //!
 //! # When it is inert
 //!
@@ -146,7 +151,7 @@ fn wanted(config: &Config, tables: &Snapshot, user: &User, now: i64) -> Option<O
         return None;
     }
     let level = Level::from_i16(oper.level)?;
-    Some(config.oper_class(level).map(str::to_owned))
+    Some(Some(config.oper_class(level).to_owned()))
 }
 
 /// Why a user of this module's no longer qualifies (for the log line).
@@ -215,6 +220,8 @@ impl AutoOp {
         now: i64,
     ) {
         let view = View::new(ctx, state);
+        // A session whose act was answered: looked at again, as what it was waiting for may have changed meanwhile.
+        let mut answered = None;
         match event {
             NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
                 self.forget(*session);
@@ -229,7 +236,9 @@ impl AutoOp {
                     self.opered.remove(session);
                 }
             }
-            NetEvent::ActionOutcome { id, outcome } => self.on_outcome(ctx, *id, outcome),
+            NetEvent::ActionOutcome { id, outcome } => {
+                answered = self.on_outcome(ctx, *id, outcome);
+            }
             _ => {}
         }
         let table_changed = self.note_tables(tables, now);
@@ -248,6 +257,9 @@ impl AutoOp {
                 );
             }
             return;
+        }
+        if let Some(session) = answered {
+            self.consider(ctx, config, tables, &view, session, now);
         }
         match event {
             NetEvent::Ready | NetEvent::Resync => {
@@ -364,6 +376,24 @@ impl AutoOp {
         }
         let want = wanted(config, tables, user, now);
         let ours = self.ours(view, session, user);
+        // A class the network grant does not list would only be refused: say so once and ask nothing, rather than
+        // fall back to the grant's default class, which may be a higher one. A user this module opered with another
+        // class (a demotion to such a level) is deopered: keeping the old class could keep a higher one.
+        if let (Some(Some(class)), Some(grant)) = (&want, view.grant)
+            && !grant.oper_classes.iter().any(|c| c == class)
+        {
+            if ours.is_some() {
+                self.deoper(ctx, session, user, &format!("class {class} not granted"));
+            }
+            self.warn_once(
+                ctx,
+                &format!(
+                    "auto_op: the network grant's oper_classes do not list {class}, the class some opers' level asks \
+                     for: add it to the grant (`rustworld grant` prints it) or map the level in [oper_classes]"
+                ),
+            );
+            return;
+        }
         match (want, ours) {
             (Some(class), Some(current)) => {
                 // Without the grant the default class is unknown: compare with the class asked for.
@@ -462,11 +492,10 @@ impl AutoOp {
         }
     }
 
-    /// The outcome of an act of this module's (others are ignored).
-    fn on_outcome(&mut self, ctx: &Ctx, id: ActionId, outcome: &Outcome) {
-        let Some(sent) = self.sent.remove(&id) else {
-            return;
-        };
+    /// The outcome of an act of this module's (others are ignored). Returns the session to look at again: every
+    /// answered act's but a refused `-o`'s, which would only be refused again.
+    fn on_outcome(&mut self, ctx: &Ctx, id: ActionId, outcome: &Outcome) -> Option<SessionId> {
+        let sent = self.sent.remove(&id)?;
         lock_wanted(&self.wanted).remove(&id);
         match outcome {
             Outcome::Confirmed => {
@@ -474,31 +503,44 @@ impl AutoOp {
                     self.opered.remove(&sent.session);
                 }
                 ctx.log_event(tracing::Level::INFO, None, &sent.line);
+                Some(sent.session)
             }
             Outcome::Refused(reason) => {
-                let what = match &sent.oper {
-                    Some(class) => {
-                        self.refused.insert(sent.session, class.clone());
-                        // A refused re-class leaves the grant as it was; a refused `+o` leaves no operator.
-                        match sent.before {
-                            Some(before) => {
-                                self.opered.insert(sent.session, before);
-                            }
-                            None => {
-                                self.opered.remove(&sent.session);
-                            }
-                        }
-                        format!(
-                            "+o {}",
-                            class.as_deref().unwrap_or("with the default class")
-                        )
-                    }
-                    None => "-o".to_owned(),
+                let Some(class) = &sent.oper else {
+                    self.warn_once(ctx, &format!("auto_op: -o refused: {reason}"));
+                    return None;
                 };
+                self.refused.insert(sent.session, class.clone());
+                let what = format!(
+                    "+o {}",
+                    class.as_deref().unwrap_or("with the default class")
+                );
+                let session = sent.session;
+                self.restore(sent);
                 self.warn_once(ctx, &format!("auto_op: {what} refused: {reason}"));
+                Some(session)
             }
             Outcome::TimedOut => {
                 self.warn_once(ctx, "auto_op: an OPMODE got no answer in time");
+                let session = sent.session;
+                // A `-o` leaves the session tracked, so it is sent again; a `+o` goes back to before it was asked.
+                if sent.oper.is_some() {
+                    self.restore(sent);
+                }
+                Some(session)
+            }
+        }
+    }
+
+    /// Undoes the tracking of an unanswered or refused `+o`: a re-class goes back to the grant it had, a first `+o`
+    /// leaves no operator.
+    fn restore(&mut self, sent: Sent) {
+        match sent.before {
+            Some(before) => {
+                self.opered.insert(sent.session, before);
+            }
+            None => {
+                self.opered.remove(&sent.session);
             }
         }
     }
