@@ -34,9 +34,38 @@ Pick one: the binary, or the container image.
 
 ### The binary
 
+With [`just`](https://github.com/casey/just) (`cargo install just`, or your distribution's package), on Linux with
+systemd:
+
 ```sh
 git clone <rustworld repository> rustworld && cd rustworld
-cargo build --release -p rustworld
+just build                          # as yourself: cargo build --release --locked
+sudo "$(command -v just)" install   # as root; command -v because sudo's PATH may not have ~/.cargo/bin
+```
+
+`just install` only copies what `just build` made, so cargo never runs as root. It does steps 2, 4 and 7's set-up for
+you:
+- **The binary:** installs it to `/usr/local/bin`, root-owned.
+- **The service user:** creates the system user `rustworld`, with home `/var/lib/rustworld` and no login shell.
+- **The state directory:** creates `/var/lib/rustworld` (0750, owned by `rustworld`). It holds the network cache and
+  the log file.
+- **The config:** creates `/etc/rustworld` and `/etc/rustworld/modules` (0750, `root:rustworld`). It copies in the
+  example configs (0640, `root:rustworld`) and never overwrites a file that is already there.
+- **The unit:** installs the systemd unit `/etc/systemd/system/rustworld.service`, from `deploy/systemd/` with this
+  install's paths.
+- **The check:** runs `check-config` as `rustworld`.
+
+`/run/rustworld`, for the pidfile, is made by systemd at each start (`RuntimeDirectory=`). The member's certificate and
+key (step 3) are yours to add. Run the same two commands after `git pull` to update: the config is kept, and the
+install says how to move a running daemon to the new binary. `PREFIX`, `CONFDIR`, `STATEDIR`, `UNITDIR` and
+`SERVICE_USER` change the paths (`sudo PREFIX=/opt/rustworld just install`). `DESTDIR` stages the tree for a package,
+with no user, no chown and no systemd. `just uninstall` removes the binary and the unit and keeps the config, the state
+and the user.
+
+Without `just`, by hand:
+
+```sh
+cargo build --release --locked -p rustworld
 sudo install -m 0755 target/release/rustworld /usr/local/bin/rustworld
 ```
 
@@ -103,7 +132,8 @@ the member's identity.
 
 ## 4. Write `rustworld.toml` and the module files
 
-Use a directory such as `/etc/rustworld` and start from the examples. The example config assumes that directory and
+`just install` has done this section's directories, copies, user and permissions; edit the copies and add the key.
+By hand: use a directory such as `/etc/rustworld` and start from the examples. The example config assumes that directory and
 `/var/lib/rustworld` for state.
 
 ```sh
@@ -321,7 +351,8 @@ file there shows only at start. In the container image the same command runs as 
 
 ### Under systemd
 
-With the user from step 4, write `/etc/systemd/system/rustworld.service`:
+`just install` has installed this unit. By hand: with the user from step 4, write
+`/etc/systemd/system/rustworld.service` (the same text is in `deploy/systemd/rustworld.service`):
 
 ```ini
 [Unit]

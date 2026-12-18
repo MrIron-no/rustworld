@@ -139,11 +139,20 @@ fn check_config_rejects_an_unknown_kind() {
 fn the_example_is_valid_with_ccontrol_enabled() {
     let dir = temp_dir("example");
     let text = std::fs::read_to_string(examples().join("rustworld.toml")).unwrap();
-    // The example logs to /var/lib/rustworld, which check-config probes: point it at the test's directory.
-    let enabled = uncomment_ccontrol(&text).replace(
-        "path = \"/var/lib/rustworld/rustworld.log\"",
-        &format!("path = \"{}\"", dir.join("rustworld.log").display()),
-    );
+    // The example keeps its log and network cache in /var/lib/rustworld, which check-config probes: point them at the
+    // test's directory.
+    let enabled = uncomment_ccontrol(&text)
+        .replace(
+            "path = \"/var/lib/rustworld/rustworld.log\"",
+            &format!("path = \"{}\"", dir.join("rustworld.log").display()),
+        )
+        .replace(
+            "network_cache = \"/var/lib/rustworld/network-cache.json\"",
+            &format!(
+                "network_cache = \"{}\"",
+                dir.join("network-cache.json").display()
+            ),
+        );
     assert!(enabled.lines().any(|l| l == "kind = \"ccontrol\""));
     std::fs::write(dir.join("rustworld.toml"), enabled).unwrap();
     for file in ["debug.toml", "s3test.toml", "ccontrol.toml"] {

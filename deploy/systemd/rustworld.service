@@ -1,0 +1,18 @@
+[Unit]
+Description=RustWorld services
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=rustworld
+ExecStart=/usr/local/bin/rustworld run --config /etc/rustworld/rustworld.toml --pidfile /run/rustworld/rustworld.pid
+RuntimeDirectory=rustworld
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStop=/bin/sh -c 'kill -TERM $MAINPID; while kill -0 $MAINPID 2>/dev/null; do sleep 0.1; done'
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -109,13 +109,21 @@ config = "modules/debug.toml"
 fn example_copy() -> PathBuf {
     let example = temp_dir("example");
     let text = std::fs::read_to_string(examples().join("rustworld.toml")).unwrap();
-    let filled = text.replace(
-        "path = \"/var/lib/rustworld/rustworld.log\"",
-        &format!("path = \"{}\"", example.join("rustworld.log").display()),
-    );
+    let filled = text
+        .replace(
+            "path = \"/var/lib/rustworld/rustworld.log\"",
+            &format!("path = \"{}\"", example.join("rustworld.log").display()),
+        )
+        .replace(
+            "network_cache = \"/var/lib/rustworld/network-cache.json\"",
+            &format!(
+                "network_cache = \"{}\"",
+                example.join("network-cache.json").display()
+            ),
+        );
     assert_ne!(
         filled, text,
-        "the example's file sink path changed: update this test"
+        "the example's state paths changed: update this test"
     );
     std::fs::write(example.join("rustworld.toml"), filled).unwrap();
     std::fs::create_dir_all(example.join("modules")).unwrap();
@@ -1148,4 +1156,19 @@ async fn audit_route_serves_records_from_the_audit_database() {
 
     kill(&daemon, "-TERM");
     assert_eq!(wait_exit(&mut daemon, 10).await, Some(0));
+}
+
+/// INSTALL.md's systemd unit is the one `just install` installs (`deploy/systemd/rustworld.service`).
+#[test]
+fn install_md_shows_the_shipped_unit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let unit = std::fs::read_to_string(root.join("deploy/systemd/rustworld.service")).unwrap();
+    let doc = std::fs::read_to_string(root.join("INSTALL.md")).unwrap();
+    let start = doc.find("```ini\n[Unit]").expect("INSTALL.md has the unit") + "```ini\n".len();
+    let end = start + doc[start..].find("```").unwrap();
+    assert_eq!(
+        &doc[start..end],
+        unit,
+        "INSTALL.md and deploy/systemd/rustworld.service differ"
+    );
 }
