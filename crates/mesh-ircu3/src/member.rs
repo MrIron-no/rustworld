@@ -484,6 +484,7 @@ impl Member {
                     target: InboundTarget::Stealth(stealth_name(&name)),
                     kind,
                     text,
+                    seen_by: Vec::new(),
                 }));
             }
             Event::Check { from, key, query } => {
@@ -616,6 +617,7 @@ impl Member {
                 target,
                 kind: kind.clone(),
                 text: message.text.clone(),
+                seen_by: Vec::new(),
             }));
         }
     }

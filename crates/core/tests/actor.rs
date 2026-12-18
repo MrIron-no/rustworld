@@ -508,6 +508,7 @@ fn snap_message(id: u64) -> InboundMessage {
         target: InboundTarget::Stealth("snap".into()),
         kind: MsgKind::Privmsg,
         text: "snap".into(),
+        seen_by: Vec::new(),
     }
 }
 
@@ -901,6 +902,7 @@ async fn stealth_message_is_answered_then_delivered_then_replied_as_server_notic
         target: InboundTarget::Stealth("DeBug".into()),
         kind: MsgKind::Privmsg,
         text: "hi".into(),
+        seen_by: Vec::new(),
     };
     fake.deliver(msg.clone());
     until("reply", || actions(&fake).len() >= 2).await;
@@ -939,6 +941,7 @@ async fn unknown_stealth_name_is_answered_unknown_and_not_delivered() {
         target: InboundTarget::Stealth("nobody".into()),
         kind: MsgKind::Privmsg,
         text: "hi".into(),
+        seen_by: Vec::new(),
     });
     until("directed reply", || !actions(&fake).is_empty()).await;
     tokio::time::sleep(Duration::from_millis(200)).await;

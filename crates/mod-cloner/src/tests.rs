@@ -52,6 +52,7 @@ fn message(
         target,
         kind,
         text: text.to_owned(),
+        seen_by: Vec::new(),
     }
 }
 
@@ -188,6 +189,30 @@ pub(super) fn cmd(text: &str) -> InboundMessage {
         MsgKind::Privmsg,
         text,
     )
+}
+
+/// A permitted user's message to one of the clones (which now reach the module, as pool users) is no command.
+#[tokio::test]
+async fn a_message_to_a_clone_is_not_a_command() {
+    let mut m = Cloner::new(
+        Config::parse(&table("permit_user = [\"mriron\"]\nallow_opers = false")).unwrap(),
+    );
+    let (ctx, mut rx) = Ctx::new_for_test(
+        "cloner",
+        BTreeSet::from([Scope::Pseudo]),
+        Some(SessionId(ME)),
+    );
+    let to_clone = message(
+        Some("mriron"),
+        InboundTarget::Pseudo(SessionId(ME + 1)),
+        MsgKind::Privmsg,
+        "STATUS",
+    );
+    run(&mut m, &ctx, state(false), to_clone).await;
+    assert!(replies(&mut rx).is_empty());
+    // The same line to the pseudo-user is one.
+    run(&mut m, &ctx, state(false), cmd("showcommands")).await;
+    assert!(!replies(&mut rx).is_empty());
 }
 
 #[tokio::test]

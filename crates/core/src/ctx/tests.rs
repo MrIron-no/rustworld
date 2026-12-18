@@ -26,6 +26,7 @@ pub(super) fn inbound(target: InboundTarget, secure: bool) -> InboundMessage {
         target,
         kind: MsgKind::Privmsg,
         text: "help".into(),
+        seen_by: Vec::new(),
     }
 }
 

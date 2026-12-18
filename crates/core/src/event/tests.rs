@@ -20,6 +20,7 @@ pub(super) fn message() -> NetEvent {
         target: InboundTarget::Pseudo(sid(2)),
         kind: MsgKind::Privmsg,
         text: "hi".into(),
+        seen_by: Vec::new(),
     })
 }
 

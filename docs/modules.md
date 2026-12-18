@@ -270,6 +270,9 @@ if let NetEvent::PoolUser(PoolEvent::Landed { session, .. }) = &d.event {
 }
 ```
 
+With `EventKind::Message` in its subscription, a module also receives what its pool users receive: messages sent to
+them, and channel messages on the channels they are in ([Replying to messages](#replying-to-messages)).
+
 ### Subscription
 
 ```rust
@@ -567,7 +570,19 @@ except the methods marked `async`.
 ### Replying to messages
 
 An `InboundMessage` carries `from`, `from_nick`, `from_account`, `secure`, `target` (`Pseudo`, `Stealth` or
-`Channel`), `kind` and `text`. `from_account` is the authenticated account, if any: **authorise on it, never on the
+`Channel`), `kind`, `text` and `seen_by`: which of your own users it reached (your pseudo-user or the pool user it
+was sent to, or those of them on the channel).
+
+Who gets a message:
+
+- **To your pseudo-user or a stealth name:** you, whatever your subscription.
+- **To one of your pool users:** you, if your subscription includes `EventKind::Message`.
+- **To a channel:** every module that subscribes to `Message` and has its pseudo-user or a pool user on the channel,
+  once per module however many of its users are there. This is how a module watches channels through pool users,
+  as mod.dronescan's spy clients do.
+
+A module whose commands come to its pseudo-user should check `target` before treating a message as a command:
+mod.cloner takes commands only from messages to its pseudo-user, never from a channel or one of its clones. `from_account` is the authenticated account, if any: **authorise on it, never on the
 nick.** mod.debug and mod.s3test ignore every message without an account listed in `permit_user`, and ignore NOTICEs
 (which also prevents notice loops).
 

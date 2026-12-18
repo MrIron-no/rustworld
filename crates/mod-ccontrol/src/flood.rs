@@ -296,6 +296,7 @@ mod tests {
             target: InboundTarget::Pseudo(SessionId(99)),
             kind: MsgKind::Privmsg,
             text: "hi".to_owned(),
+            seen_by: Vec::new(),
         }
     }
 

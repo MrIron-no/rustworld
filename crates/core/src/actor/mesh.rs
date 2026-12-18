@@ -141,9 +141,13 @@ impl Actor {
 
     async fn on_message(&mut self, msg: InboundMessage) {
         let host = &self.host;
-        let routed = self.presence.route(msg, &self.state, |instance| {
-            host.subscribes(instance, EventKind::Message)
-        });
+        let pool = host.pool_shared();
+        let routed = self.presence.route_with_pool(
+            msg,
+            &self.state,
+            |instance| host.subscribes(instance, EventKind::Message),
+            |sessions| pool.owners(sessions.iter().copied()),
+        );
         // Stealth answers go out before the message is delivered.
         for action in routed.actions {
             let id = self.next_id();

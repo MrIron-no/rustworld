@@ -384,6 +384,7 @@ mod tests {
             target,
             kind,
             text: text.to_owned(),
+            seen_by: Vec::new(),
         })
     }
 

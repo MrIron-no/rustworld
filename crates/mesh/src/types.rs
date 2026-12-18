@@ -696,6 +696,10 @@ pub struct InboundMessage {
     pub kind: MsgKind,
     /// Message text.
     pub text: String,
+    /// The receiving module's own users the message reached: its pseudo-user or the pool user addressed, or those of
+    /// them on the channel (filled in by the core for each module it delivers to; empty from the mesh).
+    #[serde(default)]
+    pub seen_by: Vec<SessionId>,
 }
 
 /// A query routed to RustWorld, answered by `Action::CheckReply`.
@@ -1481,6 +1485,7 @@ mod tests {
                 target,
                 kind: MsgKind::Privmsg,
                 text: "hello".into(),
+                seen_by: Vec::new(),
             };
             let json = serde_json::to_string(&m).unwrap();
             let back: InboundMessage = serde_json::from_str(&json).unwrap();

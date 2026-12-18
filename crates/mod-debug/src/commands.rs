@@ -281,6 +281,7 @@ mod tests {
             target: InboundTarget::Stealth("debug".to_owned()),
             kind: MsgKind::Privmsg,
             text: text.to_owned(),
+            seen_by: Vec::new(),
         };
         dispatch(&table(), &ctx, &msg, "admin", &Arc::new(Shared::default()));
         let mut lines = Vec::new();

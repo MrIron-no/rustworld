@@ -112,6 +112,7 @@ fn message(id: u64) -> InboundMessage {
         target: InboundTarget::Pseudo(sid(7)),
         kind: MsgKind::Privmsg,
         text: "hello".into(),
+        seen_by: Vec::new(),
     }
 }
 

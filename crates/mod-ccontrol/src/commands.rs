@@ -608,6 +608,7 @@ msgchan = "#opers"
             target: InboundTarget::Pseudo(ME),
             kind: MsgKind::Privmsg,
             text: text.to_owned(),
+            seen_by: Vec::new(),
         }
     }
 

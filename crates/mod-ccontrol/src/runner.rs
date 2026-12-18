@@ -632,6 +632,7 @@ msgchan = "#opers"
             target: InboundTarget::Pseudo(ME),
             kind: MsgKind::Privmsg,
             text: "HELP".to_owned(),
+            seen_by: Vec::new(),
         })
     }
 
@@ -1021,6 +1022,7 @@ msgchan = "#opers"
             target: InboundTarget::Pseudo(ME),
             kind: MsgKind::Privmsg,
             text: "MAXUSERS".to_owned(),
+            seen_by: Vec::new(),
         };
         let started = tokio::time::Instant::now();
         runner

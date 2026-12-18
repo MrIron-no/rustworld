@@ -191,6 +191,10 @@ impl Cloner {
     }
 
     fn on_message(&mut self, ctx: &Ctx, state: &State, msg: &InboundMessage) {
+        // Commands come to the pseudo-user only: a channel message, or one to a clone, is not one.
+        if !matches!(msg.target, InboundTarget::Pseudo(s) if ctx.my_pseudo() == Some(s)) {
+            return;
+        }
         if !self.access.accepts(state, msg) {
             tracing::debug!(instance = %ctx.instance(), "ignored {}: not permitted", msg.from_nick);
             return;

@@ -745,3 +745,76 @@ async fn a_reload_that_spawns_at_once_keeps_its_new_users() {
     assert!(new.iter().all(|s| state.users.contains_key(s)));
     assert!(refused(&net.tag).is_empty());
 }
+
+/// A channel message where a pool user sits, and a private message to one, reach the pool user's module (it subscribes
+/// to messages), naming the pool user; the other module, with no user there, gets neither.
+#[tokio::test]
+async fn pool_users_receive_channel_and_private_messages() {
+    use rustworld_mesh::{InboundMessage, InboundTarget, MessageId, MsgKind};
+    let net = start(10, false).await;
+    let session = *spawn_landed(&net, 0, 1).await.first().unwrap();
+    let mut state = (*net.fake.state()).clone();
+    let extra = StateBuilder::new()
+        .user(9000, "alice", "a", "a.example", "10.0.0.1")
+        .member("#watched", 9000, false, false)
+        .build();
+    state.users.extend(extra.users);
+    state.nicks.extend(extra.nicks);
+    state.channels.extend(extra.channels);
+    state
+        .channels
+        .get_mut("#watched")
+        .unwrap()
+        .members
+        .insert(session, Default::default());
+    net.fake.push_live(state, vec![]);
+    until("the pool user on #watched", || {
+        net.ctx
+            .snapshot()
+            .channels
+            .get("#watched")
+            .is_some_and(|c| c.members.contains_key(&session))
+    })
+    .await;
+    let message = |id: u64, target: InboundTarget, text: &str| InboundMessage {
+        id: MessageId(id),
+        from: SessionId(9000),
+        from_nick: "alice".into(),
+        from_account: None,
+        secure: false,
+        target,
+        kind: MsgKind::Privmsg,
+        text: text.into(),
+        seen_by: Vec::new(),
+    };
+    net.fake.deliver(message(
+        1,
+        InboundTarget::Channel("#watched".into()),
+        "buy now",
+    ));
+    net.fake
+        .deliver(message(2, InboundTarget::Pseudo(session), "psst"));
+    let received = |tag: &str| {
+        events(tag)
+            .into_iter()
+            .filter_map(|e| match e {
+                NetEvent::Message(m) => Some((m.text, m.seen_by)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    until("both messages", || received(&net.tag).len() == 2).await;
+    assert_eq!(
+        received(&net.tag),
+        [
+            ("buy now".to_owned(), vec![session]),
+            ("psst".to_owned(), vec![session])
+        ]
+    );
+    let other_tag = net.other.instance().to_owned();
+    assert!(
+        received(&other_tag).is_empty(),
+        "{:?}",
+        received(&other_tag)
+    );
+}

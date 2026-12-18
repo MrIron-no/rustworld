@@ -362,23 +362,55 @@ impl PresenceRouter {
         self.pseudos.get(instance).and_then(|p| p.session)
     }
 
-    /// Routes an inbound message. `wants_messages(instance)` says whether the instance's subscription includes
-    /// `EventKind::Message` (used for channel messages).
-    ///
-    /// For a stealth message, `actions` holds the `DirectedReply` (submit it before delivering).
+    /// Routes an inbound message to the pseudo-users' modules only (no pool users): [`Self::route_with_pool`] with no
+    /// pool.
     pub fn route(
         &self,
         msg: InboundMessage,
         state: &State,
         wants_messages: impl Fn(&str) -> bool,
     ) -> Routed {
+        self.route_with_pool(msg, state, wants_messages, |_| Vec::new())
+    }
+
+    /// Routes an inbound message. `wants_messages(instance)` says whether the instance's subscription includes
+    /// `EventKind::Message`; `pool_owners(sessions)` names the module each of `sessions` is a landed pool user of.
+    ///
+    /// - To a module's pseudo-user: that module, whatever its subscription.
+    /// - To a pool user: the module it belongs to, if it subscribes to messages.
+    /// - To a channel: every module that subscribes to messages and has its pseudo-user or a pool user on the
+    ///   channel, once.
+    /// - To a stealth name: its module; `actions` holds the `DirectedReply` (submit it before delivering).
+    ///
+    /// Each delivery's [`InboundMessage::seen_by`] lists the module's own users the message reached.
+    pub fn route_with_pool(
+        &self,
+        msg: InboundMessage,
+        state: &State,
+        wants_messages: impl Fn(&str) -> bool,
+        pool_owners: impl Fn(&[SessionId]) -> Vec<(SessionId, String)>,
+    ) -> Routed {
         let mut routed = Routed::default();
+        let deliver = |routed: &mut Routed,
+                       instance: String,
+                       seen_by: Vec<SessionId>,
+                       msg: &InboundMessage| {
+            let mut msg = msg.clone();
+            msg.seen_by = seen_by;
+            routed.deliveries.push((instance, msg));
+        };
         match &msg.target {
             InboundTarget::Pseudo(s) => match self.sessions.get(s) {
-                Some(instance) => routed.deliveries.push((instance.clone(), msg)),
-                None => {
-                    tracing::debug!(target: TARGET, session = %s.0, "message to unknown pseudo-user dropped");
-                }
+                Some(instance) => deliver(&mut routed, instance.clone(), vec![*s], &msg),
+                None => match pool_owners(&[*s]).pop() {
+                    Some((_, instance)) if wants_messages(&instance) => {
+                        deliver(&mut routed, instance, vec![*s], &msg);
+                    }
+                    Some(_) => {}
+                    None => {
+                        tracing::debug!(target: TARGET, session = %s.0, "message to unknown pseudo-user dropped");
+                    }
+                },
             },
             InboundTarget::Stealth(name) => {
                 let owner = self.stealth.get(&casefold_rfc1459(name)).cloned();
@@ -387,17 +419,32 @@ impl PresenceRouter {
                     known: owner.is_some(),
                 });
                 if let Some(instance) = owner {
-                    routed.deliveries.push((instance, msg));
+                    deliver(&mut routed, instance, Vec::new(), &msg);
                 }
             }
             InboundTarget::Channel(c) => {
                 let Some(channel) = state.channels.get(&casefold_rfc1459(c)) else {
                     return routed;
                 };
+                let mut seen: BTreeMap<String, Vec<SessionId>> = BTreeMap::new();
                 for (instance, p) in &self.pseudos {
-                    let on_channel = p.session.is_some_and(|s| channel.members.contains_key(&s));
-                    if on_channel && wants_messages(instance) {
-                        routed.deliveries.push((instance.clone(), msg.clone()));
+                    if let Some(s) = p.session.filter(|s| channel.members.contains_key(s)) {
+                        seen.entry(instance.clone()).or_default().push(s);
+                    }
+                }
+                let members: Vec<SessionId> = channel
+                    .members
+                    .keys()
+                    .copied()
+                    .filter(|s| !self.sessions.contains_key(s))
+                    .collect();
+                for (session, instance) in pool_owners(&members) {
+                    seen.entry(instance).or_default().push(session);
+                }
+                for (instance, mut sessions) in seen {
+                    if wants_messages(&instance) {
+                        sessions.sort_unstable();
+                        deliver(&mut routed, instance, sessions, &msg);
                     }
                 }
             }
@@ -758,6 +805,7 @@ mod tests {
             target,
             kind: MsgKind::Privmsg,
             text: "hi".into(),
+            seen_by: Vec::new(),
         }
     }
 
@@ -861,6 +909,70 @@ mod tests {
         assert_eq!(r.deliveries, vec![("dbg".to_owned(), m)]);
     }
 
+    /// `m` as delivered to a module whose users `sessions` it reached.
+    fn seen(mut m: InboundMessage, sessions: &[u128]) -> InboundMessage {
+        m.seen_by = sessions.iter().map(|s| sid(*s)).collect();
+        m
+    }
+
+    /// A message to a pool user goes to its module, if that subscribes to messages; a channel message goes once to
+    /// every module with its pseudo-user or a pool user on the channel, naming them.
+    #[test]
+    fn pool_users_receive_their_messages_through_their_module() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("spy", &pseudo("Spy", "+i", &[])).unwrap();
+        p.register("other", &pseudo("Other", "+i", &[])).unwrap();
+        ready(&mut p, &empty(), 10); // other=10, spy=11
+        let state = StateBuilder::new()
+            .user(10, "Other", "svc", "h", "0")
+            .user(11, "Spy", "svc", "h", "0")
+            .user(20, "clone1", "c", "h", "0")
+            .user(21, "clone2", "c", "h", "0")
+            .user(30, "alice", "a", "h", "0")
+            .member("#watched", 20, false, false)
+            .member("#watched", 21, false, false)
+            .member("#watched", 30, false, false)
+            .member("#watched", 10, false, false)
+            .build();
+        let owners = |sessions: &[SessionId]| {
+            sessions
+                .iter()
+                .filter(|s| [sid(20), sid(21)].contains(s))
+                .map(|s| (*s, "spy".to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let m = msg(1, InboundTarget::Channel("#watched".into()));
+        let r = p.route_with_pool(m.clone(), &state, all, owners);
+        assert_eq!(
+            r.deliveries,
+            vec![
+                ("other".to_owned(), seen(m.clone(), &[10])),
+                ("spy".to_owned(), seen(m.clone(), &[20, 21]))
+            ]
+        );
+        // Without the Message subscription, nothing for the pool users' module.
+        let r = p.route_with_pool(m, &state, |i| i != "spy", owners);
+        assert_eq!(r.deliveries.len(), 1);
+        // A private message to a pool user.
+        let m = msg(2, InboundTarget::Pseudo(sid(21)));
+        let r = p.route_with_pool(m.clone(), &state, all, owners);
+        assert_eq!(
+            r.deliveries,
+            vec![("spy".to_owned(), seen(m.clone(), &[21]))]
+        );
+        assert!(
+            p.route_with_pool(m, &state, |i| i != "spy", owners)
+                .deliveries
+                .is_empty()
+        );
+        // Without a pool, a message to a session that is no pseudo-user is dropped.
+        assert!(
+            p.route(msg(3, InboundTarget::Pseudo(sid(21))), &state, all)
+                .deliveries
+                .is_empty()
+        );
+    }
+
     #[test]
     fn pseudo_routing_reaches_owner_and_drops_unknown() {
         let mut p = PresenceRouter::new(ME);
@@ -868,7 +980,7 @@ mod tests {
         ready(&mut p, &empty(), 50);
         let m = msg(1, InboundTarget::Pseudo(sid(50)));
         let r = p.route(m.clone(), &empty(), all);
-        assert_eq!(r.deliveries, vec![("chan".to_owned(), m)]);
+        assert_eq!(r.deliveries, vec![("chan".to_owned(), seen(m, &[50]))]);
         assert!(r.actions.is_empty());
 
         let r = p.route(msg(2, InboundTarget::Pseudo(sid(51))), &empty(), all);
@@ -897,7 +1009,10 @@ mod tests {
         let r = p.route(m.clone(), &state, |i| i != "b");
         assert_eq!(
             r.deliveries,
-            vec![("a".to_owned(), m.clone()), ("d".to_owned(), m)]
+            vec![
+                ("a".to_owned(), seen(m.clone(), &[10])),
+                ("d".to_owned(), seen(m, &[13]))
+            ]
         );
         assert!(r.actions.is_empty());
 
@@ -1187,7 +1302,7 @@ mod tests {
         let m = msg(1, InboundTarget::Pseudo(sid(42)));
         assert_eq!(
             q.route(m.clone(), &state, all).deliveries,
-            vec![("x".to_owned(), m)]
+            vec![("x".to_owned(), seen(m, &[42]))]
         );
 
         // Restore after registering works too.
@@ -1377,7 +1492,7 @@ mod tests {
         let m = msg(1, InboundTarget::Pseudo(sid(5)));
         assert_eq!(
             p.route(m.clone(), &empty(), all).deliveries,
-            vec![("a".to_owned(), m)]
+            vec![("a".to_owned(), seen(m, &[5]))]
         );
         // A restored session already held by a registered instance is a duplicate too.
         let mut q = PresenceRouter::new(ME);

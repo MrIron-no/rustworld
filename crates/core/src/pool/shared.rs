@@ -102,6 +102,24 @@ impl PoolShared {
             .is_some_and(|p| p.landed.contains_key(&session))
     }
 
+    /// The instance each of `sessions` is a landed pool user of, for those that are one (under one lock).
+    pub fn owners(
+        &self,
+        sessions: impl IntoIterator<Item = SessionId>,
+    ) -> Vec<(SessionId, String)> {
+        let shared = self.lock();
+        sessions
+            .into_iter()
+            .filter_map(|s| {
+                shared
+                    .instances
+                    .iter()
+                    .find(|(_, p)| p.landed.contains_key(&s))
+                    .map(|(instance, _)| (s, instance.clone()))
+            })
+            .collect()
+    }
+
     /// Whether `session` is a landed pool user of any instance.
     pub fn is_pool_user(&self, session: SessionId) -> bool {
         self.lock()
