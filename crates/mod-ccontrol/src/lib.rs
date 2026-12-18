@@ -290,6 +290,7 @@ async fn bootstrap(store: &mut Store, account: Option<&str>) -> store::Result<Bo
     let oper = store
         .add_oper(&NewOper {
             account: account.to_owned(),
+            account_id: None,
             level: Level::Coder.as_i16(),
             server: None,
             email: None,
@@ -1411,7 +1412,7 @@ msgchan = "#log"
         again.init(&ctx).await.unwrap();
         assert_eq!(
             count(&pool, "SELECT count(*) FROM ccontrol._sqlx_migrations").await,
-            4
+            5
         );
         assert_eq!(
             count(&pool, "SELECT count(*) FROM ccontrol.limit_groups").await,

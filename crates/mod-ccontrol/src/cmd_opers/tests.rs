@@ -38,6 +38,7 @@ async fn dave_admin(f: &mut Fixture) {
     f.store_mut()
         .add_oper(&NewOper {
             account: "dave".to_owned(),
+            account_id: Some(4),
             level: Level::Admin.as_i16(),
             server: None,
             email: None,

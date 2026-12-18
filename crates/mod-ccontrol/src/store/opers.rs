@@ -26,11 +26,12 @@ impl Store {
             )));
         }
         let oper: Oper = sqlx::query_as(concat!(
-            "INSERT INTO ccontrol.opers (account, level, server, email, updated_by, created_at, updated_at) ",
+            "INSERT INTO ccontrol.opers (account, level, server, email, updated_by, created_at, updated_at, account_id) ",
             "VALUES ($1, $2, $3, $4, $5, ",
             ts!(6),
             ", ",
             ts!(6),
+            ", $7",
             ") RETURNING ",
             oper_cols!()
         ))
@@ -40,6 +41,7 @@ impl Store {
         .bind(&new.email)
         .bind(&new.created_by)
         .bind(new.at)
+        .bind(new.account_id.filter(|id| *id > 0))
         .fetch_one(&self.pool)
         .await?;
         Arc::make_mut(&mut self.cache)
@@ -112,6 +114,30 @@ impl Store {
         .bind(at)
         .fetch_one(&self.pool)
         .await?;
+        Arc::make_mut(&mut self.cache)
+            .opers
+            .insert(oper.account.clone(), oper.clone());
+        Ok(oper)
+    }
+
+    /// Binds the oper with row `id` to services account ID `account_id`, if they are not bound yet (GNUWorld stores
+    /// the ID the first time it sees the oper's account). Returns the oper as stored: bound to `account_id`, or to the
+    /// ID another binding stored first.
+    pub async fn bind_account_id(&mut self, id: i32, account_id: i64) -> Result<Oper> {
+        if account_id <= 0 {
+            return Err(StoreError::Invalid(format!(
+                "not an account ID: {account_id}"
+            )));
+        }
+        let oper: Oper = sqlx::query_as(concat!(
+            "UPDATE ccontrol.opers SET account_id = COALESCE(account_id, $2) WHERE id = $1 RETURNING ",
+            oper_cols!()
+        ))
+        .bind(id)
+        .bind(account_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
         Arc::make_mut(&mut self.cache)
             .opers
             .insert(oper.account.clone(), oper.clone());

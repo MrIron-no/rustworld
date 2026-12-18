@@ -86,6 +86,14 @@ fn oper(account: &str, level: Level, auto_op: bool) -> Oper {
     Oper {
         id: 1,
         account: account.to_owned(),
+        // Bound to the account's ID on the test network: alice 1, bob 2, uma 3, dave 4, eve 5.
+        account_id: Some(match account {
+            "alice" => 1,
+            "bob" => 2,
+            "uma" => 3,
+            "dave" => 4,
+            _ => 5,
+        }),
         level: level.as_i16(),
         server: None,
         need_op: true,
@@ -254,8 +262,15 @@ impl Harness {
         acts.into_iter().map(|(_, s, m)| (s, m)).collect()
     }
 
+    /// Logs `session` in to `account` (its ID as the test network has it, through the oper's binding) or out.
     fn set_account(&mut self, session: u128, account: Option<&str>) {
-        self.state.users.get_mut(&sid(session)).unwrap().account = account.map(str::to_owned);
+        let id = account
+            .and_then(|a| self.tables.opers.get(a))
+            .and_then(|o| o.account_id)
+            .map_or(0, |id| u64::try_from(id).unwrap());
+        let user = self.state.users.get_mut(&sid(session)).unwrap();
+        user.account = account.map(str::to_owned);
+        user.account_meta.id = id;
         self.deliver(NetEvent::AccountChange {
             session: sid(session),
             account: account.map(str::to_owned),
@@ -831,4 +846,40 @@ async fn a_demotion_to_a_class_the_grant_lacks_deopers() {
     );
     h.deliver(NetEvent::Resync);
     assert!(h.modes().is_empty());
+}
+
+/// An account names an oper only with the oper's account ID: another ID (a re-registered account) or none is no
+/// oper, and auto_op leaves the user alone; an oper not bound yet is identified, but auto_op waits for the binding.
+#[test]
+fn the_account_id_must_be_the_opers() {
+    let mut tables = tables();
+    let state = StateBuilder::new()
+        .user(1, "alice", "a", "a.example", "10.0.0.1")
+        .account(1, "alice", 1, 0)
+        .user(2, "imposter", "i", "i.example", "10.0.0.2")
+        .account(2, "alice", 9, 0)
+        .user(3, "noid", "n", "n.example", "10.0.0.3")
+        .account(3, "alice", 0, 0)
+        .build();
+    let user = |s: u128| &state.users[&sid(s)];
+    assert!(matches!(tables.identify(user(1)), Identity::Oper(o) if o.account == "alice"));
+    assert!(matches!(
+        tables.identify(user(2)),
+        Identity::OtherAccountId(_)
+    ));
+    assert!(matches!(tables.identify(user(3)), Identity::NoAccountId(_)));
+    let config = config();
+    assert!(wanted(&config, &tables, user(1), 0).is_some());
+    assert!(wanted(&config, &tables, user(2), 0).is_none());
+    assert!(wanted(&config, &tables, user(3), 0).is_none());
+    tables.opers.get_mut("alice").unwrap().account_id = None;
+    assert!(
+        matches!(tables.identify(user(2)), Identity::Oper(_)),
+        "unbound: any ID binds"
+    );
+    assert!(matches!(tables.identify(user(3)), Identity::NoAccountId(_)));
+    assert!(
+        wanted(&config, &tables, user(1), 0).is_none(),
+        "auto_op waits for the binding"
+    );
 }

@@ -53,6 +53,7 @@ async fn assert_cache_in_sync(s: &Store) {
 fn new_oper(account: &str, level: i16) -> NewOper {
     NewOper {
         account: account.to_owned(),
+        account_id: None,
         level,
         server: None,
         email: None,

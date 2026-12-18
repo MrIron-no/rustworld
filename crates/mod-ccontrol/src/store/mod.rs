@@ -34,6 +34,7 @@ mod settings;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rustworld_mesh::User;
 use sqlx::PgPool;
 
 pub use max_users::record_max_users;
@@ -106,10 +107,50 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// The oper whose services account is `account`, compared with the same normalisation as every write.
+    /// The oper whose services account is `account`, compared with the same normalisation as every write. Says
+    /// nothing about who holds the account: a user is an oper only by [`Snapshot::identify`].
     pub fn oper(&self, account: &str) -> Option<&Oper> {
         self.opers.get(&account_key(account))
     }
+
+    /// Who `user` is to the oper table, by their services account and its ID (ircu2's `acc_id`). As in GNUWorld's
+    /// ccontrol, the ID tells the account from a re-registered one of the same name, but stricter: an account without
+    /// an ID (0) is no oper, nor is one whose ID differs from the one stored. An oper with no ID stored yet is
+    /// identified, to be bound to this one ([`Store::bind_account_id`]).
+    pub fn identify(&self, user: &User) -> Identity<'_> {
+        let Some(oper) = user.account.as_deref().and_then(|a| self.oper(a)) else {
+            return Identity::NoOper;
+        };
+        let Ok(id) = i64::try_from(user.account_meta.id) else {
+            return Identity::OtherAccountId(oper);
+        };
+        match oper.account_id {
+            _ if id == 0 => Identity::NoAccountId(oper),
+            Some(stored) if stored != id => Identity::OtherAccountId(oper),
+            _ => Identity::Oper(oper),
+        }
+    }
+
+    /// The oper `user` is, if [`Snapshot::identify`] says so.
+    pub fn oper_of(&self, user: &User) -> Option<&Oper> {
+        match self.identify(user) {
+            Identity::Oper(oper) => Some(oper),
+            _ => None,
+        }
+    }
+}
+
+/// What [`Snapshot::identify`] makes of a user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Identity<'a> {
+    /// The user is this oper (bound to the account's ID, or not bound yet).
+    Oper(&'a Oper),
+    /// No services account, or one that names no oper.
+    NoOper,
+    /// The account names this oper, but carries no ID to check: not the oper.
+    NoAccountId(&'a Oper),
+    /// The account names this oper, but its ID is not the one stored (a re-registered account): not the oper.
+    OtherAccountId(&'a Oper),
 }
 
 /// Orders netblocks longest prefix first, so the first block containing an address is its best match; blocks of the

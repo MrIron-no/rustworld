@@ -664,7 +664,8 @@ impl Gate {
             return GateResult::Ignore { flood: false };
         };
         let irc_operator = user.oper.is_some();
-        let oper = user.account.as_deref().and_then(|a| store.oper(a));
+        // The account's ID must be the oper's (Snapshot::identify): a re-registered account is no oper.
+        let oper = store.oper_of(user);
         let ctcp = msg.text.starts_with(CTCP);
         let mut words = msg.text.split_whitespace();
         let word = words.next();
@@ -761,6 +762,7 @@ mod tests {
         Oper {
             id,
             account: account.to_owned(),
+            account_id: None,
             level: level.as_i16(),
             server: server.map(str::to_owned),
             need_op: true,

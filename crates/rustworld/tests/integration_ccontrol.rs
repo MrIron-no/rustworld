@@ -116,6 +116,9 @@ struct Opts {
     grant_pool: bool,
     /// The `[oper_classes]` table of the module config, as TOML lines.
     oper_classes: &'static str,
+    /// Bind the bootstrap oper to alice's account ID before the test (her first command does it), so the binding
+    /// notice is not part of the test's first reply.
+    bind_coder: bool,
 }
 
 impl Default for Opts {
@@ -125,6 +128,7 @@ impl Default for Opts {
             maintenance_interval: "60s",
             grant_pool: true,
             oper_classes: "",
+            bind_coder: true,
         }
     }
 }
@@ -292,6 +296,15 @@ impl Env {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            if o.bind_coder && o.bootstrap_coder == Some("alice") {
+                let first = env.alice("HELP").await;
+                assert!(
+                    first
+                        .iter()
+                        .any(|l| l.starts_with("Your account ID (1) is now stored")),
+                    "alice was not bound: {first:?}"
+                );
             }
         }
         Some(env)
@@ -515,8 +528,19 @@ async fn bootstrap_coder_is_created_and_only_opers_are_answered() {
         .user(2, "eve", "e", "e.example", "10.0.0.2")
         .user(3, "mallory", "m", "m.example", "10.0.0.3")
         .account(3, "mallory", 3, 0)
+        // A re-registered "alice" (another account ID) and one whose account carries no ID, both IRC operators.
+        .user(4, "imposter", "i", "i.example", "10.0.0.4")
+        .account(4, "alice", 9, 0)
+        .oper(4, "opers")
+        .user(5, "noid", "n", "n.example", "10.0.0.5")
+        .account(5, "alice", 0, 0)
+        .oper(5, "opers")
         .build();
-    let Some(env) = Env::start("bootstrap", Opts::default(), initial).await else {
+    let opts = Opts {
+        bind_coder: false,
+        ..Opts::default()
+    };
+    let Some(env) = Env::start("bootstrap", opts, initial).await else {
         return;
     };
 
@@ -532,7 +556,46 @@ async fn bootstrap_coder_is_created_and_only_opers_are_answered() {
         Some("bootstrap")
     );
 
+    let row = sqlx::query("SELECT account_id FROM ccontrol.opers")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<Option<i64>, _>("account_id"),
+        None,
+        "not bound yet"
+    );
+
+    // Her first command binds the oper to her account's ID, and she is told so in GNUWorld's words; the second does
+    // not tell her again.
     let help = env.alice("HELP").await;
+    assert_eq!(
+        help[..2],
+        [
+            "Your account ID (1) is now stored in my database along with your account.",
+            "This ensures that if your username expires and gets re-registered, I will see the difference. \
+             You should never see this message again"
+        ]
+    );
+    let row = sqlx::query("SELECT account_id FROM ccontrol.opers")
+        .fetch_one(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<Option<i64>, _>("account_id"), Some(1));
+    let help = env.alice("HELP").await;
+    assert!(
+        !help.iter().any(|l| l.starts_with("Your account ID")),
+        "{help:?}"
+    );
+    // The oper's account name is not enough: with another ID, or none, an IRC operator is told they are no oper.
+    for (session, nick) in [(4, "imposter"), (5, "noid")] {
+        let reply = env.say(session, nick, Some("alice"), "HELP").await;
+        assert_eq!(
+            reply,
+            ["Sorry, you must be logged in to an oper account to run this command"],
+            "{nick} was taken for the oper"
+        );
+    }
     assert!(!help.is_empty(), "HELP answered nothing");
     let joined = help.join(" ");
     for command in ["HELP", "GLINE", "ADDUSER", "LIMITS", "ANNOUNCE", "LASTCOM"] {
@@ -1460,7 +1523,8 @@ fn connect(env: &Env, session: u128, nick: &str, account: &str) {
     let mut state = (*env.fake.state()).clone();
     let extra = StateBuilder::new()
         .user(session, nick, "u", "u.example", "10.0.0.50")
-        .account(session, account, 1, 0)
+        // Each account has its own ID, as on a network: alice's is 1, as `with_alice` has it.
+        .account(session, account, if account == "alice" { 1 } else { 2 }, 0)
         .build();
     state.users.extend(extra.users);
     state.nicks.extend(extra.nicks);
@@ -1495,6 +1559,8 @@ async fn auto_op_opers_on_login_with_the_class_of_the_level_and_deopers_when_swi
         env.alice("MODUSER alice -autoop on").await,
         ["AutoOp has been turned on for alice"]
     );
+    // bob is online when added, so ADDUSER binds him to his account's ID at once (auto_op needs a bound oper).
+    connect(&env, 3, "bob", "bob");
     assert_eq!(
         env.alice("ADDUSER bob oper").await,
         ["Oper successfully added."]
@@ -1520,7 +1586,6 @@ async fn auto_op_opers_on_login_with_the_class_of_the_level_and_deopers_when_swi
     .await;
 
     // bob's level maps to a class the grant does not list: never asked for, and a WARN names it once.
-    connect(&env, 3, "bob", "bob");
     connect(&env, 4, "bob2", "bob");
     env.wait_channel_line(MSGCHAN, "the warning", |l| {
         l.contains("auto_op: the network grant's oper_classes do not list netadmin")

@@ -713,6 +713,7 @@ mod tests {
         Oper {
             id,
             account: account.to_owned(),
+            account_id: None,
             level,
             server: None,
             need_op: true,

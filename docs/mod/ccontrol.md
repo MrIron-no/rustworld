@@ -4,7 +4,8 @@ The oper services ported from GNUWorld. How modules work in general is in [modul
 
 `mod.ccontrol` is GNUWorld's oper service (`mod.ccontrol`) ported to RustWorld: a pseudo-user in the oper channels
 that IRC operators command to G-line, jupe, manage channels, watch connection limits and manage the oper list.
-Opers are identified by their **services account**; there is no LOGIN and there are no passwords or host masks.
+Opers are identified by their **services account and its account ID**; there is no LOGIN and there are no passwords
+or host masks.
 The example files are `examples/modules/ccontrol.toml` and the commented mod.ccontrol entry in
 `examples/rustworld.toml`.
 
@@ -90,8 +91,20 @@ No setting is applied live: `reload-config` refuses a changed file; reload (unlo
 ## Access and levels
 
 Send commands as a private message to the pseudo-user (`/msg UWorld GLINE ...`) or to `<nick>@<member name>`. The
-sender is the oper whose **services account** equals the sender's account (compared ASCII case-insensitively). Every
-message then passes these checks, in GNUWorld's order:
+sender is the oper whose **services account** equals the sender's account (compared ASCII case-insensitively) **and**
+whose stored account ID equals the account's ID (ircu2's `acc_id`; X's user id on a network with GNUWorld's X), as
+GNUWorld's ccontrol checks it, so an account that expired and was registered again by someone else is no oper:
+
+- An account whose ID differs from the oper's is not that oper; the module logs the mismatch (WARN) and the sender is
+  treated as any user without an oper account.
+- An account with no ID (0) is not the oper either. This is stricter than GNUWorld, which let such a client through.
+- An oper with no ID stored yet (added by `bootstrap_coder` or by ADDUSER while the account was not online, or
+  imported) is bound to the ID of the account that sends their first command, and told so in GNUWorld's words: `Your
+  account ID (<id>) is now stored in my database along with your account.` ADDUSER binds at once when a client is
+  logged in to the account. auto_op waits for the binding. To move an oper to a re-registered account, REMUSER and
+  ADDUSER it.
+
+Every message then passes these checks, in GNUWorld's order:
 
 1. A sender whose account matches no oper is ignored and charged flood points, unless it is an IRC operator: an IRC
    operator is answered `Unknown command` for an unknown command and `Sorry, you must be logged in to an oper account
@@ -463,8 +476,10 @@ on_unreachable = "accept"
 
 ## Differences from GNUWorld
 
-- **Account-only authentication.** There is no LOGIN, NEWPASS or password, and no host masks: the services account is
-  the identity. Nothing suspends an oper automatically (there are no failed logins to count); only SUSPEND does.
+- **Account-only authentication.** There is no LOGIN, NEWPASS or password, and no host masks: the services account and
+  its account ID are the identity ([Access and levels](#access-and-levels)). A client whose account has no ID is no
+  oper, where GNUWorld let one through. Nothing suspends an oper automatically (there are no failed logins to count);
+  only SUSPEND does.
 - **Server list.** ADDSERVER accepts only a member of the network config, linked or not. GNUWorld's server pings, time
   sync and version polling are not ported. The report of an untracked server linking names no uplink ("via"): the
   mesh does not record through which link a member joined.

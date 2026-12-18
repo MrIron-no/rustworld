@@ -589,6 +589,7 @@ msgchan = "#opers"
         crate::store::Oper {
             id: 1,
             account: account.to_owned(),
+            account_id: None,
             level: 5,
             server: None,
             need_op: false,
@@ -967,10 +968,12 @@ msgchan = "#opers"
         rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO ccontrol.opers (account, level) VALUES ('alice', 5)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO ccontrol.opers (account, level, account_id) VALUES ('alice', 5, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let registry = DbRegistry::connect(&BTreeMap::from([(
             "ccdb".to_owned(),
             DbConfig {

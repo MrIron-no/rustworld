@@ -4,7 +4,7 @@
 // Column lists with every timestamp read as unix ms.
 macro_rules! oper_cols {
     () => {
-        "id, account, level, server, need_op, auto_op, get_logs, use_notice, email, \
+        "id, account, account_id, level, server, need_op, auto_op, get_logs, use_notice, email, \
          (extract(epoch FROM suspended_until) * 1000)::int8 AS suspended_until, suspend_level, suspended_by, \
          suspend_reason, (extract(epoch FROM created_at) * 1000)::int8 AS created_at, \
          (extract(epoch FROM updated_at) * 1000)::int8 AS updated_at, updated_by"

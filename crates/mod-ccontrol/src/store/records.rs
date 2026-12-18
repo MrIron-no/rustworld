@@ -11,6 +11,9 @@ pub struct Oper {
     pub id: i32,
     /// The services account, lowercase.
     pub account: String,
+    /// The account's ID (ircu2's `acc_id`) the oper is bound to; `None` until their first command binds it. Only a
+    /// client whose account has this ID is this oper ([`Snapshot::identify`](super::Snapshot::identify)).
+    pub account_id: Option<i64>,
     /// 1 UHS, 2 OPER, 3 ADMIN, 4 SMT, 5 CODER.
     pub level: i16,
     /// The server the oper belongs to, if any.
@@ -46,6 +49,9 @@ pub struct Oper {
 pub struct NewOper {
     /// The services account; stored lowercase.
     pub account: String,
+    /// The account's ID to bind the oper to (ADDUSER takes it from a client logged in to the account); `None`: the
+    /// oper's first command binds it.
+    pub account_id: Option<i64>,
     /// 1 UHS to 5 CODER, as in [`Oper::level`].
     pub level: i16,
     /// The server the oper belongs to, if any.

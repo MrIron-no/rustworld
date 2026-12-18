@@ -31,7 +31,7 @@ use crate::gline::OperIps;
 use crate::gline_ops::{GlineOp, GlineOps, OpResult};
 use crate::help;
 use crate::servers;
-use crate::store::{Oper, Store};
+use crate::store::{Identity, Oper, Store};
 
 /// Reply lines, sent in order.
 pub type Reply = Vec<String>;
@@ -211,6 +211,7 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
         crate::metrics::ignored_message(ctx);
         return false;
     }
+    warn_unidentified(ctx, store, net, msg);
     match gate.check(msg, net, store.snapshot(), now) {
         GateResult::Ignore { flood: charge } => {
             if charge {
@@ -251,6 +252,7 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
             args,
             no_log,
         } => {
+            let oper = bind_account_id(ctx, gline_ops, store, net, msg, oper).await;
             // Logged like a command that runs, before the usage is answered, as GNUWorld does.
             if !no_log {
                 record(ctx, msg, net, &oper, command, &args);
@@ -266,6 +268,7 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
             args,
             no_log,
         } => {
+            let oper = bind_account_id(ctx, gline_ops, store, net, msg, oper).await;
             let Some(handler) = handler_of(handlers, command) else {
                 let text = format!("no handler is registered for {}", command.name);
                 ctx.log_event(Level::ERROR, None, &text);
@@ -309,9 +312,83 @@ fn sender_oper<'s>(store: &'s Store, net: &State, msg: &InboundMessage) -> Optio
     user_oper(store, net.users.get(&msg.from)?)
 }
 
+/// Logs, as GNUWorld's ccontrol does, a sender whose account names an oper but who is not that oper: the account
+/// carries no ID, or another one than the oper is bound to (a re-registered account).
+fn warn_unidentified(ctx: &Ctx, store: &Store, net: &State, msg: &InboundMessage) {
+    let Some(user) = net.users.get(&msg.from) else {
+        return;
+    };
+    let text = match store.snapshot().identify(user) {
+        Identity::NoAccountId(oper) => format!(
+            "{} is logged in to oper account {} without an account ID; not treated as the oper",
+            msg.from_nick, oper.account
+        ),
+        Identity::OtherAccountId(oper) => format!(
+            "account ID mismatch for {}: {} has {}, the oper is bound to {}; not treated as the oper",
+            oper.account,
+            msg.from_nick,
+            user.account_meta.id,
+            oper.account_id.unwrap_or_default()
+        ),
+        Identity::Oper(_) | Identity::NoOper => return,
+    };
+    ctx.log_event(Level::WARN, None, &text);
+}
+
+/// Binds an oper not bound yet to the sender's account ID, as GNUWorld's ccontrol stores the ID the first time it sees
+/// the oper's account, and tells them so in GNUWorld's words. Returns the oper as stored. A failed write leaves the
+/// oper unbound (logged); the command still runs, as the account matched.
+async fn bind_account_id(
+    ctx: &Ctx,
+    gline_ops: &mut GlineOps,
+    store: &mut Store,
+    net: &State,
+    msg: &InboundMessage,
+    oper: Box<Oper>,
+) -> Box<Oper> {
+    if oper.account_id.is_some() {
+        return oper;
+    }
+    let Some(id) = net
+        .users
+        .get(&msg.from)
+        .and_then(|u| i64::try_from(u.account_meta.id).ok())
+        .filter(|id| *id > 0)
+    else {
+        return oper;
+    };
+    match store.bind_account_id(oper.id, id).await {
+        Ok(bound) => {
+            let text = format!("oper {} bound to account ID {id}", bound.account);
+            ctx.log_event(Level::INFO, None, &text);
+            send_ordered(
+                gline_ops,
+                ctx,
+                msg,
+                bound.use_notice,
+                vec![
+                    format!("Your account ID ({id}) is now stored in my database along with your account."),
+                    "This ensures that if your username expires and gets re-registered, I will see the difference. \
+                     You should never see this message again"
+                        .to_owned(),
+                ],
+            );
+            Box::new(bound)
+        }
+        Err(e) => {
+            let text = format!(
+                "binding oper {} to account ID {id} failed: {e}",
+                oper.account
+            );
+            ctx.log_event(Level::WARN, None, &text);
+            oper
+        }
+    }
+}
+
 /// The oper `user` is identified as by their services account, if any.
 fn user_oper<'s>(store: &'s Store, user: &User) -> Option<&'s Oper> {
-    store.oper_by_account(user.account.as_deref()?)
+    store.snapshot().oper_of(user)
 }
 
 /// Writes the audit record of a command about to run and logs it to the module's log target.
@@ -598,6 +675,8 @@ msgchan = "#opers"
                 store
                     .add_oper(&NewOper {
                         account: account.to_owned(),
+                        // As the test network has them (`net()`): alice 1, bob 2.
+                        account_id: Some(if account == "alice" { 1 } else { 2 }),
                         level,
                         server: None,
                         email: None,

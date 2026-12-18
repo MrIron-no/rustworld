@@ -52,7 +52,7 @@ use rustworld_mesh::{Action, ActionId, Outcome, ServerId, SessionId, State, User
 use crate::access::{Level, suspended};
 use crate::cmd_changline::{WantedOutcomes, lock_wanted};
 use crate::config::Config;
-use crate::store::Snapshot;
+use crate::store::{Identity, Snapshot};
 
 /// What the oper table says about one oper, as far as `auto_op` cares.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +146,8 @@ fn inert_reason(ctx: &Ctx, view: &View<'_>) -> Option<String> {
 /// The class `user` should be an IRC operator of (`Some(None)`: the grant's default), or `None` when it should not be
 /// one by this module.
 fn wanted(config: &Config, tables: &Snapshot, user: &User, now: i64) -> Option<Option<String>> {
-    let oper = tables.oper(user.account.as_deref()?)?;
+    // Only an oper bound to the account's ID: an unbound one is bound by their first command.
+    let oper = tables.oper_of(user).filter(|o| o.account_id.is_some())?;
     if !oper.auto_op || suspended(oper, now) {
         return None;
     }
@@ -162,10 +163,13 @@ fn why_not(tables: &Snapshot, user: &User, tracked: Option<&Tracked>, now: i64) 
     if tracked.is_some_and(|t| !t.account.eq_ignore_ascii_case(account)) {
         return "account changed";
     }
-    match tables.oper(account) {
-        None => "no longer an oper",
-        Some(o) if suspended(o, now) => "suspended",
-        Some(_) => "auto_op off",
+    match tables.identify(user) {
+        Identity::NoAccountId(_) => "account without an ID",
+        Identity::OtherAccountId(_) => "another account ID",
+        Identity::Oper(o) if suspended(o, now) => "suspended",
+        Identity::Oper(o) if o.account_id.is_none() => "account ID not bound yet",
+        Identity::Oper(_) => "auto_op off",
+        Identity::NoOper => "no longer an oper",
     }
 }
 
