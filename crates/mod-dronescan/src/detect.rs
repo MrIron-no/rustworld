@@ -145,6 +145,7 @@ impl Dronescan {
             return;
         }
         self.state = RunState::Run;
+        self.mark_link();
         calibrate(
             ctx,
             &self.config,
@@ -244,7 +245,7 @@ impl Dronescan {
 }
 
 /// A timer after `after`, or `None` (logged) when it cannot be set.
-fn arm(ctx: &Ctx, after: std::time::Duration, what: &str) -> Option<u64> {
+pub(crate) fn arm(ctx: &Ctx, after: std::time::Duration, what: &str) -> Option<u64> {
     match ctx.set_timer(after) {
         Ok(id) => Some(id),
         Err(e) => {

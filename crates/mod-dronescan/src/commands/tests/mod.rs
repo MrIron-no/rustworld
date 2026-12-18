@@ -2,6 +2,7 @@
 //! messages. Dispatch and access here; the commands in the submodules.
 
 mod drone;
+mod flood;
 mod info;
 mod users;
 

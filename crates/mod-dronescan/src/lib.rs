@@ -1,8 +1,9 @@
 //! mod.dronescan: GNUWorld's drone scanner (`mod.dronescan`) ported to RustWorld.
 //!
-//! Phases 1 and 2 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
-//! config, the database, the commands that manage users and exceptional channels, and drone detection ([`drone`],
-//! wired to the network in [`detect`]). Join and nick floods, the spam engine and spy clients come in later phases.
+//! Phases 1 to 3 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
+//! config, the database, the commands that manage users and exceptional channels, drone detection ([`drone`], wired to
+//! the network in [`detect`]), and join floods, nick floods and the G-line queue ([`flood`]). The spam engine and spy
+//! clients come in later phases.
 //!
 //! # Presence
 //!
@@ -36,6 +37,7 @@ pub mod config;
 pub mod console;
 pub mod detect;
 pub mod drone;
+pub mod flood;
 pub mod grant;
 mod metrics;
 pub mod store;
@@ -48,6 +50,7 @@ use sqlx::migrate::Migrator;
 
 pub use crate::config::Config;
 use crate::drone::Detector;
+use crate::flood::Floods;
 use crate::store::Store;
 
 /// Factory kind of this module.
@@ -83,6 +86,14 @@ pub struct Dronescan {
     expiry_timer: Option<u64>,
     /// The periodic calibration timer, once armed.
     recalibration_timer: Option<u64>,
+    /// Join floods, nick floods and the G-line queue.
+    floods: Floods,
+    /// The join counter's timer, once armed.
+    join_timer: Option<u64>,
+    /// The nick counter's timer, once armed.
+    nick_timer: Option<u64>,
+    /// The G-line queue's timer, while armed.
+    gline_timer: Option<u64>,
 }
 
 impl Dronescan {
@@ -90,12 +101,16 @@ impl Dronescan {
     pub fn new(config: Config) -> Dronescan {
         Dronescan {
             drone: Detector::new(&config),
+            floods: Floods::new(&config),
             config,
             store: None,
             started_ms: rustworld_util::time::now_unix_ms(),
             state: RunState::Burst,
             expiry_timer: None,
             recalibration_timer: None,
+            join_timer: None,
+            nick_timer: None,
+            gline_timer: None,
         }
     }
 }
@@ -112,10 +127,13 @@ fn manifest(config: &Config) -> Manifest {
         subscription: Subscription::kinds([
             EventKind::Message,
             EventKind::Join,
+            EventKind::Part,
             EventKind::UserConnected,
             EventKind::UserQuit,
             EventKind::UserKilled,
             EventKind::NickChange,
+            EventKind::ServerLinked,
+            EventKind::ServerSplit,
             EventKind::Timer,
         ]),
         scopes: grant::SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
@@ -168,6 +186,7 @@ impl Module for Dronescan {
             self.started_ms = rustworld_util::time::now_unix_ms();
             self.arm_expiry(ctx);
             self.arm_recalibration(ctx);
+            self.arm_flood_timers(ctx);
             Ok(())
         })
     }
@@ -184,7 +203,13 @@ impl Module for Dronescan {
                     let settings = &self.drone.settings;
                     console::on_join(ctx, &d.snapshot, &self.config, settings, channel, *session);
                     self.on_channel_join(ctx, &d.snapshot, channel);
+                    self.on_flood_join(ctx, &d.snapshot, channel, *session);
                 }
+                NetEvent::Part {
+                    channel, session, ..
+                } => self.on_flood_part(&d.snapshot, channel, *session),
+                NetEvent::ServerLinked { .. } => self.mark_link(),
+                NetEvent::ServerSplit { .. } => self.mark_split(),
                 NetEvent::Ready => self.on_ready(ctx, &d.snapshot),
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),
                 NetEvent::LinkLost { .. } => self.state = RunState::Burst,
@@ -194,12 +219,20 @@ impl Module for Dronescan {
                 }
                 NetEvent::NickChange { session, .. } => {
                     self.on_nick_change(ctx, &d.snapshot, *session);
+                    self.on_flood_nick(ctx, &d.snapshot, *session);
                 }
                 // Only the timers this instance armed count; one handed over by a hot upgrade is stale.
                 NetEvent::Timer { id } if self.expiry_timer == Some(*id) => self.on_expire(ctx),
                 NetEvent::Timer { id } if self.recalibration_timer == Some(*id) => {
                     self.on_recalibrate(ctx, &d.snapshot);
                 }
+                NetEvent::Timer { id } if self.join_timer == Some(*id) => {
+                    self.on_join_timer(ctx, &d.snapshot);
+                }
+                NetEvent::Timer { id } if self.nick_timer == Some(*id) => {
+                    self.on_nick_timer(ctx, &d.snapshot);
+                }
+                NetEvent::Timer { id } if self.gline_timer == Some(*id) => self.on_gline_timer(ctx),
                 _ => {}
             }
             Ok(())

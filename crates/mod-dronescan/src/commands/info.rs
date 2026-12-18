@@ -106,8 +106,14 @@ pub(super) fn seconds_string(secs: u64) -> String {
 }
 
 /// The STATUS lines at `now` (unix ms) for a module started at `started_ms` in `state`, with the drone tests' lines
-/// `tests`. The G-line queue comes with a later phase: it is empty.
-pub(super) fn status_lines(started_ms: u64, state: RunState, now: u64, tests: Reply) -> Reply {
+/// `tests` and `queue` G-lines waiting.
+pub(super) fn status_lines(
+    started_ms: u64,
+    state: RunState,
+    now: u64,
+    tests: Reply,
+    queue: usize,
+) -> Reply {
     let uptime = now.saturating_sub(started_ms) / 1000;
     let mut out = vec![
         format!("Uptime: {uptime} ({})", seconds_string(uptime)),
@@ -115,7 +121,7 @@ pub(super) fn status_lines(started_ms: u64, state: RunState, now: u64, tests: Re
     ];
     out.extend(tests);
     out.extend([
-        "GLINEQUEUE : 0".to_owned(),
+        format!("GLINEQUEUE : {queue}"),
         format!(
             "Current State: {}",
             match state {
@@ -135,6 +141,7 @@ pub(super) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
             cx.state,
             now_unix_ms(),
             super::drone::status_test_lines(cx),
+            cx.floods.queue.len(),
         )
     } else {
         cx.usage()

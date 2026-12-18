@@ -32,6 +32,7 @@ use tracing::Level;
 
 use crate::config::Config;
 use crate::drone::Detector;
+use crate::flood::Floods;
 use crate::store::{Store, UserRecord};
 use crate::{Dronescan, RunState};
 
@@ -188,8 +189,8 @@ pub static COMMANDS: &[CommandInfo] = &[
         name: "SET",
         level: level::WRITE,
         denied: None,
-        syntax: || "<CC|CM|NM|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>".to_owned(),
-        description: "Change a drone detection setting and check every channel",
+        syntax: || "<CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>".to_owned(),
+        description: "Change a drone detection setting, or turn join-flood G-lines on or off",
         handler: drone::set_command,
     },
     CommandInfo {
@@ -239,6 +240,8 @@ pub struct CommandCtx<'c> {
     pub state: RunState,
     /// Drone detection.
     pub drone: &'c mut Detector,
+    /// Join and nick floods and the G-line queue.
+    pub floods: &'c mut Floods,
 }
 
 impl CommandCtx<'_> {
@@ -296,6 +299,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         started_ms,
         state,
         drone,
+        floods,
         ..
     } = module;
     let Some(store) = store.as_mut() else {
@@ -365,6 +369,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         started_ms: *started_ms,
         state: *state,
         drone,
+        floods,
     };
     let lines = (command.handler)(&mut cx).await;
     crate::metrics::command(ctx, command.name, "ok");

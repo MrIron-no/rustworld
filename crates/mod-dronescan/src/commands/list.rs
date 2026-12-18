@@ -1,5 +1,5 @@
-//! `LIST <what>`: the lists GNUWorld's LIST shows, one [`ListSubcommand`] each. Later phases add theirs (JOINFLOOD)
-//! to [`LIST_SUBCOMMANDS`]; LIST's syntax and HELP LIST follow the table. GNUWorld's FAKECLIENTS is gone with the fake
+//! `LIST <what>`: the lists GNUWorld's LIST shows, one [`ListSubcommand`] each, in [`LIST_SUBCOMMANDS`]; LIST's
+//! syntax and HELP LIST follow the table. GNUWorld's FAKECLIENTS is gone with the fake
 //! clients.
 
 use rustworld_core::BoxFuture;
@@ -25,6 +25,11 @@ pub static LIST_SUBCOMMANDS: &[ListSubcommand] = &[
         name: "ACTIVE",
         help: "Show channels currently flagged as active",
         run: super::drone::active_lines,
+    },
+    ListSubcommand {
+        name: "JOINFLOOD",
+        help: "Show channels currently being join flooded",
+        run: joinflood,
     },
     ListSubcommand {
         name: "USERS",
@@ -67,6 +72,22 @@ pub(super) fn list_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
         })
         .map_or_else(|| cx.usage(), |s| (s.run)(cx));
     Box::pin(async move { lines })
+}
+
+/// LIST JOINFLOOD: the windows of this `jc_interval` that reached `jc_cutoff` joins, with their joins (GNUWorld
+/// printed a pointer there).
+fn joinflood(cx: &CommandCtx<'_>) -> Reply {
+    let mut windows = cx.floods.windows().peekable();
+    if windows.peek().is_none() {
+        return vec!["There are currently no channels being join flooded.".to_owned()];
+    }
+    let mut out = vec!["Currently joinflooded channels:".to_owned()];
+    out.extend(
+        windows
+            .filter(|(_, w)| w.joins >= cx.config.jc_cutoff)
+            .map(|(_, w)| format!("  {} ({})", w.name, w.joins)),
+    );
+    out
 }
 
 /// LIST USERS.

@@ -165,9 +165,14 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
     ));
     assert_eq!(
         m.scopes,
-        [Scope::Pseudo, Scope::ChannelMode, Scope::ChannelTopic]
-            .into_iter()
-            .collect()
+        [
+            Scope::Pseudo,
+            Scope::ChannelMode,
+            Scope::ChannelTopic,
+            Scope::Gline
+        ]
+        .into_iter()
+        .collect()
     );
     for scope in &m.scopes {
         assert!(m.network.scope_notes.contains_key(scope), "{scope}");
@@ -176,10 +181,13 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
     for kind in [
         EventKind::Message,
         EventKind::Join,
+        EventKind::Part,
         EventKind::UserConnected,
         EventKind::UserQuit,
         EventKind::UserKilled,
         EventKind::NickChange,
+        EventKind::ServerLinked,
+        EventKind::ServerSplit,
         EventKind::Timer,
     ] {
         assert!(m.subscription.kinds.contains(&kind), "{kind:?}");

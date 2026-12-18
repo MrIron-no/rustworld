@@ -30,22 +30,29 @@ vote_cutoff = 30                        # failed test weight (10 per test) that 
 dc_interval = "10m"                     # a reported channel stays on the active list this long after its last join
 recalibrate_interval = "30m"            # how often the nick scores are calibrated again; "0" only at link
 
-# Join and nick floods, and their G-lines (phase 3).
+# Join floods: a channel of at least channel_cutoff users (not exceptional) with jc_cutoff joins in one jc_interval is
+# reported, and its flooding IPs listed. G-lines on them (*@<ip>) need jc_gline_enable and the `gline` scope; SET GL
+# turns them off and on again until a reload.
 jc_interval = "10s"                     # the join counter's window
-jc_cutoff = 10                          # joins per window above which a channel is join flooded
-jc_min_join_to_gline = 1                # joins (with parts) a client needs within a flood to be G-lined
+jc_cutoff = 10                          # joins per window that make a channel join flooded
 jc_gline_enable = false                 # whether join floods are G-lined at all
-jc_min_joins_per_ip_to_gline = 4        # joins without parts from one IP, across floods, to be G-lined
+jc_min_join_to_gline = 1                # joins and parts (each) that list an IP within a flood
+jc_min_join_to_gline_jonly = 2          # joins alone that list an IP, in a flood of jc_min_jf_jonly_size_to_gline
+jc_min_jf_size_to_gline = 20            # a flood is G-lined above this many joins (and parts, unless joins alone list)
+jc_min_jf_jonly_size_to_gline = 25      # flood size from which joins alone list an IP
+jc_min_joins_per_ip_to_gline = 4        # joins during floods from one IP, across channels, that G-line it
 jc_joins_per_ip_time = "4h"             # the window of those joins
-jc_min_join_to_gline_jonly = 2          # clients per IP in one flood without parts to be G-lined
-jc_min_jf_jonly_size_to_gline = 25      # flood size needed for G-lines without parts
-jc_min_jf_size_to_gline = 20            # flood size needed for G-lines
-jc_grace_period_burst_or_split = "6s"   # no G-lines this long after a link or a split
-jc_gline_reason = "Flooding is not tolerated on this network"
+jc_grace_period_burst_or_split = "6s"   # no joins counted this long after a link; no G-lines for half of it after a
+                                        # link or a split
+jc_gline_reason = "Flooding is not tolerated on this network"  # sent as "AUTO [<users>] <reason> - ID: E<id>"
 jc_gline_length = "1h"
+
+# Nick floods: reported only.
 nc_interval = "10s"                     # the nick counter's window
-nc_cutoff = 10                          # nick changes per window above which a channel is reported
-gb_count = 2                            # G-lines sent from the queue per gb_interval (at least 1)
+nc_cutoff = 10                          # nick changes per window that make a channel nick flooded
+
+# The G-line queue: G-lines are sent gb_count per gb_interval; an IP G-lined in the last 120 seconds is skipped.
+gb_count = 2                            # at least 1
 gb_interval = "1s"
 
 # Spy clients (phase 6).

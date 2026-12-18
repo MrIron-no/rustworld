@@ -6,7 +6,9 @@
 //!   the state is the one stored when the client was scored.
 //! - `SET <option> <value>` (750): `CC` (`channel_cutoff`), `CM` (`channel_margin`), `NM` (`nick_margin`) or a test
 //!   variable (`REALCUTOFF`, `MAXCHANS`, `CHANNELRANGE`); then GNUWorld's `resetAndCheck` (the console topic, every
-//!   client scored again, every channel checked). The change lasts until the instance is reloaded.
+//!   client scored again, every channel checked). The change lasts until the instance is reloaded. `SET GL ON|OFF`
+//!   turns join-flood G-lines on (only when `jc_gline_enable` is set in the config) or off, in GNUWorld's words,
+//!   without the check.
 //! - `INFO <nick>`: whether a user is normal.
 //! - `STATS`: the scored clients and the margins and counters.
 //! - `RESET` (750): `resetAndCheck` alone.
@@ -180,9 +182,45 @@ fn apply_set(cx: &mut CommandCtx<'_>, option: &str, value: &str) -> Result<Strin
     })
 }
 
-/// SET <option> <value>, then GNUWorld's `resetAndCheck`.
+/// SET GL <ON|OFF> (GNUWorld's words): join-flood G-lines on (only when `jc_gline_enable` is set) or off.
+fn set_gl(cx: &mut CommandCtx<'_>, value: &str) -> String {
+    let nick = cx
+        .net
+        .users
+        .get(&cx.msg.from)
+        .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str())
+        .to_owned();
+    let floods = &mut *cx.floods;
+    let (reply, log) = match value.to_ascii_uppercase().as_str() {
+        "ON" if floods.gline_enable => ("I am already setting glines - no change", None),
+        "ON" if cx.config.jc_gline_enable => {
+            floods.gline_enable = true;
+            (
+                "Glines activated",
+                Some(format!("{nick} is activating auto-glines")),
+            )
+        }
+        "ON" => ("You have to enable auto-glines in the conf first", None),
+        "OFF" if !floods.gline_enable => ("I'm not setting glines - no change", None),
+        "OFF" => {
+            floods.gline_enable = false;
+            (
+                "Glines deactivated",
+                Some(format!("{nick} is deactivating auto-glines")),
+            )
+        }
+        _ => ("Syntax: set GL <ON|OFF>", None),
+    };
+    if let Some(line) = log {
+        console::log(cx.ctx, cx.config, ConsoleLevel::Info, &line);
+    }
+    reply.to_owned()
+}
+
+/// SET <option> <value>, then GNUWorld's `resetAndCheck`; SET GL alone.
 pub(super) fn set_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let lines = match cx.args {
+        [option, value, ..] if option.eq_ignore_ascii_case("GL") => vec![set_gl(cx, value)],
         [option, value, ..] => {
             let option = option.to_ascii_uppercase();
             match apply_set(cx, &option, value) {

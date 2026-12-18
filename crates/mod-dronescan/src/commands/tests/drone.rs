@@ -129,7 +129,7 @@ async fn set_changes_a_setting_and_checks_every_channel_again() {
     assert!(f.send(3, "SET CM 0.5").await.is_empty());
     assert_eq!(
         f.send(2, "SET CM").await,
-        ["SYNTAX: SET <CC|CM|NM|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"]
+        ["SYNTAX: SET <CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"]
     );
     for (text, reply) in [
         ("SET CM 2", "Invalid value 2 for CM: a number from 0 to 1"),
@@ -282,7 +282,7 @@ fn help_check_and_set() {
     let set = one("set");
     assert_eq!(
         set[1],
-        "Syntax     : SET <CC|CM|NM|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"
+        "Syntax     : SET <CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"
     );
     assert!(set.iter().any(|l| l.starts_with("  CHANNELRANGE - RANGE")));
     for name in ["INFO", "STATS", "RESET"] {

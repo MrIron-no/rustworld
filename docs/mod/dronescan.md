@@ -4,9 +4,9 @@ The drone scanner, ported from GNUWorld's `mod.dronescan`. How modules work in g
 [modules.md](../modules.md).
 
 The port comes in phases (`specs/2026-12-18-mod-dronescan-plan.md`). This page describes what is there now: the
-pseudo-user and its console channel, the database, the commands that manage users and exceptional channels, and drone
-detection (report only). Join and nick floods, the spam engine and spy clients come in later phases; their config keys
-are already read and checked, and their tables already exist.
+pseudo-user and its console channel, the database, the commands that manage users and exceptional channels, drone
+detection (report only), join floods with their optional G-lines, and nick floods (report only). The spam engine and
+spy clients come in later phases; their config keys are already read and checked, and their tables already exist.
 
 ## Setup
 
@@ -35,7 +35,15 @@ one; reload the instance to apply it.
 | `bootstrap_user` | none | `{ account = "<services account>", id = <its account ID> }`: the first user (see [Access](#access)) |
 | `channel_margin`, `nick_margin`, `channel_cutoff`, `vote_cutoff`, `dc_interval` | 0.8, 0.1, 10, 30, `10m` | [Drone detection](#drone-detection): ABNORMALS' threshold, the margin around the average score, the fewest users a channel needs to be checked, the failed weight that makes a drone channel, how long a reported channel stays on the active list after its last join |
 | `recalibrate_interval` | `30m` | How often the nick scores are calibrated again while the network is up; `"0"` only at link (not a GNUWorld key) |
-| `jc_*`, `nc_interval`, `nc_cutoff`, `gb_count`, `gb_interval` | as GNUWorld | Join and nick floods and the G-line queue (phase 3); `gb_count` at least 1 |
+| `jc_interval`, `jc_cutoff` | `10s`, 10 | [Join floods](#join-floods): the join counter's window, and the joins in it that make a channel join flooded |
+| `jc_gline_enable` | false | Whether join floods are G-lined at all (GNUWorld's `jcGlineEnable`); SET GL can turn it off and on again |
+| `jc_min_join_to_gline`, `jc_min_join_to_gline_jonly` | 1, 2 | The joins (and parts) an IP needs within a flood to be listed; the joins without parts |
+| `jc_min_jf_size_to_gline`, `jc_min_jf_jonly_size_to_gline` | 20, 25 | The flood size above which it is G-lined (with that many parts too); the flood size for G-lines on joins alone |
+| `jc_min_joins_per_ip_to_gline`, `jc_joins_per_ip_time` | 4, `4h` | [Across channels](#joins-across-channels): the joins during floods from one IP, within that time, that G-line it |
+| `jc_grace_period_burst_or_split` | `6s` | No joins counted this long after a link; no G-lines for half of it after a link or a split |
+| `jc_gline_reason`, `jc_gline_length` | `Flooding is not tolerated on this network`, `1h` | The G-lines' reason and length |
+| `nc_interval`, `nc_cutoff` | `10s`, 10 | [Nick floods](#nick-floods): the nick counter's window and the nick changes in it that are reported |
+| `gb_count`, `gb_interval` | 2, `1s` | [The G-line queue](#the-g-line-queue): G-lines sent per interval; `gb_count` at least 1 |
 | `spy_clients_channel`, `spy_clients_join_console`, `spy_client_quit_min`/`max`, `rand_rejoin_min`/`max`, `second_spy_join_interval` | none, false, `2h`/`8h`, `10s`/`5m`, `1h` | Spy clients (phase 6); each `min` no longer than its `max`; `second_spy_join_interval = "0"` turns the second spy off |
 | `[tests]` `real_cutoff`, `max_chans`, `channel_range` | 4, 2, 0.2 | The drone tests' variables (GNUWorld's `realCutoff`, `maxChans`, `channelRange`) |
 
@@ -68,6 +76,7 @@ scopes = [
     "channel.burst",  # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
     "channel.mode",   # dronescan: +o for IRC operators joining the console channel
     "channel.topic",  # dronescan: the console channel's topic
+    "gline",          # dronescan: G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)
     "pseudo",         # dronescan: its pseudo-user: the console channel's log lines and the command replies
 ]
 nicks = [
@@ -76,6 +85,9 @@ nicks = [
 max_pseudo_users = 1  # dronescan: 1 pseudo-user
 umodes = "idk"        # dronescan: +idk on its pseudo-user
 ```
+
+The `gline` scope serves the join-flood G-lines. They are set by the member (server-sourced), as GNUWorld's
+`setGline` sets them; with `jc_gline_enable = false` none is ever sent.
 
 ## Access
 
@@ -110,16 +122,16 @@ audit log, and marks the user seen. A user below the command's level is refused 
 | `ADDUSER <account> <level>` | 750 | Adds a user below your level. The account must be online: a client logged in to it with a non-zero account ID gives the ID the user is bound to; otherwise `<account> must be logged in to an account with an ID to be added` |
 | `MODUSER ACCESS <account> <level>` | 750 | Sets the level of a user below you, to a level below yours |
 | `REMUSER <account>` | 750 | Removes a user whose level is below yours |
-| `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from drone detection (and, with phase 3, from join-flood G-lines) |
+| `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from drone detection, join floods and nick floods |
 | `REMEXCEPTIONALCHANNEL <#channel>` | 750 | Takes the exemption away |
 | `CHECK <#channel\|nick>` | 300 | A channel's users with their state and score, its score range and each test's result; or a user's score and state ([below](#check)) |
 | `INFO <nick>` | 300 | `Status of <nick>: Normal` or `Abnormal` |
-| `LIST ACTIVE\|USERS\|EXCEPTIONALCHANNELS` | 300 | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the users with their levels, or the exceptional channels |
+| `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | 300 | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels |
 | `LASTCOM [count] [days]` | 300 | The instance's latest audited commands, newest first: `count` of them (20 by default, at most 100 from the audit log), within the last `days` days (at most 365) when given. Needs the `[audit]` log |
-| `STATUS` | 300 | Uptime, the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-line queue and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
+| `STATUS` | 300 | Uptime, the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-lines waiting in the queue (`GLINEQUEUE : 2`) and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
 | `REHASH` | 750 | Reloads the users and exceptional channels from the database |
 | `RESET` | 750 | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel |
-| `SET <option> <value>` | 750 | Changes a drone detection setting until the instance is reloaded, then does what RESET does ([below](#set)) |
+| `SET <option> <value>` | 750 | Changes a drone detection setting until the instance is reloaded, then does what RESET does; `SET GL ON\|OFF` turns join-flood G-lines on or off ([below](#set)) |
 | `STATS` | 300 | The scored clients, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
 | `HELP [command]` | any | Every command with its syntax, or one command's help |
 
@@ -135,7 +147,7 @@ The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`
 - sets the topic once it has landed, to GNUWorld's summary
   (`  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  ncInterval: 10  ncCutoff: 10`),
   on the grant's authority (`channel.topic`); SET and RESET set it again with the values SET left;
-- reports [drone channels](#drone-detection) at WARN;
+- reports [drone channels](#drone-detection), [join floods](#join-floods) and [nick floods](#nick-floods) at WARN;
 - gives `+o` to an IRC operator who joins it without ops, on the grant's authority (`channel.mode`), from the member
   while the pseudo-user is away.
 
@@ -254,7 +266,109 @@ After a change, SET:
    `NM` applies at once) and checks every channel.
 
 A value out of range is refused (`Invalid value 2 for CM: a number from 0 to 1`). So is an unknown option
-(`No test accepted the variable <OPTION>`). `SET GL` (join-flood G-lines) comes with phase 3.
+(`No test accepted the variable <OPTION>`).
+
+`SET GL ON|OFF` turns the [join-flood G-lines](#join-floods) on or off, in GNUWorld's words, until the instance is
+reloaded. It checks no channel and sets no topic:
+
+| Command | Answer |
+|---|---|
+| `SET GL ON` | `Glines activated` (and `[I] <nick> is activating auto-glines`); `I am already setting glines - no change`; or, when `jc_gline_enable` is false, `You have to enable auto-glines in the conf first` |
+| `SET GL OFF` | `Glines deactivated` (and `[I] <nick> is deactivating auto-glines`), or `I'm not setting glines - no change` |
+| `SET GL <other>` | `Syntax: set GL <ON\|OFF>` |
+
+Turning G-lines off stops new ones from being queued; those already in the queue are still sent.
+
+## Join floods
+
+A **join flood** is a channel that gets `jc_cutoff` joins or more within one `jc_interval`. The module reports join
+floods to the console and, with G-lines on, G-lines the IPs that flood.
+
+### Counting joins
+
+A join counts when:
+
+- the module is `RUNNING` (not `BURSTING`);
+- the channel has at least `channel_cutoff` users (SET CC applies) and is not exceptional;
+- `jc_grace_period_burst_or_split` has passed since the last link: `Ready` (leaving `BURSTING`) or a `ServerLinked`
+  (GNUWorld's end of a burst).
+
+Each channel has a **join window**. Every join counts in it. The join that reaches `jc_cutoff` logs
+`[W] <channel> is being join flooded.` and makes the channel join flooded for the rest of the window. From then on the
+joins are kept **per IP**: the joins so far (of users still on the network) and each later one. Each IP records:
+
+- its joins and parts;
+- the users who joined from it;
+- whether an IRC operator joined from it (`O`), or a logged-in client (one with an account, `L`).
+
+The flags are read from the snapshot when each join arrives. A **part** counts, overall and for its IP, only while the
+channel is join flooded (not in exceptional channels). Kicks and quits do not count, as in GNUWorld.
+
+### Every jc_interval
+
+A timer runs every `jc_interval`. For each channel whose joins reached `jc_cutoff` it logs:
+
+```
+[W] Join flood over in #chan. Total joins: 42. Total parts: 40. Total size: 3
+[W] Glining the following clients from #chan:  192.0.2.7[4]<bot1,bot2> 192.0.2.9[3]<bot3>
+[W] Excluding the following clients from #chan: 198.51.100.2[L],
+[W] Glining 3 floodbots from 2 different ips
+```
+
+An IP is **listed** when it:
+
+- joined and parted at least `jc_min_join_to_gline` times each, or
+- joined at least `jc_min_join_to_gline_jonly` times, in a flood of at least `jc_min_jf_jonly_size_to_gline` joins.
+
+A listed IP with an IRC operator or a logged-in client is **excluded** (`[O]`, `[L]` or `[OL]`). Every other listed
+IP is shown with its joins and the nicks of its users still on that IP. It is **G-lined** when all of these hold:
+
+- G-lines are on (`jc_gline_enable`, or SET GL);
+- half of `jc_grace_period_burst_or_split` has passed since the last link, and since the last split (`ServerSplit`);
+- the flood has more than `jc_min_jf_size_to_gline` joins;
+- the flood has more than `jc_min_jf_size_to_gline` parts, or the IP has at least `jc_min_join_to_gline_jonly` joins
+  in a flood of at least `jc_min_jf_jonly_size_to_gline`.
+
+When nothing may be G-lined the list says `Suppose to gline` instead of `Glining`. Lists are split at about 400
+characters. Then every window starts again (`[D] Clearing <n> records from the join counter.`).
+
+### Joins across channels
+
+While G-lines are on, and outside the grace after a link, each join kept per IP also counts for its IP across every
+channel, over `jc_joins_per_ip_time`. The count starts at the IP's first such join and starts again with the first
+join after that time. An IP with `jc_min_joins_per_ip_to_gline` such joins is G-lined at the next run of the timer,
+whatever the flood's size and parts. No exclusion applies: GNUWorld checks no operator or logged-in flag here, and
+no split.
+
+```
+[W] Glining the following clients: 192.0.2.7[5]<bot1,bot2>(#a,#b)
+[W] Glining 1 different ips for multiple joins during join floods
+```
+
+### The G-line queue
+
+G-lines are not set at once. Each goes into a queue as `*@<ip>`, unless that mask is already waiting. A timer sends
+`gb_count` of them every `gb_interval` while the queue holds any. Each is a G-line set by the member (server-sourced)
+for `jc_gline_length`, with the reason
+
+```
+AUTO [<users>] <jc_gline_reason> - ID: E<unix seconds>-<counter>
+```
+
+where `<users>` is the number of users on the IP when it is sent. The ID is GNUWorld's `generateGlineId('E')`: the
+counter belongs to the process and only grows. An IP G-lined less than 120 seconds ago is dropped from the queue
+without being sent; it does not count against `gb_count`. The module remembers the last 150 IPs it G-lined. Each run
+logs `[D] Processing gline queue` and
+`[D] Processed <n> glines from the gline queue, <m> glines are left in the queue`. STATUS shows the queue's length.
+
+## Nick floods
+
+While `RUNNING`, each nick change counts in every channel of the user that has at least `channel_cutoff` users and is
+not exceptional. A channel that reaches `nc_cutoff` nick changes logs `[W] <channel> is being nick flooded.`. Every
+`nc_interval` a timer logs
+`[W] Nick flood over in <channel>. Total nick changes: <n>. Total size: <users>` for each channel at `nc_cutoff` or more
+that still exists, then starts again (`[D] Clearing <n> records from the nick counter.`). Nick floods are only
+reported.
 
 ## Parity decisions
 
@@ -271,6 +385,16 @@ What GNUWorld does that may look wrong, kept on purpose:
   is GNUWorld's constant.
 - **The report line** keeps GNUWorld's format, its 40-character padding and GNUWorld's `Duration` for the age
   (`1d2h`, `0s`). LIST ACTIVE shows the last join as unix seconds, as GNUWorld did.
+- **Join floods.** The conditions are GNUWorld's, word for word: joins are counted only after the whole grace period
+  since a link, while G-lines wait for half of it since a link and since a split; the flood size must *exceed*
+  `jc_min_jf_size_to_gline` while the other thresholds are minimums. The cross-channel G-lines check neither the
+  exclusions nor the split. Every flooded channel ends with `Glining <n> floodbots from <m> different ips`, even with
+  nothing G-lined, and a list flushed at 400 characters says `Glining` or `Suppose to gline` from the IP at hand, not
+  the whole list.
+- **The G-line queue** de-duplicates by mask without case, and the 120-second window compares the IP alone, so a
+  `user@ip` G-line keeps `*@ip` out too. An IP keeps its cross-channel count after it is G-lined, so each further
+  flood join queues it again; the 120 seconds keep it from being sent again.
+- **LIST JOINFLOOD** prints its header whenever a window exists, even when none reached `jc_cutoff`.
 
 GNUWorld bugs that are fixed:
 
@@ -279,7 +403,15 @@ GNUWorld bugs that are fixed:
 - **`activeChannel::setLastNick`** wrote the last join time. Here it sets the last nick change time, and only the last
   join keeps a channel on the active list.
 - **The nick-change check** (`handleNickChange`) was never called, and it stopped at the user's first channel below
-  `channelCutoff`. Here it runs on each nick change and visits all the user's channels.
+  `channelCutoff`. Here it runs on each nick change and visits all the user's channels. The same goes for the nick
+  flood counter, which GNUWorld therefore never ran. Its report said `Total joins` for the nick changes; here it says
+  `Total nick changes`, and the counter's DEBUG line names the nick counter.
+- **`jfChannel`** left `joinFlooded`, `partFlooded` and `lastJoinFlood` uninitialised, and `lastSplitTime` was never
+  set before the first split. Here every window starts unflooded at zero, and "no link or split yet" never holds back
+  a G-line.
+- **LIST JOINFLOOD** printed the window's address (`%u` of a pointer). Here it prints the window's joins.
+- **The cross-channel cleanup** compared `start - now` as unsigned, so it ran on almost every timer. Here it runs on
+  every timer on purpose, dropping the records older than `jc_joins_per_ip_time`; the counts are the same.
 
 ## Differences from GNUWorld
 
@@ -300,6 +432,16 @@ GNUWorld bugs that are fixed:
 - SET answers each change and refuses bad values with a reason, where GNUWorld said nothing or took `atoi`'s 0. INFO
   and CHECK answer for an unknown nick (`Unable to find user <nick>.`); GNUWorld's INFO said nothing. RESET answers.
 - STATS's first line counts the scored clients (`Scored clients:`), where GNUWorld counted its allocations.
+- Join floods: `jcIgnoreJoinFloodLag` and `jcIgnoreJoinFloodLagTS` are gone, since RustWorld's state has no
+  per-server lag; the grace periods count from `Ready` and `ServerLinked` (GNUWorld's end of a burst) and from
+  `ServerSplit`. The operator and logged-in flags are read when each join arrives; GNUWorld read those of the joins
+  before the cutoff when the cutoff came. Users are grouped by their IP as the state records it (canonical, an
+  IPv4-mapped IPv6 address as IPv4); a user without a known IP counts in the flood's size but is grouped under no
+  IP, so it is never G-lined. Windows are kept by case-folded channel name, in that order.
+- Nick floods skip exceptional channels, as every check here does; GNUWorld's (never-run) counter did not.
+- The G-line queue's timer runs only while the queue has G-lines; GNUWorld's ran every `gbInterval`. A G-line the
+  core does not take (its queue is full) goes back to the front and waits for the next run. The log lines lose
+  GNUWorld's trailing CR LF, and the `ENABLE_LOG4CPLUS` logs (`JF_GLINED`, `JF_CSERVICE`) are not ported.
 
 ## Metrics
 
@@ -309,5 +451,9 @@ GNUWorld bugs that are fixed:
 - `rustworld_module_dronescan_drone_reports_total` (label `trigger`: `calibration`, `recalibration`, `recheck`, `join`,
   `nick`) counts the drone channels reported.
 - `rustworld_module_dronescan_drone_channels_active` is the size of the active list.
+- `rustworld_module_dronescan_join_floods_total` counts the channels found join flooded.
+- `rustworld_module_dronescan_glines_queued_total` and `rustworld_module_dronescan_glines_sent_total` count the
+  G-lines added to the G-line queue and sent from it; `rustworld_module_dronescan_gline_queue_length` is the number
+  waiting.
 
-No family is labelled by channel or nick. See [metrics.md](../metrics.md).
+No family is labelled by channel, nick or IP. See [metrics.md](../metrics.md).

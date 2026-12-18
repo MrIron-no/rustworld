@@ -5,7 +5,7 @@ use rustworld_core::Scope;
 use rustworld_core::grant::NetworkNeeds;
 
 /// Why the module needs each scope it asks for.
-pub(crate) const SCOPE_NOTES: [(Scope, &str); 3] = [
+pub(crate) const SCOPE_NOTES: [(Scope, &str); 4] = [
     (
         Scope::Pseudo,
         "its pseudo-user: the console channel's log lines and the command replies",
@@ -15,6 +15,10 @@ pub(crate) const SCOPE_NOTES: [(Scope, &str); 3] = [
         "+o for IRC operators joining the console channel",
     ),
     (Scope::ChannelTopic, "the console channel's topic"),
+    (
+        Scope::Gline,
+        "G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)",
+    ),
 ];
 
 /// The network needs of an instance.

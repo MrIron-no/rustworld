@@ -7,6 +7,10 @@
 //! | `calibrations_total` | counter | | Calibrations of the nick scores (at `Ready`, `Resync` and every `recalibrate_interval`) |
 //! | `drone_reports_total` | counter | `trigger` | Drone channels reported, by what checked them: `calibration`, `recalibration`, `recheck` (SET, RESET), `join`, `nick` |
 //! | `drone_channels_active` | gauge | | Channels on the active list |
+//! | `join_floods_total` | counter | | Channels found join flooded (each time one reaches `jc_cutoff` joins in a window) |
+//! | `glines_queued_total` | counter | | G-lines added to the G-line queue |
+//! | `glines_sent_total` | counter | | G-lines sent from the queue |
+//! | `gline_queue_length` | gauge | | G-lines waiting in the queue |
 //!
 //! No family is labelled by channel or nick. Every helper registers its family again, which returns the one `init`
 //! registered (see [`rustworld_core::metrics`]); a family that cannot be registered is skipped, never an error of the
@@ -28,13 +32,28 @@ const REPORTS: Family = (
     &["trigger"],
 );
 const ACTIVE: Family = ("drone_channels_active", "Channels on the active list", &[]);
+const JOIN_FLOODS: Family = ("join_floods", "Channels found join flooded", &[]);
+const GLINES_QUEUED: Family = ("glines_queued", "G-lines added to the G-line queue", &[]);
+const GLINES_SENT: Family = ("glines_sent", "G-lines sent from the G-line queue", &[]);
+const QUEUE_LENGTH: Family = (
+    "gline_queue_length",
+    "G-lines waiting in the G-line queue",
+    &[],
+);
 
 /// Registers every family, so a scrape shows them from the start; logs one that cannot be registered.
 pub(crate) fn register(ctx: &Ctx) {
-    let counters = [COMMANDS, CALIBRATIONS, REPORTS]
-        .into_iter()
-        .map(|(n, h, l)| (n, ctx.metrics().counter(n, h, l).err()));
-    let gauges = [ACTIVE]
+    let counters = [
+        COMMANDS,
+        CALIBRATIONS,
+        REPORTS,
+        JOIN_FLOODS,
+        GLINES_QUEUED,
+        GLINES_SENT,
+    ]
+    .into_iter()
+    .map(|(n, h, l)| (n, ctx.metrics().counter(n, h, l).err()));
+    let gauges = [ACTIVE, QUEUE_LENGTH]
         .into_iter()
         .map(|(n, h, l)| (n, ctx.metrics().gauge(n, h, l).err()));
     for (name, e) in counters.chain(gauges) {
@@ -72,6 +91,36 @@ pub(crate) fn report(ctx: &Ctx, trigger: &str) {
 /// The active list holds `n` channels.
 pub(crate) fn active(ctx: &Ctx, n: usize) {
     let (family, help, labels) = ACTIVE;
+    if let Ok(g) = ctx.metrics().gauge(family, help, labels) {
+        g.set(&[], i64::try_from(n).unwrap_or(i64::MAX));
+    }
+}
+
+/// Adds `n` to the counter `family`.
+fn count(ctx: &Ctx, (family, help, labels): Family, n: usize) {
+    if let Ok(c) = ctx.metrics().counter(family, help, labels) {
+        c.with(&[]).inc_by(u64::try_from(n).unwrap_or(u64::MAX));
+    }
+}
+
+/// A channel was found join flooded.
+pub(crate) fn join_flood(ctx: &Ctx) {
+    count(ctx, JOIN_FLOODS, 1);
+}
+
+/// `n` G-lines were queued.
+pub(crate) fn glines_queued(ctx: &Ctx, n: usize) {
+    count(ctx, GLINES_QUEUED, n);
+}
+
+/// A G-line was sent from the queue.
+pub(crate) fn gline_sent(ctx: &Ctx) {
+    count(ctx, GLINES_SENT, 1);
+}
+
+/// The G-line queue holds `n` G-lines.
+pub(crate) fn queue_length(ctx: &Ctx, n: usize) {
+    let (family, help, labels) = QUEUE_LENGTH;
     if let Ok(g) = ctx.metrics().gauge(family, help, labels) {
         g.set(&[], i64::try_from(n).unwrap_or(i64::MAX));
     }

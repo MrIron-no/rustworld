@@ -162,6 +162,10 @@ Modules (`instance` and `kind` from the config; counts read from the host are si
 | `rustworld_module_dronescan_calibrations_total` | counter | `instance` | Calibrations of the nick scores (at `Ready`, `Resync` and every `recalibrate_interval`) |
 | `rustworld_module_dronescan_drone_reports_total` | counter | `instance`, `trigger` | Drone channels reported, by what checked them: `calibration`, `recalibration`, `recheck` (SET, RESET), `join`, `nick` |
 | `rustworld_module_dronescan_drone_channels_active` | gauge | `instance` | Channels on the drone scanner's active list |
+| `rustworld_module_dronescan_join_floods_total` | counter | `instance` | Channels found join flooded (each time one reaches `jc_cutoff` joins in a window) |
+| `rustworld_module_dronescan_glines_queued_total` | counter | `instance` | G-lines added to the G-line queue (join floods and joins across channels) |
+| `rustworld_module_dronescan_glines_sent_total` | counter | `instance` | G-lines sent from the G-line queue |
+| `rustworld_module_dronescan_gline_queue_length` | gauge | `instance` | G-lines waiting in the G-line queue |
 
 API, database, audit log and logging:
 
