@@ -127,7 +127,7 @@ The config files hold the API token hashes and database passwords, so others get
 step 7 instead.
 
 Every key is in [config.md](docs/config.md). Unknown keys are errors, so `check-config` (step 6) catches typos.
-The example has more than you need: a file sink in `/var/lib/rustworld`, a commented-out `irc` log sink, a commented-out shared database pool (no shipped module needs one) and a metrics section. Delete what you do not use.
+The example has more than you need: a file sink in `/var/lib/rustworld`, a commented-out `irc` log sink, a commented-out audit database and a metrics section. Delete what you do not use.
 `deploy/dev/rustworld.toml` is a shorter template with angle-bracket placeholders, made for the container.
 
 ### The member
