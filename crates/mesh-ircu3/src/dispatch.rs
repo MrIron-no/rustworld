@@ -76,7 +76,8 @@ pub(crate) fn dispatch(
             };
             let kind = irc_kind(&kind);
             now_done(match source {
-                Source::Pseudo(s) => core.send(now, s, target, kind, &text),
+                // A message carries no authority: from the pseudo-user either way.
+                Source::Pseudo(s) | Source::PseudoAct(s) => core.send(now, s, target, kind, &text),
                 Source::Server => core.send_as_server(now, target, kind, &text),
             })
         }
@@ -116,6 +117,9 @@ pub(crate) fn dispatch(
                         changes,
                     },
                 ),
+                Source::PseudoAct(by) => {
+                    core.pseudo_act(now, by, ServiceAct::Mode { channel, changes })
+                }
                 Source::Server => core.server_act(now, ServiceAct::Mode { channel, changes }),
             })
         }
@@ -135,6 +139,9 @@ pub(crate) fn dispatch(
                         changes,
                     },
                 ),
+                Source::PseudoAct(by) => {
+                    core.pseudo_act(now, by, ServiceAct::OpMode { channel, changes })
+                }
                 Source::Server => core.server_act(now, ServiceAct::OpMode { channel, changes }),
             })
         }
@@ -151,6 +158,9 @@ pub(crate) fn dispatch(
                     modes,
                 },
             ),
+            Source::PseudoAct(by) => {
+                core.pseudo_act(now, by, ServiceAct::ClearMode { channel, modes })
+            }
             Source::Server => core.server_act(now, ServiceAct::ClearMode { channel, modes }),
         }),
         Action::Kick {
@@ -163,6 +173,15 @@ pub(crate) fn dispatch(
                 now,
                 InjectOp::Kick {
                     session,
+                    channel,
+                    target,
+                    reason,
+                },
+            ),
+            Source::PseudoAct(by) => core.pseudo_act(
+                now,
+                by,
+                ServiceAct::Kick {
                     channel,
                     target,
                     reason,
@@ -190,6 +209,7 @@ pub(crate) fn dispatch(
                     text,
                 },
             ),
+            Source::PseudoAct(by) => core.pseudo_act(now, by, ServiceAct::Topic { channel, text }),
             Source::Server => core.server_act(now, ServiceAct::Topic { channel, text }),
         }),
         Action::Kill {
@@ -205,6 +225,7 @@ pub(crate) fn dispatch(
                     reason,
                 },
             ),
+            Source::PseudoAct(by) => core.pseudo_act(now, by, ServiceAct::Kill { target, reason }),
             Source::Server => core.server_act(now, ServiceAct::Kill { target, reason }),
         }),
         Action::Gline {
@@ -219,6 +240,11 @@ pub(crate) fn dispatch(
                 now,
                 gline_op(session, mask, reason, expire_ms, lifetime_ms, active),
             ),
+            Source::PseudoAct(by) => core.pseudo_act(
+                now,
+                by,
+                server_gline_act(mask, reason, expire_ms, lifetime_ms, active),
+            ),
             Source::Server => core.server_act(
                 now,
                 server_gline_act(mask, reason, expire_ms, lifetime_ms, active),
@@ -226,6 +252,7 @@ pub(crate) fn dispatch(
         }),
         Action::GlineRemove { source, mask } => pending(match source {
             Source::Pseudo(session) => core.submit(now, gline_remove_op(session, mask)),
+            Source::PseudoAct(by) => core.pseudo_act(now, by, server_gline_remove_act(mask)),
             Source::Server => core.server_act(now, server_gline_remove_act(mask)),
         }),
         Action::Jupe {
@@ -235,6 +262,9 @@ pub(crate) fn dispatch(
             expire_ms,
         } => pending(match source {
             Source::Pseudo(session) => core.submit(now, jupe_op(session, name, reason, expire_ms)),
+            Source::PseudoAct(by) => {
+                core.pseudo_act(now, by, server_jupe_act(name, reason, expire_ms))
+            }
             Source::Server => core.server_act(now, server_jupe_act(name, reason, expire_ms)),
         }),
         Action::Unjupe {
@@ -242,6 +272,7 @@ pub(crate) fn dispatch(
             server: name,
         } => pending(match source {
             Source::Pseudo(session) => core.submit(now, unjupe_op(session, name)),
+            Source::PseudoAct(by) => core.pseudo_act(now, by, server_unjupe_act(name)),
             Source::Server => core.server_act(now, server_unjupe_act(name)),
         }),
         Action::Invite {
@@ -250,10 +281,15 @@ pub(crate) fn dispatch(
             target,
         } => pending(match source {
             Source::Pseudo(session) => core.submit(now, invite_op(session, channel, target)),
+            Source::PseudoAct(by) => {
+                core.pseudo_act(now, by, ServiceAct::Invite { channel, target })
+            }
             Source::Server => core.server_act(now, ServiceAct::Invite { channel, target }),
         }),
         Action::Wallops { source, text } => now_done(match source {
-            Source::Pseudo(s) => core.send(now, s, IrcTarget::Broadcast, IrcKind::Wallops, &text),
+            Source::Pseudo(s) | Source::PseudoAct(s) => {
+                core.send(now, s, IrcTarget::Broadcast, IrcKind::Wallops, &text)
+            }
             Source::Server => {
                 core.send_as_server(now, IrcTarget::Broadcast, IrcKind::Wallops, &text)
             }
@@ -711,6 +747,66 @@ mod tests {
             irc_user_opmode(UserOpMode::HideHost),
             (IrcUserOpMode::HideHost, None)
         );
+    }
+
+    /// Every act on the grant's authority from a pseudo-user (`pseudo_act`) reaches ircu3 as the server's do.
+    #[test]
+    fn pseudo_acts_reach_ircu3() {
+        let by = Source::PseudoAct(S);
+        let cases = [
+            Action::Mode {
+                source: by.clone(),
+                channel: "#c".into(),
+                modes: "+m".into(),
+                args: vec![],
+            },
+            Action::ClearMode {
+                source: by.clone(),
+                channel: "#c".into(),
+                modes: "o".into(),
+            },
+            Action::Kick {
+                source: by.clone(),
+                channel: "#c".into(),
+                target: S,
+                reason: "r".into(),
+            },
+            Action::Kill {
+                source: by.clone(),
+                target: S,
+                reason: "r".into(),
+            },
+            Action::Gline {
+                source: by.clone(),
+                mask: "*@h".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+                lifetime_ms: None,
+                active: Some(true),
+            },
+            Action::Jupe {
+                source: by.clone(),
+                server: "old.example".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+            },
+            Action::Invite {
+                source: by.clone(),
+                channel: "#c".into(),
+                target: S,
+            },
+            Action::Topic {
+                source: by,
+                channel: "#c".into(),
+                text: "t".into(),
+            },
+        ];
+        for action in cases {
+            assert!(
+                matches!(run(action.clone()), Err(Undispatched::NotReady)),
+                "{action:?}"
+            );
+        }
     }
 
     /// Every server-sourced act reaches ircu3: an unlinked core answers `NotReady`, never a local refusal.

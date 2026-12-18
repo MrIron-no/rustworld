@@ -35,12 +35,15 @@ fn channel_scopes() -> BTreeSet<Scope> {
 }
 
 /// A context whose host answers every action by `policy` and records what it was sent.
+/// The module's pseudo-user (not in [`net`]): GNUWorld's bot acts are made on the grant's authority from it.
+const UWORLD: SessionId = SessionId(90);
+
 fn host(policy: Policy, granted: BTreeSet<Scope>) -> (Ctx, HostLog) {
-    Ctx::new_for_test_answering("ccontrol", granted, None, Arc::new(net()), policy)
+    Ctx::new_for_test_answering("ccontrol", granted, Some(UWORLD), Arc::new(net()), policy)
 }
 
 /// Session 1 `alice` (IRC operator, account alice), 2 `bob`, 3 `X` (+k), 4 `carol`, 5 `dave` (account dave, not
-/// an IRC operator). `#chan`: alice (op), bob, X (op), carol. `#opers`: alice. `#bad` (a NOMODE channel): bob, X.
+/// an IRC operator). `#chan`: alice (op), bob, X (op), carol. `#opers`: alice, carol. `#bad` (a NOMODE channel): bob, X.
 fn net() -> State {
     StateBuilder::new()
         .user(1, "alice", "a", "a.example", "10.0.0.1")
@@ -57,6 +60,7 @@ fn net() -> State {
         .member("#chan", 3, true, false)
         .member("#chan", 4, false, false)
         .member("#opers", 1, false, false)
+        .member("#opers", 4, false, false)
         .member("#bad", 2, false, false)
         .member("#bad", 3, false, false)
         .build()
@@ -154,9 +158,14 @@ fn clear_action(channel: &str, modes: &str) -> Action {
     }
 }
 
+/// A kick by the server, as KICK on a channel other than an oper channel.
 fn kick_action(channel: &str, target: u128, reason: &str) -> Action {
+    kick_from(Source::Server, channel, target, reason)
+}
+
+fn kick_from(source: Source, channel: &str, target: u128, reason: &str) -> Action {
     Action::Kick {
-        source: Source::Server,
+        source,
         channel: channel.to_owned(),
         target: SessionId(target),
         reason: reason.to_owned(),
@@ -332,7 +341,7 @@ async fn invite_the_sender_or_a_nick() {
     assert_eq!(
         actions,
         [Action::Invite {
-            source: Source::Server,
+            source: Source::PseudoAct(UWORLD),
             channel: "#chan".to_owned(),
             target: SessionId(1),
         }]
@@ -342,7 +351,7 @@ async fn invite_the_sender_or_a_nick() {
     assert_eq!(
         actions,
         [Action::Invite {
-            source: Source::Server,
+            source: Source::PseudoAct(UWORLD),
             channel: "#bad".to_owned(),
             target: SessionId(5),
         }]
@@ -367,6 +376,17 @@ async fn kick_kicks_with_the_reason() {
     let (reply, actions, _) = run(confirm, "KICK chan CAROL go  away").await;
     assert_eq!(actions, [kick_action("#chan", 4, "go  away")]);
     assert_eq!(reply, ["Kicking carol from channel #chan because go  away"]);
+}
+
+/// On an oper channel the pseudo-user kicks (GNUWorld's bot is there already), elsewhere the server.
+#[tokio::test]
+async fn kick_on_an_oper_channel_is_the_pseudo_users() {
+    let (reply, actions, _) = run(confirm, "KICK #opers carol out").await;
+    assert_eq!(
+        actions,
+        [kick_from(Source::PseudoAct(UWORLD), "#opers", 4, "out")]
+    );
+    assert_eq!(reply, ["Kicking carol from channel #opers because out"]);
 }
 
 #[tokio::test]
@@ -593,9 +613,9 @@ async fn clearchan_desynch_invites_only_and_kicks_paced() {
     assert_eq!(
         batch.actions,
         [
-            kick_action("#chan", 1, "Desynch clearing"),
-            kick_action("#chan", 2, "Desynch clearing"),
-            kick_action("#chan", 4, "Desynch clearing"),
+            kick_from(Source::PseudoAct(UWORLD), "#chan", 1, "Desynch clearing"),
+            kick_from(Source::PseudoAct(UWORLD), "#chan", 2, "Desynch clearing"),
+            kick_from(Source::PseudoAct(UWORLD), "#chan", 4, "Desynch clearing"),
         ]
     );
     assert_eq!(batch.ids.len(), 3);
@@ -702,40 +722,48 @@ msgchan = "#opers"
 
 #[tokio::test]
 async fn a_joining_irc_operator_is_opped_in_an_oper_channel() {
-    let config = Config::parse(&toml::from_str(CONFIG).unwrap()).unwrap();
-    let mut module = CControl::new(config);
-    let (mut parts, mut rx) = CtxParts::for_test("ccontrol");
-    parts.granted = channel_scopes();
-    let ctx = Ctx::new(parts);
-    let snapshot = Arc::new(oper_channel_net());
-    for (channel, session) in [("#opers", 1), ("#opers", 2), ("#chan", 1)] {
-        let d = Delivery {
-            event: NetEvent::Join {
-                channel: channel.to_owned(),
-                session: SessionId(session),
-            },
-            snapshot: Arc::clone(&snapshot),
-            seq: None,
-        };
-        module.handle(&ctx, d).await.unwrap();
-    }
-    let mut sent = Vec::new();
-    while let Ok(req) = rx.try_recv() {
-        if let HostRequest::Submit { action, .. } = req {
-            sent.push(action);
+    // By the pseudo-user (on the grant's authority) as GNUWorld's bot ops; by the server while it is away.
+    const PSEUDO: SessionId = SessionId(99);
+    for (pseudo, source) in [
+        (Some(PSEUDO), Source::PseudoAct(PSEUDO)),
+        (None, Source::Server),
+    ] {
+        let config = Config::parse(&toml::from_str(CONFIG).unwrap()).unwrap();
+        let mut module = CControl::new(config);
+        let (mut parts, mut rx) = CtxParts::for_test("ccontrol");
+        parts.granted = channel_scopes();
+        parts.own_pseudo = Arc::new(std::sync::RwLock::new(pseudo));
+        let ctx = Ctx::new(parts);
+        let snapshot = Arc::new(oper_channel_net());
+        for (channel, session) in [("#opers", 1), ("#opers", 2), ("#chan", 1)] {
+            let d = Delivery {
+                event: NetEvent::Join {
+                    channel: channel.to_owned(),
+                    session: SessionId(session),
+                },
+                snapshot: Arc::clone(&snapshot),
+                seq: None,
+            };
+            module.handle(&ctx, d).await.unwrap();
         }
+        let mut sent = Vec::new();
+        while let Ok(req) = rx.try_recv() {
+            if let HostRequest::Submit { action, .. } = req {
+                sent.push(action);
+            }
+        }
+        // Session 2 is no IRC operator and is not opped. (It is not kicked either: with no network config this
+        // member's own users cannot be told apart, see `operchan`.)
+        assert_eq!(
+            sent,
+            [Action::Mode {
+                source,
+                channel: "#opers".to_owned(),
+                modes: "+o".to_owned(),
+                args: vec!["alice".to_owned()],
+            }]
+        );
     }
-    // Session 2 is no IRC operator and is not opped. (It is not kicked either: with no network config this member's
-    // own users cannot be told apart, see `operchan`.)
-    assert_eq!(
-        sent,
-        [Action::OpMode {
-            source: Source::Server,
-            channel: "#opers".to_owned(),
-            modes: "+o".to_owned(),
-            args: vec!["alice".to_owned()],
-        }]
-    );
 }
 
 use crate::commands::tests::Fixture;

@@ -355,18 +355,36 @@ logged to the msgchan unless an oper marked it `-nl`.
 | `DO <-s\|-b> <#channel\|nick> <text>` | CODER | As SAY, as a CTCP ACTION |
 | `SHUTDOWN <reason>` | CODER | Stop the daemon (the module has core control) |
 
-Channel actions, G-lines, jupes and kicks are sent by the member's own server, so the pseudo-user needs no ops. Each
+Channel actions, G-lines, jupes and kicks come from the member's server or from the pseudo-user, as in GNUWorld
+([Who makes the change](#who-makes-the-change)); either way the pseudo-user needs no ops. Each
 reply says what was done once the network confirms it, and what went wrong when it refuses or does not answer in
 3 s. A channel name longer than 200 characters is refused with GNUWorld's `Channel name can't be more than 200
 characters` (MODE: `Channel can't be more than 200 characters`; CLEARCHAN ends it with a period). A channel on the
 NOMODE list refuses MODE, OP, DEOP, MODERATE, UNMODERATE, KICK, REOP and CLEARCHAN. Users with
 `+k` (network services) are never kicked, deopped or G-lined.
 
-## Server-sourced actions
+## Who makes the change
 
-KICK, TOPIC, INVITE, MODE, G-lines and jupes are server-sourced: the member's server makes the change, so the
-pseudo-user needs no ops. They need the matching scopes in the network grant ([Network grant](#network-grant)), and a
-refusal by the network is shown to the oper with its reason. ANNOUNCE's temporary user needs the network grant to
+Each act comes from where GNUWorld's ccontrol makes it:
+
+| Act | From |
+|---|---|
+| INVITE | the pseudo-user |
+| KICK on an oper channel | the pseudo-user |
+| KICK elsewhere | the member's server |
+| CLEARCHAN `-d`: the kicks | the pseudo-user |
+| CLEARCHAN `-d`: `+i`; CLEARCHAN's modes | the member's server |
+| opping an IRC operator who joins an oper channel | the pseudo-user (`MODE +o`) |
+| kicking a non-operator from an oper channel | the pseudo-user |
+| the oper channels' `+ns` | the member's server |
+| MODE, OP, DEOP, MODERATE, UNMODERATE, REOP, TOPIC | the member's server |
+| G-lines, jupes, remote oper (auto_op) | the member's server |
+
+The pseudo-user acts on the network grant's authority (ircu3's `pseudo_act`), not as a channel operator: it needs no
+ops and no seat on the channel, and clients and P10 servers see its nick as the source, as GNUWorld's bot. While it is
+not on the network (before it is introduced, or after a nick collision), its acts come from the member's server.
+Either way an act needs the matching scope in the network grant ([Network grant](#network-grant)), and a refusal by
+the network is shown to the oper with its reason. ANNOUNCE's temporary user needs the network grant to
 allow the nick `A` and `max_pseudo_users` of at least 2; if `A` is taken or the grant does not allow it, the notice
 comes from the pseudo-user and the oper is told why.
 
@@ -387,10 +405,10 @@ member = "uworld.undernet.org"
 scopes = [
     "broadcast",          # ccontrol: ANNOUNCE's notice to every user
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
-    "channel.invite",     # ccontrol: INVITE by the server
-    "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks, by the server
-    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and the oper channels' +ns, by the server
-    "channel.opmode",     # ccontrol: REOP, and opping IRC operators in the oper channels
+    "channel.invite",     # ccontrol: INVITE
+    "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks
+    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE, the oper channels' +ns and opping IRC operators there
+    "channel.opmode",     # ccontrol: REOP
     "channel.topic",      # ccontrol: TOPIC by the server
     "gline",              # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
     "jupe",               # ccontrol: JUPE and UNJUPE
@@ -418,8 +436,8 @@ timeout_ms = 5000
 on_unreachable = "accept"
 ```
 
-- `scopes`: each line names the commands that need it. Channel actions, G-lines and jupes are made by the member's
-  server ([Server-sourced actions](#server-sourced-actions)); `channel.mode` and `channel.kick` also keep the oper
+- `scopes`: each line names the commands that need it, whether the act comes from the member's server or the
+  pseudo-user ([Who makes the change](#who-makes-the-change)); `channel.mode` and `channel.kick` also keep the oper
   channels for IRC operators only.
 - `pseudo` and `nicks = ["A", "UWorld"]`: the pseudo-user (`nick`) and ANNOUNCE's temporary user (`announce_nick`).
   Without `A` in the grant, announcements come from the pseudo-user.

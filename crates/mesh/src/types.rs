@@ -21,13 +21,38 @@ pub const MESH_CHANNEL_CAPACITY: usize = 4096;
 )]
 pub struct ActionId(pub u64);
 
-/// Who an action is authored as.
+/// Who an action is authored as, and with whose authority.
+///
+/// A network act (a mode change, kick, topic, kill, G-line, jupe or invite) can come from the member server or from
+/// one of its pseudo-users, and the pseudo-user can act either as an ordinary user or on the grant's authority:
+///
+/// | Source | Clients see it from | Authority | Scope |
+/// |---|---|---|---|
+/// | `Server` | the server | the grant | the act's own (`channel.kick`, ...) |
+/// | `PseudoAct(s)` | the pseudo-user | the grant | the act's own, as `Server` |
+/// | `Pseudo(s)` | the pseudo-user | the user's own: channel operator status, IRC operator modes | `pseudo` |
+///
+/// `PseudoAct` is how a GNUWorld module's bot acts: shown under its nick, needing neither a seat on the channel nor
+/// channel operator status. `Pseudo` is a user acting for itself (a clone that may kick only where it holds ops).
+/// For messages and wallops, which carry no authority, `PseudoAct` is the same as `Pseudo`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
-    /// One of our pseudo-users.
+    /// One of our pseudo-users, acting with its own authority as a user.
     Pseudo(SessionId),
+    /// One of our pseudo-users as the visible source, acting with the member's grant (ircu3's `pseudo_act`).
+    PseudoAct(SessionId),
     /// The RustWorld member server itself.
     Server,
+}
+
+impl Source {
+    /// The pseudo-user the action is from, if any.
+    pub fn session(&self) -> Option<SessionId> {
+        match self {
+            Source::Pseudo(s) | Source::PseudoAct(s) => Some(*s),
+            Source::Server => None,
+        }
+    }
 }
 
 /// Kind of an IRC message.
@@ -439,26 +464,26 @@ impl Action {
             | Action::Part { .. } => Some("pseudo"),
             Action::Message { source, target, .. } => match (source, target) {
                 (_, MsgTarget::Broadcast) => Some("broadcast"),
-                (Source::Pseudo(_), _) => Some("pseudo"),
+                (Source::Pseudo(_) | Source::PseudoAct(_), _) => Some("pseudo"),
                 (Source::Server, MsgTarget::User(_) | MsgTarget::Channel(_)) => {
                     Some("server.notice")
                 }
             },
             Action::Mode { source, .. } => match source {
                 Source::Pseudo(_) => Some("pseudo"),
-                Source::Server => Some("channel.mode"),
+                Source::PseudoAct(_) | Source::Server => Some("channel.mode"),
             },
             Action::Kick { source, .. } => match source {
                 Source::Pseudo(_) => Some("pseudo"),
-                Source::Server => Some("channel.kick"),
+                Source::PseudoAct(_) | Source::Server => Some("channel.kick"),
             },
             Action::Topic { source, .. } => match source {
                 Source::Pseudo(_) => Some("pseudo"),
-                Source::Server => Some("channel.topic"),
+                Source::PseudoAct(_) | Source::Server => Some("channel.topic"),
             },
             Action::Invite { source, .. } => match source {
                 Source::Pseudo(_) => Some("pseudo"),
-                Source::Server => Some("channel.invite"),
+                Source::PseudoAct(_) | Source::Server => Some("channel.invite"),
             },
             Action::OpMode { .. } => Some("channel.opmode"),
             Action::ClearMode { .. } => Some("channel.clearmode"),
@@ -1182,6 +1207,39 @@ mod tests {
         assert_eq!(topic(p.clone()).required_scope_name(), Some("pseudo"));
         assert_eq!(kill(p.clone()).required_scope_name(), Some("user.kill"));
         assert_eq!(gline(p).required_scope_name(), Some("gline"));
+        // On the grant's authority, a pseudo-user needs what the server needs.
+        let g = Source::PseudoAct(s(1));
+        assert_eq!(kick(g.clone()).required_scope_name(), Some("channel.kick"));
+        assert_eq!(
+            topic(g.clone()).required_scope_name(),
+            Some("channel.topic")
+        );
+        assert_eq!(kill(g.clone()).required_scope_name(), Some("user.kill"));
+        assert_eq!(gline(g).required_scope_name(), Some("gline"));
+    }
+
+    #[test]
+    fn a_pseudo_act_needs_the_servers_scope_and_its_messages_the_pseudo_users() {
+        let g = Source::PseudoAct(s(1));
+        let mode = Action::Mode {
+            source: g.clone(),
+            channel: "#c".into(),
+            modes: "+m".into(),
+            args: vec![],
+        };
+        assert_eq!(mode.required_scope_name(), Some("channel.mode"));
+        let invite = Action::Invite {
+            source: g.clone(),
+            channel: "#c".into(),
+            target: s(2),
+        };
+        assert_eq!(invite.required_scope_name(), Some("channel.invite"));
+        assert_eq!(
+            msg(g.clone(), MsgTarget::User(s(2))).required_scope_name(),
+            Some("pseudo")
+        );
+        assert_eq!(g.session(), Some(s(1)));
+        assert_eq!(Source::Server.session(), None);
     }
 
     #[test]

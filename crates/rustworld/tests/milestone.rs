@@ -932,7 +932,7 @@ async fn ccontrol_stage(
     nicks: &[String; 3],
     run: u32,
 ) {
-    let [na, nb, _] = nicks;
+    let [na, nb, nc] = nicks;
     let t = Duration::from_secs(10);
     let cc = CC_NICK;
     let src = format!(":{cc}!");
@@ -960,10 +960,20 @@ async fn ccontrol_stage(
     );
 
     // The log channels, watched by carol (an IRC operator since the server-sourced actions).
+    // ccontrol ops her there as GNUWorld's bot does: from the pseudo-user, on the grant's authority (pseudo_act).
     for c in [CC_MSGCHAN, CC_LIMITSCHAN] {
         carol.send(&format!("JOIN {c}")).await;
-        let joined = carol.expect(t, |l| numeric(l) == Some("366")).await;
-        report.note(&format!("ccontrol: setup: carol joins {c}"), joined);
+        let op = format!(" MODE {c} +o {nc}");
+        let lines = carol.collect(t, |l| l.contains(&op)).await;
+        let opped = lines.iter().find(|l| l.contains(&op)).cloned();
+        report.check(
+            &format!(
+                "ccontrol: an IRC operator joining {c} is opped by the pseudo-user (pseudo_act)"
+            ),
+            lines.iter().any(|l| numeric(l) == Some("366"))
+                && opped.as_deref().is_some_and(|l| l.starts_with(&src)),
+            opped,
+        );
     }
     carol.drain(Duration::from_millis(500)).await;
     alice.send(&format!("JOIN {chan}")).await;
@@ -1154,6 +1164,22 @@ async fn ccontrol_stage(
         has(&reply, "Are you trying to get me in trouble with")
             && after.as_deref().is_some_and(|l| numeric(l) == Some("311")),
         reply.into_iter().chain(after),
+    );
+
+    // INVITE comes from the pseudo-user (IRC has no server INVITE): bob, kicked above, is invited back.
+    bob.drain(Duration::from_millis(300)).await;
+    let reply = alice
+        .ask(cc, &format!("INVITE {chan} {nb}"), &src, "", t)
+        .await;
+    let seen = bob
+        .expect(t, |l| l.contains(&format!(" INVITE {nb} ")))
+        .await;
+    report.check(
+        "ccontrol: INVITE comes from the pseudo-user (pseudo_act) and reaches the invitee",
+        has(&reply, "Invited") && seen.as_deref().is_some_and(|l| l.starts_with(&src)),
+        reply
+            .into_iter()
+            .chain(seen.map(|l| format!("{nb} saw: {l}"))),
     );
 
     // ANNOUNCE: a notice to everyone from the temporary user A, or from UWorld when A is not granted.

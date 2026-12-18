@@ -1,10 +1,13 @@
 //! Channel commands: MODE, OP, DEOP, MODERATE, UNMODERATE, INVITE, KICK, TOPIC, REOP, CLEARCHAN and NOMODE, and the
 //! op given to opers joining an oper channel.
 //!
-//! Every change is made by the module's server (`Source::Server`), so the pseudo-user needs neither ops nor a seat on
-//! the channel. The module needs the scopes `channel.mode` (MODE, OP, DEOP, MODERATE, UNMODERATE, CLEARCHAN `-d`'s
-//! `+i`) and `channel.opmode` (REOP and the op on joining an oper channel), besides `channel.clearmode`,
-//! `channel.kick`, `channel.topic` and `channel.invite`. Each action is submitted and its outcome awaited (3 seconds
+//! Each change comes from where GNUWorld's comes from. From the pseudo-user on the grant's authority
+//! (`Source::PseudoAct`, see [`bot_source`]): INVITE, a KICK on an oper channel, CLEARCHAN `-d`'s kicks and the op
+//! given to an oper joining an oper channel. From the module's server (`Source::Server`): everything else (MODE, OP,
+//! DEOP, MODERATE, UNMODERATE, a KICK elsewhere, TOPIC, REOP, CLEARCHAN's modes and `-d`'s `+i`). Either way the
+//! pseudo-user needs neither ops nor a seat on the channel, and the scope is the act's own: `channel.mode` (MODE,
+//! OP, DEOP, MODERATE, UNMODERATE, CLEARCHAN `-d`'s `+i`, the op on joining an oper channel), `channel.opmode`
+//! (REOP), `channel.clearmode`, `channel.kick`, `channel.topic` and `channel.invite`. Each action is submitted and its outcome awaited (3 seconds
 //! at most): the reply says what was done once the network confirms it, and what went wrong when it refuses the
 //! action or does not answer in time.
 //!
@@ -136,6 +139,13 @@ impl<'a> Env<'a> {
 }
 
 /// Whether `name` is one of `oper_channels`.
+/// The source of an act GNUWorld's ccontrol makes as its bot: the pseudo-user on the grant's authority, shown under
+/// its nick, or the server while the pseudo-user is not on the network (before it is introduced, or after a nick
+/// collision took it off).
+pub(crate) fn bot_source(ctx: &Ctx) -> Source {
+    ctx.my_pseudo().map_or(Source::Server, Source::PseudoAct)
+}
+
 fn is_oper_channel(oper_channels: &[String], name: &str) -> bool {
     oper_channels.iter().any(|c| casefold_eq(c, name))
 }
@@ -394,7 +404,7 @@ async fn invite(env: &Env<'_>, args: &[String]) -> Reply {
         return vec![format!("Channel '{name}' does not exist!")];
     };
     let action = Action::Invite {
-        source: Source::Server,
+        source: bot_source(env.ctx),
         channel: chan.name.clone(),
         target,
     };
@@ -437,8 +447,14 @@ async fn kick(env: &Env<'_>, args: &[String], reason: Option<&str>) -> Reply {
     if t.service {
         return vec![format!("Are you trying to get me in trouble with {nick}?")];
     }
+    // On an oper channel the bot kicks, elsewhere the server, as in GNUWorld.
+    let source = if env.is_oper_channel(&chan.name) {
+        bot_source(env.ctx)
+    } else {
+        Source::Server
+    };
     let action = Action::Kick {
-        source: Source::Server,
+        source,
         channel: chan.name.clone(),
         target: t.session,
         reason: reason.to_owned(),
@@ -599,7 +615,7 @@ async fn desynch(env: &Env<'_>, chan: &Channel) -> Reply {
         .keys()
         .filter(|s| env.net.users.get(s).is_some_and(|u| !u.umodes.chserv))
         .map(|&target| Action::Kick {
-            source: Source::Server,
+            source: bot_source(env.ctx),
             channel: chan.name.clone(),
             target,
             reason: DESYNCH_REASON.to_owned(),
@@ -727,8 +743,8 @@ pub(crate) fn on_join(ctx: &Ctx, net: &State, config: &Config, channel: &str, se
     let Some(nick) = op_on_join(net, &config.channels, channel, session) else {
         return;
     };
-    let action = Action::OpMode {
-        source: Source::Server,
+    let action = Action::Mode {
+        source: bot_source(ctx),
         channel: channel.to_owned(),
         modes: "+o".to_owned(),
         args: vec![nick.clone()],

@@ -428,12 +428,12 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | Scope | Allows |
 |---|---|
 | `pseudo` | Everything a pseudo-user does as itself: `Join`, `Part`, `Quit`, and `Message`, `Mode`, `Kick`, `Topic`, `Invite` with `Source::Pseudo`; also introducing and acting as [pool users](#user-pools) |
-| `channel.mode` | `Mode` with `Source::Server` |
+| `channel.mode` | `Mode` with `Source::Server` or `Source::PseudoAct` |
 | `channel.opmode` | `OpMode` |
 | `channel.clearmode` | `ClearMode` |
-| `channel.kick` | `Kick` with `Source::Server` |
-| `channel.topic` | `Topic` with `Source::Server` |
-| `channel.invite` | `Invite` with `Source::Server` |
+| `channel.kick` | `Kick` with `Source::Server` or `Source::PseudoAct` |
+| `channel.topic` | `Topic` with `Source::Server` or `Source::PseudoAct` |
+| `channel.invite` | `Invite` with `Source::Server` or `Source::PseudoAct` |
 | `channel.register` | Setting or clearing channel mode `R` (in addition to the scope of the action) |
 | `account.set` | `AccountSet`; also a pool user spawned with an `account` (logged in at introduce) |
 | `channel.join` | Reserved: no action requires it. In ircu3 a pseudo-user joining an existing channel under it skips the join checks (bans, `+i`, `+k`, `+l`, `+r`, `+Z`) |
@@ -453,14 +453,43 @@ Details that surprise people:
 
 - A `Mode` setting or clearing `R` needs `channel.register` too. From a pseudo-user it needs `channel.mode` as well
   (`channel.register`, then `channel.mode`, the order ircu3 checks).
-- `Source::Pseudo` messages, joins and so on need only `pseudo`; the same action as `Source::Server` needs the more
-  specific scope. `Kill` and `Gline` need theirs from either source.
+- `Source::Pseudo` messages, joins and so on need only `pseudo`; the same action as `Source::Server` or
+  `Source::PseudoAct` needs the more specific scope. `Kill` and `Gline` need theirs from every source.
 - `channel.join`, `user.mode`, `sasl.answer` and `sline` are valid scope names (you can grant them in config, and the signed network
   config knows them), but no `Action` requires them yet. `Action::required_scope_name` is authoritative.
 
+### Choosing the source
+
+A network act (`Mode`, `OpMode`, `ClearMode`, `Kick`, `Topic`, `Kill`, `Gline`, `GlineRemove`, `Jupe`, `Unjupe`,
+`Invite`) names who makes it, and the module chooses per act:
+
+| `source` | Clients see it from | Authority | Scope |
+|---|---|---|---|
+| `Source::Server` | the member's server | the network grant | the act's own (`channel.kick`, ...) |
+| `Source::PseudoAct(me)` | your pseudo-user, `nick!user@host` | the network grant (ircu3 `pseudo_act`) | the act's own, as from the server |
+| `Source::Pseudo(me)` | your pseudo-user | its own as a user: channel operator status, IRC operator modes | `pseudo` |
+
+`PseudoAct` is how a GNUWorld module's bot acts: shown under its nick, needing neither a seat on the channel nor
+channel operator status, and P10 servers (a GNUWorld behind a gateway) see the bot's numeric as the source, as from
+GNUWorld itself. Use it where the GNUWorld module acts as its bot and `Server` where it acts as its server (for
+example `ModeAsServer`, `setGline`); a port keeps GNUWorld's choice for each act. An `Invite` is best a `PseudoAct`:
+IRC has no server `INVITE`, so a server's reaches only ircu3 clients. `Pseudo` is a user acting for itself, as a
+clone of mod.cloner does: it may kick only where it holds ops. For `Message` and `Wallops`, which carry no authority,
+`PseudoAct` is the same as `Pseudo`. `UserOpMode` comes from the server only.
+
+A `PseudoAct` needs the pseudo-user on the network: while `ctx.my_pseudo()` is `None` (before it is introduced, after
+a nick collision took it off), use `Source::Server` instead, as mod.ccontrol does:
+
+```rust
+let source = ctx.my_pseudo().map_or(Source::Server, Source::PseudoAct);
+```
+
+ircu3 refuses a `PseudoAct` from a session that is not one of the member's pseudo-users (`not an own pseudo-user`);
+there is no fallback to the server after a refusal.
+
 ### The own-pseudo rule
 
-Every `Source::Pseudo(s)` and every `session` field of `Quit`, `Join` and `Part` must be **your own** pseudo-user
+Every `Source::Pseudo(s)` and `Source::PseudoAct(s)` and every `session` field of `Quit`, `Join` and `Part` must be **your own** pseudo-user
 (`ctx.my_pseudo()`) or one of your landed [pool users](#user-pools). Using another module's pseudo-user, or any other session, is refused with `source: session ...
 is not owned by <instance>`. This holds even though you could look the session up in the snapshot. A module may `Quit`
 its own pseudo-user.

@@ -16,7 +16,8 @@ are ported from GNUWorld, the services framework Undernet runs today, with the s
   crashing module cannot stall the core or the other modules, and a module can be reloaded on its own.
 - **Checked twice.** Every action a module takes is checked against a **scope** (`pseudo`, `channel.kick`, `gline`,
   ...): by RustWorld, from the module's config, and by every ircu3 server, from the signed network config.
-- **Server-sourced actions.** KICK, TOPIC, MODE, G-lines and jupes are made by RustWorld's server, so a module's
+- **Acts on the grant's authority.** KICK, TOPIC, MODE, INVITE, G-lines and jupes come from RustWorld's server or,
+  where the GNUWorld module acts as its bot, from the module's pseudo-user (ircu3's `pseudo_act`); either way the
   pseudo-user needs no channel ops.
 - **Operation** is through an authenticated HTTP API and a `rustworld ctl` command, besides IRC commands.
 

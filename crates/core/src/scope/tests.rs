@@ -1,7 +1,7 @@
 //! Unit tests of the scope table and the submit check.
 
 use super::*;
-use rustworld_mesh::{MessageId, MsgKind, MsgTarget, QueryId, UserOpMode};
+use rustworld_mesh::{MessageId, MsgKind, MsgTarget, QueryId, Source, UserOpMode};
 
 const OWN: SessionId = SessionId(1);
 const OTHER: SessionId = SessionId(2);
@@ -384,6 +384,31 @@ fn pseudo_source_not_owned_is_refused() {
             .to_string(),
         "source: session 00000000000000000000000000000002 is not owned by m"
     );
+}
+
+/// On the grant's authority a pseudo-user still has to be the module's own, and the act needs the server's scope.
+#[test]
+fn pseudo_act_needs_ownership_and_the_servers_scope() {
+    let all: BTreeSet<Scope> = Scope::ALL.into_iter().collect();
+    for action in [
+        kick(Source::PseudoAct(OTHER)),
+        kill(Source::PseudoAct(OTHER)),
+        invite(Source::PseudoAct(OTHER)),
+    ] {
+        assert!(
+            matches!(
+                check("m", &all, &own(), &action),
+                Err(ScopeError::NotOwned { session: OTHER, .. })
+            ),
+            "{action:?}"
+        );
+    }
+    let own_kick = kick(Source::PseudoAct(OWN));
+    assert!(check("m", &all, &own(), &own_kick).is_ok());
+    // `pseudo` alone is enough for a kick as a user, not for one on the grant's authority.
+    assert!(check("m", &grant(&[Scope::Pseudo]), &own(), &kick(p())).is_ok());
+    assert!(check("m", &grant(&[Scope::Pseudo]), &own(), &own_kick).is_err());
+    assert!(check("m", &grant(&[Scope::ChannelKick]), &own(), &own_kick).is_ok());
 }
 
 #[test]

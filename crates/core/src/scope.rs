@@ -21,7 +21,7 @@
 //! - `Introduce` and `DirectedReply` are core-only and always refused. The core introduces each module's pseudo-user
 //!   itself (see [`crate::presence`]), with a session from the backend's `NewSession`: a module never chooses a
 //!   session;
-//! - every `Source::Pseudo(s)` and every `session` actor field (`Quit`, `Join`, `Part`) must be one of the module's
+//! - every `Source::Pseudo(s)` and `Source::PseudoAct(s)` and every `session` actor field (`Quit`, `Join`, `Part`) must be one of the module's
 //!   own sessions: its pseudo-user or one of its landed pool users (so a module may `Quit` either);
 //! - the module's grant must hold every scope [`required`] returns (the local scope table in
 //!   [`rustworld_mesh::Action::required_scope_name`] plus its extras).
@@ -36,7 +36,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use rustworld_mesh::{Action, PseudoSpec, SessionId, Source};
+use rustworld_mesh::{Action, PseudoSpec, SessionId};
 
 /// A scope, named exactly as in ircu3 (`ircu3_core::service::Scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,8 +53,9 @@ pub enum Scope {
     ChannelKick,
     /// `channel.topic`
     ChannelTopic,
-    /// `channel.invite`: a server-sourced `Invite` (a pseudo-user's needs only `pseudo`; with this scope ircu3 also
-    /// lets it invite without being a channel operator).
+    /// `channel.invite`: an `Invite` from the server or on the grant's authority (`Source::PseudoAct`); one from a
+    /// pseudo-user acting as a user needs only `pseudo` (with this scope ircu3 also lets it invite without being a
+    /// channel operator).
     ChannelInvite,
     /// `channel.register`
     ChannelRegister,
@@ -233,10 +234,7 @@ fn actor(action: &Action) -> Option<SessionId> {
         | Action::Jupe { source, .. }
         | Action::Unjupe { source, .. }
         | Action::Invite { source, .. }
-        | Action::Wallops { source, .. } => match source {
-            Source::Pseudo(s) => Some(*s),
-            Source::Server => None,
-        },
+        | Action::Wallops { source, .. } => source.session(),
         Action::Introduce(_)
         | Action::AccountSet { .. }
         | Action::UserOpMode { .. }

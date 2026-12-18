@@ -610,7 +610,7 @@ fn apply(
             text,
         } => {
             let set_by = match source {
-                Source::Pseudo(s) => match state.users.get(s) {
+                Source::Pseudo(s) | Source::PseudoAct(s) => match state.users.get(s) {
                     Some(u) => format!("{}!{}@{}", u.nick, u.ident, u.host),
                     None => member.to_owned(),
                 },
@@ -821,7 +821,7 @@ fn refuse_protected(act: &str, user: &ircu3_core::state::User) -> Result<(), Str
 /// The name an act is recorded under: the pseudo-user's nick, or the member's server name.
 fn author(state: &State, source: &Source, member: &str) -> String {
     match source {
-        Source::Pseudo(s) => state
+        Source::Pseudo(s) | Source::PseudoAct(s) => state
             .users
             .get(s)
             .map_or_else(|| member.to_owned(), |u| u.nick.clone()),

@@ -5,7 +5,8 @@
 //!
 //! - once the pseudo-user is in an oper channel, the channel is made secret and closed to outside messages (`+ns`,
 //!   any other mode kept), from the member itself;
-//! - a user who joins an oper channel and is not an IRC operator is kicked from the member with GNUWorld's reason
+//! - a user who joins an oper channel and is not an IRC operator is kicked by the pseudo-user (on the grant's
+//!   authority, as GNUWorld's bot kicks; by the member while the pseudo-user is away) with GNUWorld's reason
 //!   ([`KICK_REASON`]);
 //! - when the pseudo-user lands in an oper channel, and on `Ready` and `Resync` (joins may have been missed), every
 //!   member who is not an IRC operator is kicked the same way.
@@ -27,6 +28,7 @@ use rustworld_mesh::{Action, ServerId, SessionId, Source, State};
 use rustworld_util::irc::casefold;
 use tracing::Level;
 
+use crate::cmd_channel::bot_source;
 use crate::config::Config;
 use crate::own::UnknownMember;
 
@@ -73,19 +75,19 @@ fn may_stay(ctx: &Ctx, net: &State, own: ServerId, session: SessionId) -> bool {
     user.oper.is_some() || user.umodes.chserv || user.owner.server == own
 }
 
-/// The server-sourced kick of `session` from `channel`.
-fn kick_action(channel: &str, session: SessionId) -> Action {
+/// The kick of `session` from `channel`, by the pseudo-user ([`bot_source`]).
+fn kick_action(ctx: &Ctx, channel: &str, session: SessionId) -> Action {
     Action::Kick {
-        source: Source::Server,
+        source: bot_source(ctx),
         channel: channel.to_owned(),
         target: session,
         reason: KICK_REASON.to_owned(),
     }
 }
 
-/// Kicks `session` from `channel`, server-sourced; a failure to submit is logged.
+/// Kicks `session` from `channel` ([`kick_action`]); a failure to submit is logged.
 fn kick(ctx: &Ctx, net: &State, channel: &str, session: SessionId) {
-    if let Err(e) = ctx.submit(kick_action(channel, session)) {
+    if let Err(e) = ctx.submit(kick_action(ctx, channel, session)) {
         let nick = net.users.get(&session).map_or("?", |u| u.nick.as_str());
         let text = format!("kicking {nick} from oper channel {channel} failed: {e}");
         ctx.log_event(Level::WARN, None, &text);
@@ -172,7 +174,7 @@ impl OperChannels {
             .members
             .keys()
             .filter(|s| !may_stay(ctx, net, own, **s))
-            .map(|s| kick_action(&chan.name, *s))
+            .map(|s| kick_action(ctx, &chan.name, *s))
             .collect();
         if kicks.is_empty() {
             return;
@@ -290,11 +292,13 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
             .iter()
             .filter_map(|a| match a {
                 Action::Kick {
-                    source: Source::Server,
+                    source,
                     channel,
                     target,
                     reason,
                 } => {
+                    // By the pseudo-user, as GNUWorld's bot kicks.
+                    assert_eq!(*source, Source::PseudoAct(ME));
                     assert_eq!(reason, KICK_REASON);
                     Some((channel.clone(), *target))
                 }

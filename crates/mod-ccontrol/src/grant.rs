@@ -19,19 +19,16 @@ const SCOPE_NOTES: [(Scope, &str); 13] = [
     (Scope::ServerNotice, "SAY -s and DO -s, sent by the server"),
     (
         Scope::ChannelMode,
-        "MODE, OP, DEOP, MODERATE, UNMODERATE and the oper channels' +ns, by the server",
+        "MODE, OP, DEOP, MODERATE, UNMODERATE, the oper channels' +ns and opping IRC operators there",
     ),
-    (
-        Scope::ChannelOpmode,
-        "REOP, and opping IRC operators in the oper channels",
-    ),
+    (Scope::ChannelOpmode, "REOP"),
     (Scope::ChannelClearmode, "CLEARCHAN and REOP"),
     (
         Scope::ChannelKick,
-        "KICK, CLEARCHAN -d and the oper channels' kicks, by the server",
+        "KICK, CLEARCHAN -d and the oper channels' kicks",
     ),
     (Scope::ChannelTopic, "TOPIC by the server"),
-    (Scope::ChannelInvite, "INVITE by the server"),
+    (Scope::ChannelInvite, "INVITE"),
     (
         Scope::Gline,
         "GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines",
