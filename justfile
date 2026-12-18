@@ -70,6 +70,8 @@ install:
             echo "installed $2 (an example: edit it)"
         fi
     }
+    fresh=false
+    [ -e "$conf/rustworld.toml" ] || fresh=true
     copy_example examples/rustworld.toml "$conf/rustworld.toml"
     for f in examples/modules/*.toml; do
         copy_example "$f" "$conf/modules/$(basename "$f")"
@@ -98,9 +100,12 @@ install:
     echo
     if systemctl is-active --quiet rustworld; then
         echo "rustworld is running the previous binary: \`rustworld ctl upgrade\` (no restart) or \`systemctl restart rustworld\`"
-    else
+    elif $fresh; then
         echo "next: the member's certificate and key in {{confdir}} (INSTALL.md step 3), the config (step 4), the"
         echo "grant (step 5), then: systemctl enable --now rustworld"
+    else
+        echo "the config was kept; a copy made from an older example may need its paths updated (see check-config"
+        echo "above). Start it with: systemctl enable --now rustworld (or systemctl restart rustworld)"
     fi
 
 # The config, the state and the service user are kept.
