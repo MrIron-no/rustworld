@@ -36,19 +36,20 @@ format = "text"                         # text | json
 level = "info"                          # cap for this sink: nothing more verbose passes
 [[logging.sink]]
 kind = "file"
-path = "rustworld.log"                  # rotated files get a date suffix
+path = "/var/lib/rustworld/rustworld.log"  # absolute: a relative path is resolved against the working directory (/ under systemd); rotated files get a date suffix
 format = "json"
 rotation = "daily"                      # daily | hourly | never
 level = "debug"
 # An operator-defined log channel. A module that names its own log channels (mod.ccontrol's msgchan and limitschan)
-# posts them itself and needs no sink here; see docs/logging.md.
-[[logging.sink]]
-kind = "irc"                            # several irc sinks may be configured; no two may share channel and via
-channel = "#rw-log"                     # channel to post to
-via = "debug"                           # module instance whose pseudo-user posts (must be presence = "pseudo" and on the channel)
-level = "warn"
-targets = ["rustworld", "module"]       # target prefixes forwarded (matched at "::" boundaries); empty = everything
-rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit on posted lines
+# posts them itself and needs no sink here; see docs/logging.md. It posts through a module's pseudo-user: uncomment it
+# once `via` names a module with presence = "pseudo" that is on the channel (the example's mod.debug is stealth).
+# [[logging.sink]]
+# kind = "irc"                          # several irc sinks may be configured; no two may share channel and via
+# channel = "#rw-log"                   # channel to post to
+# via = "debug"                         # module instance whose pseudo-user posts
+# level = "warn"
+# targets = ["rustworld", "module"]     # target prefixes forwarded (matched at "::" boundaries); empty = everything
+# rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit on posted lines
 
 # A shared PostgreSQL pool: for the [audit] log, or for modules that name it with `database = "cservice"` in the [core]
 # table of their own file. A module's own database belongs in its file ([core.database]), not here. Created lazily: a

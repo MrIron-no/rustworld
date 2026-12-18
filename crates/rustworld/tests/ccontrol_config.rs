@@ -139,7 +139,11 @@ fn check_config_rejects_an_unknown_kind() {
 fn the_example_is_valid_with_ccontrol_enabled() {
     let dir = temp_dir("example");
     let text = std::fs::read_to_string(examples().join("rustworld.toml")).unwrap();
-    let enabled = uncomment_ccontrol(&text);
+    // The example logs to /var/lib/rustworld, which check-config probes: point it at the test's directory.
+    let enabled = uncomment_ccontrol(&text).replace(
+        "path = \"/var/lib/rustworld/rustworld.log\"",
+        &format!("path = \"{}\"", dir.join("rustworld.log").display()),
+    );
     assert!(enabled.lines().any(|l| l == "kind = \"ccontrol\""));
     std::fs::write(dir.join("rustworld.toml"), enabled).unwrap();
     for file in ["debug.toml", "s3test.toml", "ccontrol.toml"] {
@@ -186,6 +190,91 @@ fn check_config_warns_about_a_sink_duplicating_a_module_log_channel() {
         "stderr: {err}"
     );
     assert!(!err.contains("logging.sink[1]"), "stderr: {err}");
+}
+
+/// An irc sink whose `via` is a stealth module, or no enabled module, is warned about: it can never post.
+#[test]
+fn check_config_warns_about_an_irc_sink_that_cannot_post() {
+    let path = write_minimal(MODULE, "ccontrol");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace(
+            "[api]\n",
+            "[logging]\n[[logging.sink]]\nkind = \"irc\"\nchannel = \"#log\"\nvia = \"nosuch\"\n\n[api]\n",
+        ),
+    )
+    .unwrap();
+    let out = check_config(&path);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("warning: logging.sink[0]: via = \"nosuch\" is not an enabled module"),
+        "stderr: {err}"
+    );
+
+    // A stealth module (mod.debug, here under the instance name the helper uses) has no pseudo-user.
+    let stealth = "presence = \"stealth\"\nstealth_names = [\"debug\"]\npermit_user = []\n";
+    let path = write_minimal(stealth, "debug");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace(
+            "[api]\n",
+            "[logging]\n[[logging.sink]]\nkind = \"irc\"\nchannel = \"#log\"\nvia = \"ccontrol\"\n\n[api]\n",
+        ),
+    )
+    .unwrap();
+    let out = check_config(&path);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("warning: logging.sink[0]: module ccontrol has no pseudo-user"),
+        "stderr: {err}"
+    );
+}
+
+/// A file sink whose directory cannot be created fails check-config; a relative path is warned.
+#[test]
+fn check_config_checks_file_sinks() {
+    let path = write_minimal(MODULE, "ccontrol");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path.parent().unwrap().join("not-a-dir"), b"").unwrap();
+    let missing = path.parent().unwrap().join("not-a-dir/rw.log");
+    std::fs::write(
+        &path,
+        text.replace(
+            "[api]\n",
+            &format!(
+                "[logging]\n[[logging.sink]]\nkind = \"file\"\npath = \"{}\"\n\n[api]\n",
+                missing.display()
+            ),
+        ),
+    )
+    .unwrap();
+    let out = check_config(&path);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("is not a directory"),
+        "stderr: {}",
+        stderr(&out)
+    );
+
+    std::fs::write(
+        &path,
+        text.replace(
+            "[api]\n",
+            "[logging]\n[[logging.sink]]\nkind = \"file\"\npath = \"rw.log\"\n\n[api]\n",
+        ),
+    )
+    .unwrap();
+    let out = check_config(&path);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("a relative path is resolved"),
+        "stderr: {}",
+        stderr(&out)
+    );
 }
 
 /// The old shape, with the database and log channels in rustworld.toml, still loads, with a warning for each old

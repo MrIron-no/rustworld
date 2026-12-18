@@ -334,6 +334,36 @@ pub(super) fn old_key_warnings(i: usize, m: &ModuleEntry) -> Vec<String> {
     out
 }
 
+/// Warnings about `[[logging.sink]]` entries of `kind = "irc"` whose `via` cannot post: no enabled module of that
+/// instance name, or one without a pseudo-user (stealth or no presence). Such a sink drops every line. `pseudo` holds
+/// each enabled instance and whether it has a pseudo-user (from its manifest).
+pub fn irc_sink_via_warnings(
+    core: &super::CoreConfig,
+    pseudo: &BTreeMap<String, bool>,
+) -> Vec<String> {
+    let Some(sinks) = core.logging.get("sink").and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (i, sink) in sinks.iter().enumerate() {
+        let field = |key: &str| sink.get(key).and_then(toml::Value::as_str);
+        let (Some("irc"), Some(via)) = (field("kind"), field("via")) else {
+            continue;
+        };
+        match pseudo.get(via) {
+            None => out.push(format!(
+                "logging.sink[{i}]: via = \"{via}\" is not an enabled module; the sink drops every line"
+            )),
+            Some(false) => out.push(format!(
+                "logging.sink[{i}]: module {via} has no pseudo-user (presence is not \"pseudo\"), so nothing can post \
+                 for it; the sink drops every line"
+            )),
+            Some(true) => {}
+        }
+    }
+    out
+}
+
 /// Warnings about `[[logging.sink]]` entries of `kind = "irc"` that post to a channel a module declares as its log
 /// channel, via that module: the module posts it itself, so the sink is no longer needed. `declared` holds each
 /// instance's declared log channels (from its manifest). While such a sink is configured it posts instead of the

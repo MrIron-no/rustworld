@@ -104,10 +104,36 @@ config = "modules/debug.toml"
     path
 }
 
+/// A copy of the example config and its module files; returns the copy's rustworld.toml. The example logs to
+/// /var/lib/rustworld, which check-config probes, so the copy logs to its own directory instead.
+fn example_copy() -> PathBuf {
+    let example = temp_dir("example");
+    let text = std::fs::read_to_string(examples().join("rustworld.toml")).unwrap();
+    let filled = text.replace(
+        "path = \"/var/lib/rustworld/rustworld.log\"",
+        &format!("path = \"{}\"", example.join("rustworld.log").display()),
+    );
+    assert_ne!(
+        filled, text,
+        "the example's file sink path changed: update this test"
+    );
+    std::fs::write(example.join("rustworld.toml"), filled).unwrap();
+    std::fs::create_dir_all(example.join("modules")).unwrap();
+    for entry in std::fs::read_dir(examples().join("modules")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(
+            entry.path(),
+            example.join("modules").join(entry.file_name()),
+        )
+        .unwrap();
+    }
+    example.join("rustworld.toml")
+}
+
 /// `check-config` accepts the shipped example config.
 #[test]
 fn check_config_accepts_the_example() {
-    let path = examples().join("rustworld.toml");
+    let path = example_copy();
     let out = rustworld(&["check-config", "--config", path.to_str().unwrap()])
         .output()
         .unwrap();
@@ -172,8 +198,9 @@ fn check_config_accepts_every_shipped_config_without_warnings() {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), dev.join("modules").join(entry.file_name())).unwrap();
     }
+    let example = example_copy();
     for path in [
-        examples().join("rustworld.toml"),
+        example,
         dev.join("rustworld.toml"),
         milestone.join("rustworld.toml"),
     ] {

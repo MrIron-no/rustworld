@@ -29,6 +29,7 @@
 #![warn(missing_docs)]
 
 pub mod channels;
+pub mod check;
 pub mod config;
 pub mod irc_sink;
 pub mod runtime;
@@ -102,13 +103,14 @@ pub enum LogError {
         field: &'static str,
     },
     /// A file sink's log file could not be opened.
-    #[error("file sink {path:?}: {source}")]
+    /// The appender's error already says what failed and why, so it is the message's end and not a source as well
+    /// (that repeated the reason in a chained error).
+    #[error("file sink {path:?}: {reason}")]
     File {
         /// The configured `path`.
         path: PathBuf,
         /// Why the appender could not be built.
-        #[source]
-        source: rolling::InitError,
+        reason: rolling::InitError,
     },
     /// An I/O error while setting up a sink.
     #[error("I/O error: {0}")]
@@ -424,9 +426,9 @@ fn file_appender(
         .rotation(rotation)
         .filename_prefix(name.to_string_lossy())
         .build(dir)
-        .map_err(|source| LogError::File {
+        .map_err(|reason| LogError::File {
             path: path.to_owned(),
-            source,
+            reason,
         })
 }
 

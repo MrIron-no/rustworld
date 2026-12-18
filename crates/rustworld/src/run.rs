@@ -67,7 +67,7 @@ use tokio::task::JoinHandle;
 
 use crate::prepare::{
     BackendGuard, check_modules, log_channels, module_manifests, parse_log_config, prepare,
-    registry,
+    pseudo_instances, registry,
 };
 use crate::upgrade::control::ENV_HANDOVER_FD;
 use crate::upgrade::status::{UpgradeRequest, UpgradeStatus, Upgrades};
@@ -96,10 +96,15 @@ pub const STARTED_WAIT: Duration = Duration::from_secs(5);
 /// so an unknown kind and the module's own config errors are reported too. A member that joins from a seed has its
 /// seed keys checked as the ircu3 backend checks them, without contacting a seed, and the network cache's directory
 /// checked to exist and be writable (a probe file is created there and removed again); with no network cache yet, a
-/// note says it is fetched at start.
+/// note says it is fetched at start. Each file log sink's directory is checked the same way; a relative sink path
+/// is warned, since the daemon resolves it against its working directory.
 pub fn check_config(path: &Path) -> anyhow::Result<()> {
     let loaded = config::load(path)?;
-    parse_log_config(&loaded.core.logging)?;
+    let log_config = parse_log_config(&loaded.core.logging)?;
+    let file_sinks = rustworld_log::check::check_file_sinks(&log_config);
+    if let Some(e) = file_sinks.error {
+        anyhow::bail!("[logging]: {e}");
+    }
     let member = &loaded.core.member;
     if member.backend == config::Backend::Ircu3 && member.network_config.is_none() {
         rustworld_mesh_ircu3::config::check_network_cache_dir(member, &loaded.base_dir)?;
@@ -113,12 +118,18 @@ pub fn check_config(path: &Path) -> anyhow::Result<()> {
         }
     }
     let registry = registry();
-    let declared = log_channels(&module_manifests(&registry, &loaded));
+    let manifests = module_manifests(&registry, &loaded);
+    let declared = log_channels(&manifests);
     let euid = ircu3_platform::effective_uid();
     for warning in config::warnings(&loaded.core)
         .into_iter()
         .chain(config::log_sink_warnings(&loaded.core, &declared))
+        .chain(config::irc_sink_via_warnings(
+            &loaded.core,
+            &pseudo_instances(&manifests),
+        ))
         .chain(config::file_warnings(&loaded, path, euid))
+        .chain(file_sinks.warnings)
     {
         eprintln!("warning: {warning}");
     }

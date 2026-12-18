@@ -295,6 +295,27 @@ fn file_sink_without_path_is_an_error() {
     assert!(rustworld_log::build(&cfg).is_err());
 }
 
+/// A log file that cannot be created is an error that names the sink and says why once, also across the error
+/// chain (as `{:#}` prints it).
+#[test]
+fn file_sink_open_error_says_why_once() {
+    // A regular file where the log directory should be: the directory cannot be created.
+    let dir = temp_dir("not-a-dir");
+    std::fs::write(dir.join("file"), b"").unwrap();
+    let cfg = file_config(&dir.join("file"), "info");
+    let Err(e) = rustworld_log::build(&cfg) else {
+        panic!("a log directory under a regular file builds");
+    };
+    let mut chain = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(s) = source {
+        chain.push_str(&format!(": {s}"));
+        source = s.source();
+    }
+    assert!(chain.starts_with("file sink "), "{chain}");
+    assert_eq!(chain.matches("os error").count(), 1, "{chain}");
+}
+
 /// A config with two JSON file sinks (no level caps), in `dir1` and `dir2`.
 fn two_file_config(dir1: &Path, dir2: &Path, default: &str) -> LogConfig {
     parse(&format!(

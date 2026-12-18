@@ -17,7 +17,7 @@ use rustworld_core::config::{
 };
 use rustworld_core::handle::RehashHook;
 use rustworld_core::handover::CoreHandoverBlob;
-use rustworld_core::{Core, Manifest, Registry, RouteRegistrar, Scope, Services};
+use rustworld_core::{Core, Manifest, Presence, Registry, RouteRegistrar, Scope, Services};
 use rustworld_db::{DbConfig, DbRegistry, NotifyHub};
 use rustworld_log::LogHandle;
 use rustworld_log::config::LogConfig;
@@ -133,6 +133,10 @@ pub async fn prepare(path: &Path, bootstrap: Option<SeedWait<'_>>) -> anyhow::Re
         .chain(config::log_sink_warnings(
             &loaded.core,
             &log_channels(&manifests),
+        ))
+        .chain(config::irc_sink_via_warnings(
+            &loaded.core,
+            &pseudo_instances(&manifests),
         ))
     {
         tracing::warn!(target: TARGET, "{}: {warning}", path.display());
@@ -421,6 +425,19 @@ pub fn module_manifests(
         .filter_map(|(entry, table)| {
             let module = registry.get(&entry.kind)?(table).ok()?;
             Some((entry.instance.clone(), module.manifest()))
+        })
+        .collect()
+}
+
+/// Whether each module has a pseudo-user, by instance.
+pub fn pseudo_instances(manifests: &BTreeMap<String, Manifest>) -> BTreeMap<String, bool> {
+    manifests
+        .iter()
+        .map(|(instance, m)| {
+            (
+                instance.clone(),
+                matches!(m.presence, Presence::Pseudo { .. }),
+            )
         })
         .collect()
 }

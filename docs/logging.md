@@ -37,6 +37,11 @@ rate = { lines = 5, per_secs = 2, burst = 10 }
 
 - **Console** and **file** sinks write text or JSON. A file sink writes through a bounded queue and drops records
   under extreme load rather than slow the daemon; the file is lossy by design.
+- A file sink's `path` should be absolute: a relative one is resolved against the daemon's working directory (`/`
+  under systemd), not against the config file, and `check-config` warns about it. For an absolute path,
+  `check-config` checks that the log file can be created: in its directory, or, when that is missing (the daemon
+  creates it), in the nearest parent that exists. Run it as the daemon's user.
+  The daemon does not start if it cannot create the log file.
 - A sink's `level` caps it: an `irc` sink at `warn` passes only warnings and errors even if the target is at `debug`.
 - Change levels live with `ctl log set <target> <level>` or the `LOGLEVEL` command. They last until the next rehash.
   Changing levels needs the log handle (`Ctx::logging`), which only a module with core control gets; every module can
@@ -67,7 +72,8 @@ Behaviour:
 - An IRC sink's `level` defaults to `info`.
 - Each sink has its own queue, token bucket and drop count: a busy sink never delays or drops another's lines.
 - Lines are discarded while `via` has no pseudo-user: the module is not loaded, uses stealth presence, or the link is
-  down. Nothing is queued for later.
+  down. Nothing is queued for later. A `via` that names no enabled module, or a module without `presence = "pseudo"`, can
+  never post: `check-config` and the start warn about it.
 - No two IRC sinks may share both `channel` and `via`. `targets`, `exclude`, `level` and `rate` can be changed by a
   rehash; the channel, `via` and the sink set need a restart.
 
