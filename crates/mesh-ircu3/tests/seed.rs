@@ -154,6 +154,62 @@ async fn a_cache_that_does_not_verify_is_refused() {
     assert!(!e.contains(".rustworld-service-"), "{e}");
 }
 
+/// An empty cache (its last write lost) is removed and the config fetched from a seed again, as at a first start.
+#[tokio::test]
+async fn an_empty_cache_is_fetched_again_from_a_seed() {
+    let dir = temp_dir();
+    write_identity(&dir);
+    std::fs::write(dir.join(CACHE), b"").unwrap();
+    let member = seed_member(&[&closed_address()]);
+    assert_eq!(
+        pending_bootstrap(&member, &dir).unwrap(),
+        Some(std::path::absolute(dir.join(CACHE)).unwrap())
+    );
+    let mut ticks = 0;
+    let mut tick = || ticks += 1;
+    let wait = SeedWait {
+        every: Duration::from_millis(10),
+        tick: &mut tick,
+    };
+    let waited = tokio::time::timeout(
+        Duration::from_millis(300),
+        Ircu3Mesh::prepare_or_bootstrap(&member, &dir, StartOptions::default(), wait),
+    )
+    .await;
+    assert!(waited.is_err(), "did not wait for a seed");
+    assert!(ticks > 0);
+    assert!(!dir.join(CACHE).exists(), "the empty cache is still there");
+}
+
+/// A cache that is not empty but cannot be read fails the start, saying how to fetch it again.
+#[tokio::test]
+async fn a_damaged_cache_fails_the_start_with_the_way_out() {
+    let dir = temp_dir();
+    write_identity(&dir);
+    std::fs::write(dir.join(CACHE), b"{").unwrap();
+    let member = seed_member(&[&closed_address()]);
+    let mut tick = || {};
+    let wait = SeedWait {
+        every: Duration::from_millis(10),
+        tick: &mut tick,
+    };
+    let e = tokio::time::timeout(
+        Duration::from_secs(5),
+        Ircu3Mesh::prepare_or_bootstrap(&member, &dir, StartOptions::default(), wait),
+    )
+    .await
+    .expect("no seed is contacted")
+    .err()
+    .expect("a damaged cache is refused")
+    .to_string();
+    assert!(e.contains("cannot read"), "{e}");
+    assert!(e.contains("delete it: the next start fetches"), "{e}");
+    assert!(
+        dir.join(CACHE).exists(),
+        "a damaged cache is kept for the operator"
+    );
+}
+
 #[tokio::test]
 async fn without_a_cache_the_member_waits_for_a_seed() {
     let dir = temp_dir();

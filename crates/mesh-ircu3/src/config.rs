@@ -175,6 +175,9 @@ pub async fn service_config_or_bootstrap(
     if let Some(dir) = cache_dir(member, &base_dir) {
         remove_stale_service_files(&dir);
     }
+    if let Some(cache) = member.network_cache_path(&base_dir) {
+        discard_empty_cache(&cache)?;
+    }
     let file = ServiceFile::write(member, &base_dir)?;
     let plan = ServiceConfig::seed_plan(file.path()).map_err(|e| file.error(e))?;
     let load = ServiceConfig::load_or_bootstrap(file.path());
@@ -195,9 +198,47 @@ pub async fn service_config_or_bootstrap(
             );
             cfg
         }
-        None => load.await.map_err(|e| file.error(e))?,
+        None => load.await.map_err(|e| cache_hint(file.error(e)))?,
     };
     finish(member, &label(&base_dir), cfg)
+}
+
+/// Removes the network cache `cache` when it is empty, with a warning, so the start fetches the config from a seed
+/// again. An empty file cannot hold a network config: the last write was lost, typically to a crash or power loss
+/// between writing the cache and the data reaching the disk. Fetching again is as safe as a first start: the config is
+/// verified under the admin key. A cache that is not empty but cannot be read still fails the start ([`cache_hint`]).
+fn discard_empty_cache(cache: &Path) -> Result<(), Ircu3Error> {
+    match std::fs::metadata(cache) {
+        Ok(m) if m.is_file() && m.len() == 0 => {
+            tracing::warn!(
+                target: TARGET,
+                cache = %cache.display(),
+                "the network cache is empty (its last write was lost); fetching the network config from a seed again"
+            );
+            std::fs::remove_file(cache).map_err(|e| {
+                Ircu3Error::Config(format!(
+                    "member.network_cache: {}: empty, and cannot be removed: {e}",
+                    cache.display()
+                ))
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `e` with the way out when the network cache cannot be read: deleting it makes the next start fetch the config
+/// from a seed.
+fn cache_hint(e: Ircu3Error) -> Ircu3Error {
+    match e {
+        Ircu3Error::Config(text)
+            if text.contains("network_cache") && text.contains("cannot read") =>
+        {
+            Ircu3Error::Config(format!(
+                "{text} (if the file is damaged, delete it: the next start fetches the network config from a seed)"
+            ))
+        }
+        other => other,
+    }
 }
 
 /// Awaits `fut`, calling `wait.tick` at once and then every `wait.every` until it is done.
@@ -215,7 +256,7 @@ async fn told<T>(fut: impl Future<Output = T>, wait: SeedWait<'_>) -> T {
 }
 
 /// The network cache a member joining from a seed fetches at start: `Some` when `[member]` has no `network_config`
-/// and its cache does not exist yet. Validates the seed keys (admin key, seed addresses) as ircu3 does, without
+/// and its cache does not exist yet, or is empty (an empty cache is fetched again). Validates the seed keys (admin key, seed addresses) as ircu3 does, without
 /// contacting a seed, reading the cache or writing anything.
 pub fn pending_bootstrap(
     member: &MemberConfig,
@@ -238,6 +279,10 @@ pub fn pending_bootstrap(
         .network_cache_path(&base_dir)
         .ok_or_else(|| Ircu3Error::Config(NO_CACHE.into()))?;
     match cache.try_exists() {
+        // An empty cache is removed at start and fetched again (`discard_empty_cache`).
+        Ok(true) if std::fs::metadata(&cache).is_ok_and(|m| m.is_file() && m.len() == 0) => {
+            Ok(Some(cache))
+        }
         Ok(true) => Ok(None),
         Ok(false) => Ok(Some(cache)),
         Err(e) => Err(Ircu3Error::Config(format!(
