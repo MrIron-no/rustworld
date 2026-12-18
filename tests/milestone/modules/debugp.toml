@@ -1,0 +1,10 @@
+# mod.debug as a pseudo-user. irc-up's grant allows any nick and no user modes, so umodes is empty.
+presence = "pseudo"
+nick = "rwdebug"
+ident = "rwdebug"
+host = "x.testnet"
+realname = "RustWorld milestone debug"
+umodes = ""
+# A channel a client can join to see the pseudo-user quit in a netsplit.
+channels = ["#rw-milestone"]
+permit_user = ["alice"]

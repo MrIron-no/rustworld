@@ -1,0 +1,4 @@
+# Fetch git dependencies with the system `git`, so your usual credentials (SSH agent, credential helper) apply
+# when the ircu3 repository needs authentication.
+[net]
+git-fetch-with-cli = true

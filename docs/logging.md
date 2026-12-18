@@ -1,0 +1,92 @@
+# Logging
+
+How the daemon and its modules log, and how to send records to IRC.
+
+Logging is configured in `[logging]` ([config.md](config.md#logging-optional)). Records carry a **target** that says
+where they came from: `rustworld::core`, `rustworld::mesh`, `rustworld::api`, `rustworld::host`, `rustworld::db`,
+`module::<instance>`. Levels are set per target and inherited downwards. The targets `module::…` and `audit::…` are
+reserved for records the core emits on a module's behalf (see [modules.md](modules.md#logging)); any other event under
+them is dropped, so a record under `module::ccontrol` or `audit::ccontrol` always comes from that instance.
+
+```toml
+[logging]
+default = "info"
+[logging.targets]
+"rustworld::mesh" = "debug"
+"module::debug" = "debug"
+
+[[logging.sink]]
+kind = "console"
+format = "text"
+
+[[logging.sink]]
+kind = "file"
+path = "/var/log/rustworld/rustworld.log"
+format = "json"
+rotation = "daily"
+level = "debug"
+
+[[logging.sink]]
+kind = "irc"
+channel = "#rw-log"
+via = "debug"
+level = "warn"
+targets = ["rustworld", "module"]
+rate = { lines = 5, per_secs = 2, burst = 10 }
+```
+
+- **Console** and **file** sinks write text or JSON. A file sink writes through a bounded queue and drops records
+  under extreme load rather than slow the daemon; the file is lossy by design.
+- A sink's `level` caps it: an `irc` sink at `warn` passes only warnings and errors even if the target is at `debug`.
+- Change levels live with `ctl log set <target> <level>` or the `LOGLEVEL` command. They last until the next rehash.
+  Changing levels needs the log handle (`Ctx::logging`), which only a module with core control gets; every module can
+  read the effective levels (`Ctx::log_levels`), which is why `LOGLEVEL` without arguments works without it.
+
+## IRC sink
+
+An IRC sink posts log lines to a channel as a **module's pseudo-user**. There are two kinds: the ones the operator
+configures in `[logging]` (below), and the [log channels a module declares](#module-log-channels) for its own records.
+Several may be configured (for example one per channel), each with its own `targets`, `exclude`, `level` and `rate`.
+Setup of a configured one:
+
+1. Run a module with `presence = "pseudo"` (mod.debug works) and list the channel in its `channels`, so the
+   pseudo-user is in it. The module then asks for the `pseudo` scope.
+2. Set `via` to that instance and `channel` to the channel.
+3. The signed network config must allow the member's pseudo-user the nick and the `pseudo` scope.
+
+Behaviour:
+
+- Lines are sent as `PRIVMSG <channel>` from the pseudo-user of `via`.
+- **Sanitised**: CR, LF, NUL and other control characters become spaces, so a logged value can never end the line and
+  inject an IRC command. IRC colour and formatting codes are kept. A line is cut at 400 bytes with an ellipsis.
+- **Rate limited**: a token bucket of `rate.lines` per `rate.per_secs` seconds with `rate.burst`. Lines beyond it wait
+  or are dropped when the queue (256 lines) is full. Dropped lines are counted and reported in the channel as
+  `[WARN] rustworld::log: <n> log lines dropped`, at most once a minute and only when there were any.
+- Only the `targets` prefixes are forwarded (empty list forwards everything), minus the `exclude` prefixes.
+  `rustworld::log` is never forwarded, so the sink does not log about itself.
+- An IRC sink's `level` defaults to `info`.
+- Each sink has its own queue, token bucket and drop count: a busy sink never delays or drops another's lines.
+- Lines are discarded while `via` has no pseudo-user: the module is not loaded, uses stealth presence, or the link is
+  down. Nothing is queued for later.
+- No two IRC sinks may share both `channel` and `via`. `targets`, `exclude`, `level` and `rate` can be changed by a
+  rehash; the channel, `via` and the sink set need a restart.
+
+## Module log channels
+
+A module may name channels for its own records in its manifest ([modules.md](modules.md#core-control-and-log-channels-in-the-manifest));
+mod.ccontrol names its `msgchan` (its records, except the connection-limit reports) and its `limitschan` (those
+reports), from its own file. Nothing goes in `[logging]` for them: while the module runs, the core adds an IRC sink
+for each, posting through the module's own pseudo-user, and removes it when the module stops (unload, reload,
+failure).
+
+- Each behaves as a configured irc sink: sanitised, its own queue (256 lines), token bucket and drop reports, never
+  `rustworld::log`.
+- Records pass at the levels of `[logging]` (and runtime levels), capped at `level` of the `[core.log]` table in the
+  module's file (default `info`); `rate` there sets each channel's token bucket (default 5 lines per 2 s, burst 10).
+  Both change when the module is reloaded, not on rehash ([config.md](config.md#the-core-table-of-a-module-file)).
+- A `[[logging.sink]]` with the same `channel` and `via` as a module's log channel (the old way to post one) is warned
+  about at start and by `check-config`; while it is configured it posts the channel and the module's own log channel is
+  not added, so no line is posted twice.
+- Lines are discarded while the module has no pseudo-user (stealth presence, link down), as for a configured sink.
+
+Keep secrets out of log levels you send to IRC: a channel is read by many people. Use `warn` as the sink cap.

@@ -1,0 +1,25 @@
+# mod.ccontrol for the milestone. `alice` is an irc-up test account: she becomes the CODER on load (the oper table is
+# empty on a fresh database; on a database from an earlier run she is already one). The network's grant must allow
+# the user modes `oiwdk` (umodes = "oiwdk").
+nick = "UWorld"
+ident = "uworld"
+host = "uworld.testnet"
+realname = "RustWorld milestone oper services"
+umodes = "+iodkw"
+channels = ["#rw-cc-opers", "#rw-cc-limits"]
+msgchan = "#rw-cc-opers"
+limitschan = "#rw-cc-limits"
+announce_nick = "A"
+bootstrap_coder = "alice"
+
+# auto_op's class per level: alice, a CODER, gets `admin` (a class of irc-up's grant with
+# IRCU3_SERVICE_OPER_CLASS=oper,admin,helper).
+[oper_classes]
+oper = "oper"
+admin = "admin"
+smt = "admin"
+coder = "admin"
+
+# What the core handles for this instance: its database is the shared [database.ccontrol] pool of rustworld.toml.
+[core]
+database = "ccontrol"

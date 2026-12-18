@@ -1,0 +1,25 @@
+[package]
+name = "rustworld-mesh"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Exposes the test kit (scripted fake-mesh scenarios) to other crates' tests.
+testkit = []
+
+[dependencies]
+ircu3-core.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Self dev-dependency: enables `testkit` for this crate's integration tests.
+rustworld-mesh = { workspace = true, features = ["testkit"] }
+
+[lints]
+workspace = true

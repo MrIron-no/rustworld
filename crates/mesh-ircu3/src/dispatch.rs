@@ -1,0 +1,773 @@
+//! `Action` → `ServiceCore` call: the mapping of every RustWorld command to ircu3 (`docs/ircu3-interface-contract.md`,
+//! "Actions", "Mapping").
+
+use ircu3_core::p10::UserOpMode as IrcUserOpMode;
+use ircu3_core::rules::casefold_rfc1459;
+use ircu3_service::types::{
+    InjectOp, MsgKind as IrcKind, MsgTarget as IrcTarget, OriginId, RequestId, ServiceAct, Time,
+};
+use ircu3_service::{ServiceCore, SubmitError};
+use rustworld_mesh::{Action, MessageId, MsgTarget, QueryId, SessionId, Source, UserOpMode};
+
+use crate::bounded::BoundedMap;
+use crate::mapping::{irc_kind, parse_channel_modes};
+use crate::workarounds::introduce;
+
+/// What a dispatched action is waiting for.
+pub(crate) enum Dispatched {
+    /// Done at once (off-log calls): `Confirmed` now.
+    Now,
+    /// A log submission: the outcome comes with ircu3's `Confirmed`/`Refused` for this request.
+    Pending(RequestId),
+}
+
+/// Why an action was not dispatched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Undispatched {
+    /// ircu3 takes no submission yet (`SubmitError::NotReady`): the node is not ready, the signed config does not
+    /// make this member a service member yet, or a user of its previous incarnation is still in the state. The
+    /// member holds the action and tries it again.
+    NotReady,
+    /// Refused, with the reason reported as `Outcome::Refused`.
+    Refused(String),
+}
+
+impl From<SubmitError> for Undispatched {
+    fn from(e: SubmitError) -> Self {
+        match e {
+            SubmitError::NotReady => Undispatched::NotReady,
+            other => Undispatched::Refused(other.to_string()),
+        }
+    }
+}
+
+impl From<String> for Undispatched {
+    fn from(reason: String) -> Self {
+        Undispatched::Refused(reason)
+    }
+}
+
+/// One `Action` → its ircu3 call (`docs/ircu3-interface-contract.md`, "Actions", "Mapping"). `queries` and `directed`
+/// are the member's open registration checks and stealth messages; a `DirectedReply` takes its message out of
+/// `directed`.
+pub(crate) fn dispatch(
+    core: &mut ServiceCore,
+    queries: &BoundedMap<QueryId, (OriginId, u64)>,
+    directed: &mut BoundedMap<MessageId, (OriginId, RequestId)>,
+    now: Time,
+    action: Action,
+) -> Result<Dispatched, Undispatched> {
+    let pending =
+        |r: Result<RequestId, SubmitError>| r.map(Dispatched::Pending).map_err(Into::into);
+    let now_done = |r: Result<(), SubmitError>| r.map(|()| Dispatched::Now).map_err(Into::into);
+    match action {
+        Action::Introduce(spec) => introduce(core, now, &spec).map(Dispatched::Pending),
+        Action::Quit { session, reason } => pending(core.quit(now, session, &reason)),
+        Action::Message {
+            source,
+            target,
+            kind,
+            text,
+        } => {
+            let target = match target {
+                MsgTarget::User(u) => IrcTarget::User(u),
+                MsgTarget::Channel(c) => IrcTarget::Channel(casefold_rfc1459(&c)),
+                MsgTarget::Broadcast => IrcTarget::Broadcast,
+            };
+            let kind = irc_kind(&kind);
+            now_done(match source {
+                Source::Pseudo(s) => core.send(now, s, target, kind, &text),
+                Source::Server => core.send_as_server(now, target, kind, &text),
+            })
+        }
+        Action::Join { session, channel } => pending(core.submit(
+            now,
+            InjectOp::Join {
+                session,
+                channel,
+                key: None,
+            },
+        )),
+        Action::Part {
+            session,
+            channel,
+            reason,
+        } => pending(core.submit(
+            now,
+            InjectOp::Part {
+                session,
+                channel,
+                reason,
+            },
+        )),
+        Action::Mode {
+            source,
+            channel,
+            modes,
+            args,
+        } => {
+            let changes = parse_channel_modes(&modes, &args, |n| core.find_user(n))?;
+            pending(match source {
+                Source::Pseudo(session) => core.submit(
+                    now,
+                    InjectOp::Mode {
+                        session,
+                        channel,
+                        changes,
+                    },
+                ),
+                Source::Server => core.server_act(now, ServiceAct::Mode { channel, changes }),
+            })
+        }
+        Action::OpMode {
+            source,
+            channel,
+            modes,
+            args,
+        } => {
+            let changes = parse_channel_modes(&modes, &args, |n| core.find_user(n))?;
+            pending(match source {
+                Source::Pseudo(session) => core.submit(
+                    now,
+                    InjectOp::OperMode {
+                        session,
+                        channel,
+                        changes,
+                    },
+                ),
+                Source::Server => core.server_act(now, ServiceAct::OpMode { channel, changes }),
+            })
+        }
+        Action::ClearMode {
+            source,
+            channel,
+            modes,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(
+                now,
+                InjectOp::ClearMode {
+                    session,
+                    channel,
+                    modes,
+                },
+            ),
+            Source::Server => core.server_act(now, ServiceAct::ClearMode { channel, modes }),
+        }),
+        Action::Kick {
+            source,
+            channel,
+            target,
+            reason,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(
+                now,
+                InjectOp::Kick {
+                    session,
+                    channel,
+                    target,
+                    reason,
+                },
+            ),
+            Source::Server => core.server_act(
+                now,
+                ServiceAct::Kick {
+                    channel,
+                    target,
+                    reason,
+                },
+            ),
+        }),
+        Action::Topic {
+            source,
+            channel,
+            text,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(
+                now,
+                InjectOp::Topic {
+                    session,
+                    channel,
+                    text,
+                },
+            ),
+            Source::Server => core.server_act(now, ServiceAct::Topic { channel, text }),
+        }),
+        Action::Kill {
+            source,
+            target,
+            reason,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(
+                now,
+                InjectOp::Kill {
+                    session,
+                    target,
+                    reason,
+                },
+            ),
+            Source::Server => core.server_act(now, ServiceAct::Kill { target, reason }),
+        }),
+        Action::Gline {
+            source,
+            mask,
+            reason,
+            expire_ms,
+            lifetime_ms,
+            active,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(
+                now,
+                gline_op(session, mask, reason, expire_ms, lifetime_ms, active),
+            ),
+            Source::Server => core.server_act(
+                now,
+                server_gline_act(mask, reason, expire_ms, lifetime_ms, active),
+            ),
+        }),
+        Action::GlineRemove { source, mask } => pending(match source {
+            Source::Pseudo(session) => core.submit(now, gline_remove_op(session, mask)),
+            Source::Server => core.server_act(now, server_gline_remove_act(mask)),
+        }),
+        Action::Jupe {
+            source,
+            server: name,
+            reason,
+            expire_ms,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(now, jupe_op(session, name, reason, expire_ms)),
+            Source::Server => core.server_act(now, server_jupe_act(name, reason, expire_ms)),
+        }),
+        Action::Unjupe {
+            source,
+            server: name,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(now, unjupe_op(session, name)),
+            Source::Server => core.server_act(now, server_unjupe_act(name)),
+        }),
+        Action::Invite {
+            source,
+            channel,
+            target,
+        } => pending(match source {
+            Source::Pseudo(session) => core.submit(now, invite_op(session, channel, target)),
+            Source::Server => core.server_act(now, ServiceAct::Invite { channel, target }),
+        }),
+        Action::Wallops { source, text } => now_done(match source {
+            Source::Pseudo(s) => core.send(now, s, IrcTarget::Broadcast, IrcKind::Wallops, &text),
+            Source::Server => {
+                core.send_as_server(now, IrcTarget::Broadcast, IrcKind::Wallops, &text)
+            }
+        }),
+        Action::AccountSet {
+            target,
+            account,
+            id,
+            flags,
+        } => pending(core.submit(
+            now,
+            InjectOp::Account {
+                session: target,
+                account,
+                id,
+                flags: Some(flags),
+            },
+        )),
+        Action::UserOpMode { target, mode } => {
+            let (mode, class) = irc_user_opmode(mode);
+            pending(core.set_user_opmode(now, target, mode, class))
+        }
+        Action::CheckReply { query, reply } => {
+            let (from, key) = *queries
+                .get(&query)
+                .ok_or_else(|| format!("unknown query {}", query.0))?;
+            now_done(core.reply_check(now, from, key, &reply))
+        }
+        Action::DirectedReply { message, known } => {
+            let (from, request) = directed
+                .take(&message)
+                .ok_or_else(|| format!("unknown message {}", message.0))?;
+            now_done(core.reply_directed(now, from, request, known))
+        }
+    }
+}
+
+/// RustWorld's user `OPMODE` → ircu3's, with the operator class `Oper` names (`None`: the grant's default). ircu3
+/// refuses a class the grant does not list.
+fn irc_user_opmode(mode: UserOpMode) -> (IrcUserOpMode, Option<String>) {
+    match mode {
+        UserOpMode::Oper { class } => (IrcUserOpMode::Oper, class),
+        UserOpMode::Deoper => (IrcUserOpMode::Deoper, None),
+        UserOpMode::HideHost => (IrcUserOpMode::HideHost, None),
+    }
+}
+
+/// A pseudo-user's `GlineSet`. `expire_ms` and `lifetime_ms` are absolute wall-clock ms; no lifetime means the
+/// expiry. `active` passes through: `None` changes an existing G-line without touching its activity.
+fn gline_op(
+    session: SessionId,
+    mask: String,
+    reason: String,
+    expire_ms: u64,
+    lifetime_ms: Option<u64>,
+    active: Option<bool>,
+) -> InjectOp {
+    InjectOp::Gline {
+        session,
+        mask,
+        reason,
+        expire_ms,
+        lifetime_ms: lifetime_ms.unwrap_or(expire_ms),
+        active,
+    }
+}
+
+/// A pseudo-user's removal of the G-line `mask`, which in ircu3 (as in ircu2's `GLINE -mask`) deactivates it: the
+/// record stays, inactive, until its expiry and is then forgotten. An expiry and lifetime of 0 and an empty reason are
+/// "not given" to ircu3's G-line modify, so an existing G-line keeps them and only its activity changes. For a mask
+/// with no G-line ircu3 adds nothing (a new G-line needs a reason and an expiry), so the removal is applied and changes
+/// nothing. That case is not refused here: the live state may not hold a G-line set moments ago on another server
+/// yet, and a later rewind may still change it, so it does not decide reliably whether the G-line exists.
+fn gline_remove_op(session: SessionId, mask: String) -> InjectOp {
+    InjectOp::Gline {
+        session,
+        mask,
+        reason: String::new(),
+        expire_ms: 0,
+        lifetime_ms: 0,
+        active: Some(false),
+    }
+}
+
+/// A pseudo-user's jupe of `server`: an active `JupeSet`.
+fn jupe_op(session: SessionId, server: String, reason: String, expire_ms: u64) -> InjectOp {
+    InjectOp::Jupe {
+        session,
+        server,
+        reason,
+        expire_ms,
+        active: true,
+    }
+}
+
+/// A pseudo-user's unjupe of `server`: an inactive `JupeSet`. ircu3 changes only the activity of an existing jupe
+/// (its reason and expiry stay); for a server with no jupe the expiry of 0 is out of range, so nothing is created.
+fn unjupe_op(session: SessionId, server: String) -> InjectOp {
+    InjectOp::Jupe {
+        session,
+        server,
+        reason: String::new(),
+        expire_ms: 0,
+        active: false,
+    }
+}
+
+/// The server's `GlineSet` (`ServiceAct::Gline`), with the fields and defaults of [`gline_op`].
+fn server_gline_act(
+    mask: String,
+    reason: String,
+    expire_ms: u64,
+    lifetime_ms: Option<u64>,
+    active: Option<bool>,
+) -> ServiceAct {
+    ServiceAct::Gline {
+        mask,
+        reason,
+        expire_ms,
+        lifetime_ms: lifetime_ms.unwrap_or(expire_ms),
+        active,
+    }
+}
+
+/// The server's removal of the G-line `mask`: a deactivation with nothing else given, as [`gline_remove_op`].
+fn server_gline_remove_act(mask: String) -> ServiceAct {
+    ServiceAct::Gline {
+        mask,
+        reason: String::new(),
+        expire_ms: 0,
+        lifetime_ms: 0,
+        active: Some(false),
+    }
+}
+
+/// The server's jupe of `server`: an active jupe.
+fn server_jupe_act(server: String, reason: String, expire_ms: u64) -> ServiceAct {
+    ServiceAct::Jupe {
+        server,
+        reason,
+        expire_ms,
+        active: true,
+    }
+}
+
+/// The server's unjupe of `server`: a deactivation that keeps the jupe's reason and expiry. ircu3 ignores a server's
+/// deactivation of a server with no live jupe, so nothing is created.
+fn server_unjupe_act(server: String) -> ServiceAct {
+    ServiceAct::Jupe {
+        server,
+        reason: String::new(),
+        expire_ms: 0,
+        active: false,
+    }
+}
+
+/// A pseudo-user's invite of `target` to `channel`.
+fn invite_op(session: SessionId, channel: String, target: SessionId) -> InjectOp {
+    InjectOp::Invite {
+        session,
+        channel,
+        target,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ircu3_node::config::{LinkSpec, NetworkConfig, NodeConfig, Role};
+    use ircu3_service::types::{Incarnation, ServerId as IrcServerId};
+    use rustworld_mesh::SessionId;
+
+    use super::*;
+    use crate::workarounds::introduce_op;
+
+    /// A core for the member `x`, never linked: enough for refusals decided before anything reaches ircu3.
+    fn core() -> ServiceCore {
+        let net = NetworkConfig {
+            name: "testnet".into(),
+            casemapping: "rfc1459".into(),
+            members: vec![
+                ircu3_node::config::Member {
+                    name: "h1".into(),
+                    id: IrcServerId(1),
+                    role: Role::Hub,
+                    address: Some("h1:7000".into()),
+                    cert_sha256: "1".repeat(64),
+                    votes: None,
+                    client_address: None,
+                },
+                ircu3_node::config::Member {
+                    name: "x".into(),
+                    id: IrcServerId(9),
+                    role: Role::Service,
+                    address: None,
+                    cert_sha256: "9".repeat(64),
+                    votes: None,
+                    client_address: None,
+                },
+            ],
+            links: vec![LinkSpec {
+                a: "x".into(),
+                b: "h1".into(),
+            }],
+        };
+        let node = NodeConfig::with_defaults("x", IrcServerId(9), net);
+        ServiceCore::new(node, Incarnation(1), now())
+    }
+
+    fn now() -> Time {
+        Time {
+            wall_ms: 1_000,
+            mono_ns: 0,
+        }
+    }
+
+    fn run(action: Action) -> Result<Dispatched, Undispatched> {
+        let mut core = core();
+        let queries = BoundedMap::new(8);
+        let mut directed = BoundedMap::new(8);
+        dispatch(&mut core, &queries, &mut directed, now(), action)
+    }
+
+    const S: SessionId = SessionId(7);
+
+    #[test]
+    fn a_gline_without_a_lifetime_lives_until_its_expiry() {
+        assert_eq!(
+            gline_op(S, "*@h".into(), "r".into(), 5_000, None, None),
+            InjectOp::Gline {
+                session: S,
+                mask: "*@h".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+                lifetime_ms: 5_000,
+                active: None,
+            }
+        );
+    }
+
+    #[test]
+    fn a_gline_keeps_its_lifetime_and_active_state() {
+        for active in [Some(true), Some(false), None] {
+            assert_eq!(
+                gline_op(S, "$Rbot".into(), "r".into(), 5_000, Some(9_000), active),
+                InjectOp::Gline {
+                    session: S,
+                    mask: "$Rbot".into(),
+                    reason: "r".into(),
+                    expire_ms: 5_000,
+                    lifetime_ms: 9_000,
+                    active,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_jupe_is_an_active_jupe_set() {
+        assert_eq!(
+            jupe_op(S, "old.example".into(), "gone".into(), 5_000),
+            InjectOp::Jupe {
+                session: S,
+                server: "old.example".into(),
+                reason: "gone".into(),
+                expire_ms: 5_000,
+                active: true,
+            }
+        );
+    }
+
+    #[test]
+    fn an_unjupe_deactivates_without_creating() {
+        assert_eq!(
+            unjupe_op(S, "old.example".into()),
+            InjectOp::Jupe {
+                session: S,
+                server: "old.example".into(),
+                reason: String::new(),
+                expire_ms: 0,
+                active: false,
+            }
+        );
+    }
+
+    fn pseudo(ip: Option<std::net::IpAddr>, account: Option<&str>) -> rustworld_mesh::PseudoSpec {
+        rustworld_mesh::PseudoSpec {
+            session: S,
+            nick: "Clone1".into(),
+            ident: "c".into(),
+            host: "h.example".into(),
+            realname: "r".into(),
+            umodes: "+ik".into(),
+            ip,
+            account: account.map(str::to_owned),
+        }
+    }
+
+    fn introduce_fields(op: InjectOp) -> (String, Option<String>) {
+        match op {
+            InjectOp::Introduce { ip, account, .. } => (ip, account),
+            other => panic!("not an introduce: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_introduce_carries_the_given_ip_and_account() {
+        let modes = crate::mapping::parse_umodes("+ik").expect("valid modes");
+        let v4: std::net::IpAddr = "192.0.2.9".parse().expect("an address");
+        assert_eq!(
+            introduce_fields(introduce_op(&pseudo(Some(v4), Some("acct")), modes.clone())),
+            ("192.0.2.9".to_owned(), Some("acct".to_owned()))
+        );
+        let v6: std::net::IpAddr = "2001:db8::7".parse().expect("an address");
+        assert_eq!(
+            introduce_fields(introduce_op(&pseudo(Some(v6), None), modes.clone())),
+            ("2001:db8::7".to_owned(), None)
+        );
+    }
+
+    #[test]
+    fn an_introduce_without_an_ip_uses_the_default() {
+        let modes = crate::mapping::parse_umodes("+ik").expect("valid modes");
+        assert_eq!(
+            introduce_fields(introduce_op(&pseudo(None, None), modes)),
+            ("127.0.0.1".to_owned(), None)
+        );
+    }
+
+    #[test]
+    fn an_invite_is_an_invite() {
+        assert_eq!(
+            invite_op(S, "#c".into(), SessionId(8)),
+            InjectOp::Invite {
+                session: S,
+                channel: "#c".into(),
+                target: SessionId(8),
+            }
+        );
+    }
+
+    /// Expiry, lifetime and reason are "not given" (0, 0, empty): an existing G-line keeps them and only its activity
+    /// changes; for a mask with no G-line ircu3 adds nothing (a new G-line needs a reason and an expiry).
+    #[test]
+    fn a_gline_removal_deactivates_and_keeps_the_rest() {
+        assert_eq!(
+            gline_remove_op(S, "*@h".into()),
+            InjectOp::Gline {
+                session: S,
+                mask: "*@h".into(),
+                reason: String::new(),
+                expire_ms: 0,
+                lifetime_ms: 0,
+                active: Some(false),
+            }
+        );
+    }
+
+    #[test]
+    fn a_server_gline_without_a_lifetime_lives_until_its_expiry() {
+        for active in [Some(true), Some(false), None] {
+            assert_eq!(
+                server_gline_act("*@h".into(), "r".into(), 5_000, None, active),
+                ServiceAct::Gline {
+                    mask: "*@h".into(),
+                    reason: "r".into(),
+                    expire_ms: 5_000,
+                    lifetime_ms: 5_000,
+                    active,
+                }
+            );
+        }
+        assert_eq!(
+            server_gline_act("*@h".into(), "r".into(), 5_000, Some(9_000), None),
+            ServiceAct::Gline {
+                mask: "*@h".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+                lifetime_ms: 9_000,
+                active: None,
+            }
+        );
+    }
+
+    /// As a pseudo-user's removal: only the activity is given.
+    #[test]
+    fn a_server_gline_removal_deactivates_and_keeps_the_rest() {
+        assert_eq!(
+            server_gline_remove_act("*@h".into()),
+            ServiceAct::Gline {
+                mask: "*@h".into(),
+                reason: String::new(),
+                expire_ms: 0,
+                lifetime_ms: 0,
+                active: Some(false),
+            }
+        );
+    }
+
+    #[test]
+    fn server_jupes_set_and_deactivate() {
+        assert_eq!(
+            server_jupe_act("old.example".into(), "gone".into(), 5_000),
+            ServiceAct::Jupe {
+                server: "old.example".into(),
+                reason: "gone".into(),
+                expire_ms: 5_000,
+                active: true,
+            }
+        );
+        assert_eq!(
+            server_unjupe_act("old.example".into()),
+            ServiceAct::Jupe {
+                server: "old.example".into(),
+                reason: String::new(),
+                expire_ms: 0,
+                active: false,
+            }
+        );
+    }
+
+    #[test]
+    fn user_opmodes_map_to_ircu3s() {
+        assert_eq!(
+            irc_user_opmode(UserOpMode::Oper { class: None }),
+            (IrcUserOpMode::Oper, None)
+        );
+        assert_eq!(
+            irc_user_opmode(UserOpMode::Oper {
+                class: Some("admin".into())
+            }),
+            (IrcUserOpMode::Oper, Some("admin".into()))
+        );
+        assert_eq!(
+            irc_user_opmode(UserOpMode::Deoper),
+            (IrcUserOpMode::Deoper, None)
+        );
+        assert_eq!(
+            irc_user_opmode(UserOpMode::HideHost),
+            (IrcUserOpMode::HideHost, None)
+        );
+    }
+
+    /// Every server-sourced act reaches ircu3: an unlinked core answers `NotReady`, never a local refusal.
+    #[test]
+    fn server_sourced_acts_reach_ircu3() {
+        let server = Source::Server;
+        let cases = [
+            Action::Kill {
+                source: server.clone(),
+                target: S,
+                reason: "r".into(),
+            },
+            Action::Gline {
+                source: server.clone(),
+                mask: "*@h".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+                lifetime_ms: None,
+                active: Some(true),
+            },
+            Action::GlineRemove {
+                source: server.clone(),
+                mask: "*@h".into(),
+            },
+            Action::Kick {
+                source: server.clone(),
+                channel: "#c".into(),
+                target: S,
+                reason: "r".into(),
+            },
+            Action::Topic {
+                source: server.clone(),
+                channel: "#c".into(),
+                text: "t".into(),
+            },
+            Action::Invite {
+                source: server.clone(),
+                channel: "#c".into(),
+                target: S,
+            },
+            Action::Jupe {
+                source: server.clone(),
+                server: "old.example".into(),
+                reason: "r".into(),
+                expire_ms: 5_000,
+            },
+            Action::Unjupe {
+                source: server.clone(),
+                server: "old.example".into(),
+            },
+            Action::Message {
+                source: server,
+                target: MsgTarget::Channel("#c".into()),
+                kind: rustworld_mesh::MsgKind::Notice,
+                text: "t".into(),
+            },
+            Action::UserOpMode {
+                target: S,
+                mode: UserOpMode::Oper { class: None },
+            },
+            Action::UserOpMode {
+                target: S,
+                mode: UserOpMode::Deoper,
+            },
+            Action::UserOpMode {
+                target: S,
+                mode: UserOpMode::HideHost,
+            },
+        ];
+        for action in cases {
+            assert!(
+                matches!(run(action.clone()), Err(Undispatched::NotReady)),
+                "{action:?}"
+            );
+        }
+    }
+}

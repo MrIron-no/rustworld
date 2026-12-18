@@ -1,0 +1,61 @@
+# mod.ccontrol instance config (kind = "ccontrol"). Oper services ported from GNUWorld; see docs/mod/ccontrol.md.
+# Unknown keys are errors. No key changes on `reload-config`: reload (unload and load) the instance.
+# This file is all mod.ccontrol needs besides its [[module]] entry in rustworld.toml: its own settings below, and at the
+# end the reserved [core] table with what the core handles for it (its database, and the level and rate of its log
+# channels).
+# Durations are strings: "90" (seconds), "5m", "1h30m", "2d"; each must be longer than zero.
+
+# The pseudo-user. The network's grant must give the member the `pseudo` scope and allow this nick.
+nick = "UWorld"                         # nickname of the pseudo-user
+ident = "uworld"                        # its ident
+host = "uworld.undernet.org"            # its hostname; set your own
+realname = "Oper services"              # its real name
+umodes = "+iodkw"                       # its user modes (default "+iodkw", as GNUWorld); the network's grant must allow them
+channels = ["#opers", "#ccontrol-limits"]  # oper channels the pseudo-user joins
+msgchan = "#opers"                      # the log channel, one of `channels`: the module's log lines, posted by its pseudo-user (no [[logging.sink]] needed)
+limitschan = "#ccontrol-limits"         # connection-limit refusal reports (log target module::ccontrol::limits), one of `channels`; "" turns them off (default "")
+# `channels`, `msgchan` and `limitschan` are oper channels, for IRC operators only: once the pseudo-user is in one it
+# sets +ns there (other modes are kept), and anyone who is not an IRC operator is kicked ("This is now an IRC Operator
+# only channel"), on joining and when the pseudo-user arrives. Network services (+k) and this member's own pseudo-users
+# stay; while the network config does not name this member, nobody is kicked (a warning says so). The instance needs
+# the `channel.mode` and `channel.kick` scopes for this.
+
+announce_nick = "A"                     # nick of the temporary user ANNOUNCE speaks as; the network's grant must allow it (default "A")
+default_gline = "1h"                    # length of a G-line set without a duration (default "1h"); CONFIG -GTime sets the automatic G-lines' length
+maintenance_interval = "60s"            # how often expired suspensions, G-lines and flood ignores are cleared (default "60s")
+excess_report_interval = "8h"           # shortest gap between two reports of the same excess (by group and mask) that is not G-lined (default "8h")
+show_changline_ips = false              # log the IPs a channel G-line hits (default false)
+url_excessive_conn = ""                 # appended to the reason of automatic G-lines for excessive connections (default "")
+
+# The services account made a CODER on load when there are no opers yet, so a fresh install has someone to run
+# ADDUSER. Ignored once any oper exists; remove it after the first start.
+# bootstrap_coder = "<your services account>"
+
+# Remote oper (`MODUSER <account> -autoop on`): an oper with auto_op is made an IRC operator when one of its clients is
+# recognised, of the class named here for its level (keys uhs, oper, admin, smt, coder; a level without an entry gets
+# the grant's default class). Needs the `user.opmode` scope, and a network grant with `user.opmode` whose
+# `oper_classes` list these classes; a class the grant does not list is refused (logged once).
+# [oper_classes]
+# oper = "oper"
+# admin = "admin"
+# smt = "admin"
+# coder = "admin"
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
+# file"). Its database and log settings change on a reload of the instance, not on rehash.
+[core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)
+
+# The module's own PostgreSQL pool, named after the instance ("ccontrol" in DBSTATUS and the metrics). Its tables live
+# in the schema `ccontrol`, created on load. Created lazily: a database that is down never prevents startup. To use a
+# shared [database.<name>] pool of rustworld.toml instead, drop this table and set `database = "<name>"` under [core].
+[core.database]
+url = "postgres://rustworld@localhost/ccontrol"
+max_connections = 4                     # pool maximum (default 8)
+# min_connections = 1                   # pool minimum (default 1)
+# connect_timeout_secs = 5              # (default 5)
+
+# The module's log channels (msgchan, and limitschan when set), posted by its pseudo-user.
+[core.log]
+level = "info"                          # no record more verbose than this is posted (default "info")
+rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit of each channel (this is the default)

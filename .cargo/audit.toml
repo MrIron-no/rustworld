@@ -1,0 +1,14 @@
+# cargo-audit configuration (read from .cargo/audit.toml in the project).
+#
+# Advisories ignored here concern crates that appear in Cargo.lock but are never compiled into RustWorld: sqlx's
+# compile-time macros (`sqlx-macros-core`) depend on every sqlx driver, so the MySQL and SQLite drivers and their
+# dependencies are locked even though only the PostgreSQL driver is built. Re-check each one when sqlx is upgraded.
+
+[advisories]
+ignore = [
+    # rsa: Marvin timing side channel. Locked through sqlx-mysql (via sqlx-macros); RustWorld uses no MySQL and no
+    # RSA, and no fixed release exists.
+    "RUSTSEC-2023-0071",
+    # libsqlite3-sys: locked through sqlx-sqlite (via sqlx-macros); RustWorld uses no SQLite.
+    "RUSTSEC-2026-0459",
+]

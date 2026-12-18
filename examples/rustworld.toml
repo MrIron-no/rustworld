@@ -1,0 +1,127 @@
+# RustWorld example configuration. Every value is a placeholder: adjust it for your network.
+# Reference for every key: docs/config.md. Validate with `rustworld check-config --config <this file>`.
+# Relative paths in [member] are resolved against the directory of this file; `[api]` TLS paths and
+# `[upgrade] socket` are used as written (relative to the working directory), so prefer absolute paths there.
+
+# Who RustWorld is on the ircu3 mesh: a zero-vote service member.
+[member]
+name = "uworld.undernet.org"           # our member name; must match a `role = "service"` member in the signed network config and the SAN of `cert`
+id = 900                                # our server id; must match the network config
+cert = "/etc/rustworld/member.crt"      # TLS certificate (PEM) for mesh links
+key = "/etc/rustworld/member.key"       # private key of `cert`
+network_config = "/etc/rustworld/network.toml"  # the signed network config (initial copy; later versions arrive over the mesh)
+allow_unreleased_rules = false          # true only on test networks running an unreleased ircu3 rules version
+backend = "ircu3"                       # "ircu3" (a real network) | "fake" (an in-process mesh for tests and development; refused unless RUSTWORLD_ALLOW_FAKE=1; cert/key/network_config must be present but are not read)
+# ircu3 backend only:
+network_admin_key = "<64 hex digits>"   # the network admin PUBLIC key the first signed network config carries. Required to become a service member
+# max_rules_version = 1                  # highest rules version to run. Unset: the highest ircu3 can run (unreleased ones only with allow_unreleased_rules)
+# [[member.peer]]                        # dial address of a hub, for hubs the network config gives no address (a service member dials hubs; nobody dials it)
+# name = "hub1.undernet.org"             # the hub's member name in the network config
+# address = "hub1.undernet.org:7000"     # its mesh address, host:port
+
+# Logging. The whole table is optional; without it RustWorld logs at "info" to the console in text format.
+[logging]
+default = "info"                        # level for every target not listed below: off | error | warn | info | debug | trace
+[logging.targets]                       # target = level. A level applies to everything below the target ("::" hierarchy)
+"rustworld::mesh" = "info"              # core areas are rustworld::<area>
+"module::debug" = "debug"               # modules are module::<instance>
+[[logging.sink]]
+kind = "console"                        # console | file | irc
+format = "text"                         # text | json
+level = "info"                          # cap for this sink: nothing more verbose passes
+[[logging.sink]]
+kind = "file"
+path = "rustworld.log"                  # rotated files get a date suffix
+format = "json"
+rotation = "daily"                      # daily | hourly | never
+level = "debug"
+# An operator-defined log channel. A module that names its own log channels (mod.ccontrol's msgchan and limitschan)
+# posts them itself and needs no sink here; see docs/logging.md.
+[[logging.sink]]
+kind = "irc"                            # several irc sinks may be configured; no two may share channel and via
+channel = "#rw-log"                     # channel to post to
+via = "debug"                           # module instance whose pseudo-user posts (must be presence = "pseudo" and on the channel)
+level = "warn"
+targets = ["rustworld", "module"]       # target prefixes forwarded (matched at "::" boundaries); empty = everything
+rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit on posted lines
+
+# A shared PostgreSQL pool: for the [audit] log, or for modules that name it with `database = "cservice"` in the [core]
+# table of their own file. A module's own database belongs in its file ([core.database]), not here. Created lazily: a
+# database that is down never prevents startup. Changes need a restart.
+[database.cservice]
+url = "postgres://rustworld@localhost/cservice"
+max_connections = 8                     # pool maximum
+min_connections = 1                     # pool minimum
+connect_timeout_secs = 5                # also applies to LISTEN reconnects
+
+# The shared audit log of operator actions, stored in a [database.*] pool (table rustworld_audit.audit, created at
+# start). Without it audit records only go to the log. Changes need a restart.
+# Recommended: a pool of its own, named by no module, whose role has only INSERT and SELECT on rustworld_audit.audit
+# (see docs/audit.md, "A dedicated audit role", for the GRANTs and the one-time migration with the schema owner).
+# Sharing a pool a module also uses works but is warned about at start: that module's role could alter the audit log.
+# [database.audit]
+# url = "postgres://rw_audit@localhost/rustworld"
+# max_connections = 2
+# [audit]
+# database = "audit"
+
+# HTTP API, used by `rustworld ctl` and modules' own routes. /healthz and /readyz need no token; everything else does.
+[api]
+bind = "127.0.0.1:8095"                 # listen address. Binding a non-loopback address without TLS logs a warning
+tls_cert = ""                           # empty (together with tls_key) = plain HTTP. Set both for HTTPS (TLS 1.3 only)
+tls_key = ""
+[[api.token]]
+name = "ops"                            # label used in logs
+# argon2 PHC string of the bearer token. This is a placeholder that never matches: replace it with the output of
+# `rustworld hash-token` (reads the token on stdin).
+hash = "<output of: rustworld hash-token>"
+modules = ["*"]                         # instance names this token may reach; "*" means every module but NOT core; list "core" explicitly for /api/core
+access = "write"                        # read (GET and HEAD only) | write (every method)
+
+# Prometheus metrics (optional): plain HTTP serving GET /metrics only, never the API. Without this section no metrics
+# are served. A hot upgrade hands the listener over; counters restart from zero in the new process.
+[metrics]
+bind = "127.0.0.1:9095"                 # listen address; must differ from [api] bind
+# token_hash = "$argon2id$..."           # optional: scrapes then need `Authorization: Bearer <token>` (make it with `rustworld hash-token`)
+
+# Hot upgrade by process handover (SIGUSR2, `rustworld ctl upgrade`, POST /api/core/upgrade). Optional.
+[upgrade]
+# binary = "/usr/local/bin/rustworld"   # the binary to start, an absolute path; unset: the running binary's argv[0]
+max_freeze_ms = 500                     # longest from freezing the core until the new process is ready; longer rolls back
+
+# One [[module]] entry per module instance: which module runs, nothing more. A module kind (compiled into the binary)
+# can run as several instances. Everything else about an instance is in its own file: its module settings, and in its
+# reserved [core] table what the core handles for it (inbox, database, log channel level and rate). What it needs from
+# the core (scopes, core control, nicks for a temporary user, log channels) the module declares itself; the signed
+# network config must grant the member the scopes its modules use (the daemon warns at start about any it lacks).
+[[module]]
+instance = "debug"                      # unique name ([a-z][a-z0-9_-]{0,31}); API prefix /api/debug, log target module::debug. "core" is reserved
+kind = "debug"                          # factory name compiled into the binary
+config = "modules/debug.toml"           # the instance's own config file, relative to this file's directory
+enabled = true                          # false: not loaded, and its file is not read by check-config
+
+# Example only, for testing: server-sourced MODE/OPMODE/CLEARMODE/WALLOPS/BROADCAST. Do not enable on a production
+# network.
+[[module]]
+instance = "s3test"
+kind = "s3test"
+config = "modules/s3test.toml"
+enabled = false
+
+# Example only, for testing: mod.cloner loads clones (users on this member) for load tests. Do not enable on a
+# production network; the network grant needs room for its max_clones clones.
+[[module]]
+instance = "cloner"
+kind = "cloner"
+config = "modules/cloner.toml"
+enabled = false
+
+# mod.ccontrol, the oper services ported from GNUWorld (docs/mod/ccontrol.md). To enable it, uncomment this entry and
+# edit modules/ccontrol.toml (its nick, channels and database). The signed network config must grant the member the
+# scopes it uses, and `pseudo` with a `nicks` pattern that allows both the module's nick and its `announce_nick`.
+# --- mod.ccontrol: the instance ---
+# [[module]]
+# instance = "ccontrol"
+# kind = "ccontrol"
+# config = "modules/ccontrol.toml"
+# --- end mod.ccontrol ---

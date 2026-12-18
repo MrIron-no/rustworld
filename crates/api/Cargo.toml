@@ -1,0 +1,29 @@
+[package]
+name = "rustworld-api"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+rustworld-metrics.workspace = true
+argon2.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tower.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+axum-server.workspace = true
+rustls.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+reqwest.workspace = true
+http-body-util.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

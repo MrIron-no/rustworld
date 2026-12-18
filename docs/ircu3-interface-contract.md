@@ -1,0 +1,474 @@
+# Integrating with ircu3
+
+How RustWorld's mesh interface (`crates/mesh/src/types.rs`) maps onto the `ircu3-service` API, and how RustWorld
+works around what `ircu3-service` does not offer yet.
+
+The `Ircu3Mesh` adapter (`crates/mesh-ircu3`) is the only RustWorld code that touches `ircu3-service`. The rest of
+RustWorld sees only `Action`, `MeshUpdate` and `MeshCommand`. RustWorld does not modify ircu3.
+
+- **Version.** The ircu3 crates are pinned by git commit in the workspace `Cargo.toml`. This document describes the
+  API at that pin, ircu3 commit `33ad769`, which speaks mesh protocol 4. ircu3 items are named by type or function (`ServiceCore::reply_check`)
+  rather than by file and line, because line numbers move.
+- **Two event types.** `ircu3_service::Event` is the **service** event: `Ready`, `StateChanged`, `Message`,
+  `Directed` and so on. RustWorld's own `Event` (re-exported in `types.rs`) is the **log** event `ircu3_core::event::Event`, which
+  `ircu3-service` re-exports as `types::LogEvent`. Below, `Event::X` means the service event and `LogEvent` means the
+  log event.
+- **Adapter files.** `config.rs` builds ircu3's config from `[member]`. `member.rs` is the runner host.
+  `dispatch.rs` maps actions. `mapping.rs` has the pure translations (mode strings, message kinds, stealth names).
+  `outbox.rs` and `bounded.rs` keep the adapter from blocking and from growing without bound. `workarounds.rs`
+  collects the workarounds listed under [Current limitations](#current-limitations-of-ircu3-service).
+
+## Embedding
+
+### Starting a member from `[member]`
+
+`ServiceConfig` is ircu3's config for a service member, normally read from a `service.toml`. RustWorld keeps its own
+`[member]` table in `rustworld.toml`. The adapter (`crates/mesh-ircu3/src/config.rs`) synthesizes the equivalent
+`service.toml` text, never written to disk, and hands it to `ServiceConfig::parse`. ircu3 therefore validates
+`[member]` exactly as it validates its own file.
+
+| Step | ircu3 call | From `[member]` |
+|---|---|---|
+| Network config | `config::parse_network` (`[network]`, `[[member]]`, `[[link]]` only) | `network_config` |
+| Node config | `NodeConfig::with_defaults(name, ServerId(id), network)` | `name`, `id` |
+| Rules bound | `node.max_rules_version`; when unset the adapter uses `node.runnable_max_rules()` | `max_rules_version`, `allow_unreleased_rules` |
+| Admin key | `node.admin_key` | `network_admin_key` |
+| Validation | `node.validate()` and the check that the network config lists this name and id with `role = "service"` | |
+| TLS identity | `TlsConnector::load`: TLS 1.3 against the certificate pins of the network config | `cert`, `key` |
+| Hub addresses | `peers`: name to `host:port`, for hubs the network config gives no address | `[[member.peer]]` |
+| Core | `ServiceCore::with_peers(node, peers, Incarnation(now.wall_ms), now)`, then `set_live_events(true)` | |
+
+Two `[member]` keys are easy to miss:
+
+- `network_admin_key` (64 hex digits). Without an admin key ircu3 never applies a signed config, so the member never
+  becomes a service member and `Event::Ready` never arrives.
+- `[[member.peer]]`. A service member dials hubs and nobody dials it. If the signed network config gives a hub no
+  `address`, the runner has nothing to dial.
+
+The adapter also turns off `audit_own_events`, which `NodeConfig::with_defaults` leaves on for tests (see the
+limitations table).
+
+### The runner and the adapter task
+
+ircu3 provides a tokio `Runner` around a `Host`. The adapter defines `Member { core: ServiceCore, st: AdapterState }`,
+implements `Host` for it by delegating to the core, and runs `Runner<Member>` on its own task. Both the `on_event`
+callback and every `RunnerHandle::call` closure then receive `&mut Member`, so the adapter state needs no locks.
+
+| ircu3 item | Adapter use |
+|---|---|
+| `Runner::with_clock(host, connector, clock)` | Created on the adapter's task |
+| `Runner::handle()` | Taken before `run`. The only way in from other tasks |
+| `Runner::run(on_event)` | `on_event` runs synchronously inside the runner loop for every service event |
+| `RunnerHandle::call(f)` | Runs `f(&mut Member, Time)` inside the runner. Each `MeshCommand` becomes one `call` |
+| `RunnerHandle::stop()` | `MeshCommand::Shutdown`, and the first step of a hot upgrade's freeze. `run` returns the host |
+
+The driver task (`lib.rs`) reads `MeshHandle.commands` and turns each command into a `call`. `NewSession` becomes
+`ServiceCore::new_session()` and answers its `oneshot` inside the closure. The runner has no service-level timers, so
+the driver also ticks once a second to expire pending outcomes (10 s), poll the link state and run the ready check.
+
+## Live state
+
+RustWorld modules see ircu3's live state: the network as this member sees it now, as soon as the first hub delivers an
+event. Live history can be rewound, and RustWorld then swaps in the corrected state silently: there is no correction
+event. The state carried by the latest update is always the truth.
+
+| RustWorld | ircu3 |
+|---|---|
+| live state | `ServiceCore::state()`: every event this member has, applied in stamp order |
+| live events | On. The adapter calls `set_live_events(true)` right after `ServiceCore::with_peers` |
+| `MeshUpdate::Live { state, hints, full, frontier }` | `Event::StateChanged { inserted, full }`. `hints` are the `inserted` events since the previous update, in order; `full` is set if any of them was; `state` is a copy of `state()`; `frontier` is the latest `Event::Final`/`FinalReset` frontier |
+| `MeshUpdate::Linked` followed by `Snapshot { state }` | `Event::Ready`, then at once a copy of `state()`. After a restart ircu3 sends `Ready` only once the users of the member's previous incarnation are gone from the state (its `ServerRestarted` applied), so their nicks are free again |
+| final history | `Event::Final` and `Event::FinalReset` keep arriving (ircu3 turns them on for every service member). The adapter only records their frontier for `Live`'s `frontier`, a diagnostic |
+
+- **What `StateChanged` means.** ircu3 sends at most one per call that inserted at least one event or loaded state.
+  `inserted` are the events inserted in that call, in insertion order. Not each changed the state: a held, unplaced
+  or foreign event waits, and apply may still refuse an applied one. Own submissions are in `state()`, with their
+  `StateChanged`, before `Accepted` or `Confirmed`, so an act's `Live` reaches the core before its outcome.
+- **`full`.** Clear: the state moved from the previous one exactly by applying `inserted` at the end. Set: an insert
+  rewound history (an event stamped earlier arrived later, which is routine across hubs), released held events, a
+  snapshot was loaded or the log rebuilt (the cases behind `FinalReset`), or the phase changed. The state may then
+  differ by more than the hints.
+- **Silent correction.** The core stores every `Live` state and derives module events from the old and new states
+  and the hints. On a `full` update it keeps only the events the hints account for; whatever else a rewind changed
+  reaches modules only through the snapshot. No `Resync` is sent for a rewind.
+- **Before the first `Ready`**, `StateChanged` may already flow while the node catches up. The adapter drops it, and
+  every `StateChanged` while not linked, because the snapshot sent after `Linked` covers it.
+- **One clone per drain, at most one per 25 ms.** The changes of one runner drain are batched; the first schedules
+  a flush with `RunnerHandle::call`, which clones `state()` once. A flush sooner than 25 ms
+  (`LIVE_FLUSH_MIN_INTERVAL`, by the runner's monotonic time) after the previous clone sleeps out the rest in a
+  spawned task and runs again; only one such flush is pending at a time, and changes meanwhile join its batch. Any
+  other update (message, query, outcome, warning) flushes the batch at once first, ignoring the floor, so nothing
+  overtakes the state it was produced in. The duration of every clone is logged at DEBUG `rustworld::mesh`.
+- **Coalescing.** If the `updates` channel is full, consecutive buffered `Live`s merge into the first one's place:
+  newest state, hints appended in order, `full` if any was, the latest frontier given. `Linked`, `Lost` and
+  `Snapshot` are barriers that `Live`s do not merge across. `Message`, `Query`, `Outcome` and `Warning` updates wait
+  in the same queue and are never dropped (`outbox.rs`).
+
+## Messages
+
+### Stealth names: `name@member`
+
+`Event::Directed` arrives for a `PRIVMSG` or `NOTICE` to `<name>@<this member>` where `name` is not a pseudo-user.
+It carries the sender's nick, user, host, account and TLS flag as of sending.
+
+| `InboundMessage` field | From |
+|---|---|
+| `id` | A new `MessageId`. The adapter remembers `MessageId` to the sender's origin and request id |
+| `from`, `from_nick`, `from_account` | `sender`, `nick`, `account` |
+| `secure` | `true` |
+| `target` | `InboundTarget::Stealth(n)`: the part of `name` before the `@` (and before any `%host`), case kept |
+| `kind` | `MsgKind::Privmsg` or `Notice` |
+
+`Action::DirectedReply { message, known }` calls `ServiceCore::reply_directed`. It needs no scope. `known = false`
+gives the sender `401 ERR_NOSUCHNICK`. No answer within 10 s gives `402 ERR_NOSUCHSERVER`.
+
+The core answers **at once** from its presence table, never after a module has handled the message. It answers a
+`NOTICE` too: the sender's server sends no numeric for a `NOTICE`, but the reply closes its pending query. The 10 s
+window runs on the sender's server, so a core stall longer than that turns every stealth message into a `402`.
+
+### Pseudo-user and channel messages
+
+`Event::Message { message, recipients }` carries `ircu3_node::io::Message` (origin, sequence, stamp, `from`, `target`,
+`kind`, `text`, `tags`).
+
+| `message.target` | RustWorld | `secure` |
+|---|---|---|
+| `MsgTarget::User(s)` | One `InboundMessage`, `InboundTarget::Pseudo(s)` | `false` |
+| `MsgTarget::Directed { user, name }` (`nick@server` to a pseudo-user) | `InboundTarget::Pseudo(user)` | `true` |
+| `MsgTarget::Channel(name)` | **One** `InboundMessage`, `InboundTarget::Channel(name)`, however many of our pseudo-users are in the channel | `false` |
+| `MsgTarget::Broadcast` (`WALLOPS`, `$*` notices) | Dropped, logged at DEBUG on `rustworld::mesh` | |
+
+- `Privmsg` and `Notice` map one to one. `Tagmsg`, `Wallchops`, `Wallvoices`, `Wallops` and `Wallusers` have no
+  RustWorld `MsgKind` and are dropped at DEBUG. A `TAGMSG` to `name@member` is therefore never answered, and its
+  sender's server times the query out.
+- `from_nick` and `from_account` are read from live state (see the limitations table). If the sender is gone, the
+  message is dropped at DEBUG.
+
+## Actions
+
+### Mapping
+
+Operations are `ircu3_service::types::InjectOp`. Server-sourced acts are `ServiceAct`. Mode strings and arguments are
+parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionId` with `ServiceCore::find_user`.
+`crates/mesh-ircu3/src/dispatch.rs` is the implementation.
+
+| RustWorld `Action` | ircu3 call | ircu3 scope (authoritative) | Outcome |
+|---|---|---|---|
+| `Introduce(PseudoSpec)` | `submit(InjectOp::Introduce { session, nick, ident, host, ip: spec.ip_text(), realname, account: spec.account, umodes, tls: false, invisible })`. `ip_text()` is the spec's address, else `127.0.0.1`. `+i` becomes `invisible`, `+k` becomes `chserv`, `+o` becomes `pseudo_oper` (shown as an operator, no operator grant) | `pseudo`, and `account.set` when the spec has an account (RustWorld checks the name with ircu3's `valid_account` before it submits). The nick must match the grant's `nicks`, the modes its `umodes`, and the count `max_pseudo_users` | `RequestId` |
+| `Quit` | `quit(now, session, reason)` | none | `RequestId` |
+| `Message` from a pseudo-user to a user | `send(now, s, MsgTarget::User(u), kind, text)` | none | at once |
+| `Message` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), ..)` | none (ordinary `+n` and `+m` rules) | at once |
+| `Message` from a pseudo-user, broadcast notice | `send(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
+| `Message` from the server to a user | `send_as_server(.., MsgTarget::User(u), ..)` | `server.notice` | at once |
+| `Message` from the server, broadcast | `send_as_server(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
+| `Message` from the server to a channel | `send_as_server(.., MsgTarget::Channel(casefold(c)), ..)` | `server.notice` | at once |
+| `Join`, `Part` | `submit(InjectOp::Join { .. })`, `submit(InjectOp::Part { .. })` | none (ordinary rules; no ban or key override) | `RequestId` |
+| `Mode` from a pseudo-user | `submit(InjectOp::Mode { session, channel, changes })` | none as channel op, else `channel.mode`. `+R` and `-R`: `channel.register` and `channel.mode` | `RequestId` |
+| `Mode` from the server | `server_act(ServiceAct::Mode { .. })` | `channel.mode`; `+R` also `channel.register` | `RequestId` |
+| `OpMode` from a pseudo-user | `submit(InjectOp::OperMode { .. })` | `channel.opmode`; `+R` also `channel.register` | `RequestId` |
+| `OpMode` from the server | `server_act(ServiceAct::OpMode { .. })` | same | `RequestId` |
+| `ClearMode` from a pseudo-user | `submit(InjectOp::ClearMode { .. })` | `channel.clearmode` | `RequestId` |
+| `ClearMode` from the server | `server_act(ServiceAct::ClearMode { .. })` | `channel.clearmode` | `RequestId` |
+| `Kick` from a pseudo-user | `submit(InjectOp::Kick { .. })` | none as op, else `channel.kick`. A `+k` user is never kicked | `RequestId` |
+| `Kick` from the server | `server_act(ServiceAct::Kick { channel, target, reason })` | `channel.kick`. A `+k` user is never kicked | `RequestId` |
+| `Topic` from a pseudo-user | `submit(InjectOp::Topic { .. })` | none as op or member, else `channel.topic` | `RequestId` |
+| `Topic` from the server | `server_act(ServiceAct::Topic { channel, text })` | `channel.topic` | `RequestId` |
+| `Invite` from a pseudo-user | `submit(InjectOp::Invite { session, channel, target })` | none (own pseudo-user, ordinary rules); with `channel.invite` the pseudo-user need not be a channel operator | `RequestId` |
+| `Invite` from the server | `server_act(ServiceAct::Invite { channel, target })` | `channel.invite` | `RequestId` |
+| `Kill` from a pseudo-user | `submit(InjectOp::Kill { session, target, reason })` | `user.kill`. The actor must be an own pseudo-user. A `+k` user or another service's pseudo-user cannot be killed | `RequestId` |
+| `Gline` from a pseudo-user | `submit(InjectOp::Gline { session, mask, reason, expire_ms, lifetime_ms, active })`. `lifetime_ms` is the action's, or `expire_ms` when it has none; `active` is passed as given | `gline`. The actor must be an own pseudo-user. `expire_ms` may not exceed the event time plus the grant's `gline_max_ms` | `RequestId` |
+| `GlineRemove` from a pseudo-user | `submit(InjectOp::Gline { session, mask, reason: "", expire_ms: 0, lifetime_ms: 0, active: Some(false) })`: a deactivation | `gline`. The actor must be an own pseudo-user | `RequestId` |
+| `Jupe` from a pseudo-user | `submit(InjectOp::Jupe { session, server, reason, expire_ms, active: true })` | `jupe`. The actor must be an own pseudo-user | `RequestId` |
+| `Unjupe` from a pseudo-user | `submit(InjectOp::Jupe { session, server, reason: "", expire_ms: 0, active: false })` | `jupe`. The actor must be an own pseudo-user | `RequestId` |
+| `Kill` from the server | `server_act(ServiceAct::Kill { target, reason })` | `user.kill`. A `+k` user or another service's pseudo-user cannot be killed | `RequestId` |
+| `Gline` from the server | `server_act(ServiceAct::Gline { mask, reason, expire_ms, lifetime_ms, active })`, the fields as for a pseudo-user | `gline`, within `gline_max_ms` | `RequestId` |
+| `GlineRemove` from the server | `server_act(ServiceAct::Gline { mask, reason: "", expire_ms: 0, lifetime_ms: 0, active: Some(false) })`: a deactivation | `gline` | `RequestId` |
+| `Jupe` from the server | `server_act(ServiceAct::Jupe { server, reason, expire_ms, active: true })` | `jupe` | `RequestId` |
+| `Unjupe` from the server | `server_act(ServiceAct::Jupe { server, reason: "", expire_ms: 0, active: false })` | `jupe` | `RequestId` |
+| `Wallops` from a pseudo-user | `send(.., MsgTarget::Broadcast, MsgKind::Wallops, ..)` | `wallops` | at once |
+| `Wallops` from the server | `send_as_server(.., MsgTarget::Broadcast, MsgKind::Wallops, ..)` | `wallops` | at once |
+| `AccountSet` | `submit(InjectOp::Account { session: target, account, id, flags })`. No actor | `account.set`. Set once, never renamed | `RequestId` |
+| `UserOpMode` (from the server) | `set_user_opmode(now, target, mode, class)`, i.e. `server_act(ServiceAct::UserOpMode { target, mode, class })`. `Oper { class }` becomes `p10::UserOpMode::Oper` with that class (`None`: the grant's first); `Deoper` and `HideHost` map one to one with no class | `user.opmode`. `Oper` gives a class of the grant's `oper_classes` (an `OperGrant::ServiceMember { class, by }`, network-wide); a later `Oper` re-classes a grant this member gave, any other operator keeps the grant it has. `Deoper` removes any operator grant. `HideHost` sets `+x` on a user with an account. Refused for a P10 user, for an own pseudo-user and for a class the grant does not list or the config does not define (`operator class not granted`) | `RequestId` |
+| `CheckReply` | `reply_check(now, from, key, reply)` | `query.answer` | at once |
+| `DirectedReply` | `reply_directed(now, from, id, known)` | none | at once |
+
+Notes:
+
+- **Every action can come from the server.** Each act a pseudo-user can do has a server-sourced form (`ServiceAct`
+  or `send_as_server`), so a stealth module needs no pseudo-user. The server form needs the named scope even where a
+  pseudo-user, as a channel operator or member, would need none.
+- **G-line times are absolute wall-clock milliseconds.** Without a `lifetime_ms` the adapter passes `expire_ms` as
+  `lifetime_ms` too.
+- **Removing a G-line deactivates it.** As with ircu2's `GLINE -mask` for a global G-line, the record stays, inactive,
+  until its expiry and is then forgotten; there is no operation that deletes it. An expiry and lifetime of 0 and an
+  empty reason mean "not given" to ircu3's G-line modify, so only the activity changes. For a mask with no G-line
+  nothing is created and the removal has no effect. The adapter does not refuse that case: a G-line set moments
+  earlier on another server may not be in the live state yet, and a rewind may still change it.
+- **An unjupe deactivates.** ircu3 changes only the activity of an existing jupe, keeping its reason and expiry. For a
+  server with no jupe nothing is created and the unjupe has no effect: from a pseudo-user the expiry of 0 is out of
+  range, and ircu3 ignores a server's deactivation of a server without a live jupe.
+- **Server acts and server messages have no session.** Clients see the member's server name as the source, and a ban
+  set this way names the server as setter. Every receiving node checks them against the grant in its own state.
+- **`ServiceCore::introduce` is not used.** It picks its own session and drops the `RequestId`, but RustWorld fixes the
+  session beforehand (`MeshCommand::NewSession`) and needs the `RequestId` for the outcome.
+
+### Off-log calls
+
+`send`, `send_as_server`, `reply_check` and `reply_directed` return `Result<(), SubmitError>` with no `RequestId`.
+Messages and query replies are not log events, so the adapter reports `Outcome::Confirmed` at once on `Ok(())` and
+`Refused(err.to_string())` on `Err`.
+
+### Outcomes
+
+| ircu3 | `Outcome` |
+|---|---|
+| `Err(SubmitError::NotReady)` from any call | No outcome yet: the adapter holds the action and dispatches it again on `Event::Ready` and on every 1 s tick, in submission order, until the outcome deadline 10 s after the first submission (then `TimedOut`) |
+| `Err(Scope(s))` or `Err(Refused(reason))` from any call | `Refused(err.to_string())` at once (`"missing scope <s>"`, `"refused: service: <why>"`) |
+| `Ok(RequestId)` | Pending, stored as `RequestId` to `ActionId` with a deadline 10 s ahead |
+| `Event::Accepted { request }` | No outcome yet: the event exists |
+| `Event::Confirmed { request }` | `Confirmed`: the event reached at least one other node (a peer acknowledged it, or a `Merge` by another member took it in). ircu3 sends exactly one per submission |
+| `Event::Unconfirmed { request }` | No outcome: logged at INFO (DEBUG if the request is no longer pending). No other node acknowledged the event within ircu3's ack timeout (2 s); `Confirmed` still follows once one does |
+| `Event::Refused { request, reason }` | `Refused(reason)` |
+| none of these within 10 s | `TimedOut` |
+| `Ok(())` from an off-log call | `Confirmed` at once |
+
+- The live state is the truth. Each node re-checks the grant at the event's position in the log, so an event ordered
+  earlier can turn an accepted action into a no-op, or a later rewind undo its effect, and nothing reports that (see
+  the limitations table).
+- An isolated member with no hub links still gets `Accepted`, then `Unconfirmed` after 2 s, but no `Confirmed`, so
+  its actions report `TimedOut`. The events still exist and propagate when links return.
+- `SubmitError::NotReady` is not a refusal. ircu3 answers it while the node is not ready, while the applied config
+  does not make the member a service member, and, after a restart, until the previous incarnation's pseudo-users are
+  removed. A held action that ircu3 takes before its deadline reports its outcome as usual.
+
+## Scopes
+
+RustWorld uses ircu3's scope names verbatim, with no mapping table. The 20 names are listed in
+[modules.md](modules.md#scopes) and come from ircu3's `Scope::name()`. Parsing a scope name (an old `scopes` key of a
+`[[module]]` entry) uses `Scope::from_name`.
+
+**Reading the grant.** `ServiceCore::grant()` returns the member's `ServiceGrant`: `scopes`, `nicks`,
+`max_pseudo_users`, `umodes`, `gline_max_ms` and `oper_classes` (the operator classes `user.opmode`'s `Oper` may give,
+the first the default; ircu3's config check requires at least one with that scope). It reads the live state's network config. On `Ready` the adapter logs
+the grant at INFO and, at WARN, every module scope the grant lacks. Grant changes arrive as `Payload::NetworkConfig`
+hints of `Event::StateChanged`, and the adapter repeats the check after each `Live` it sends.
+
+**Two checks, then a third.** The core checks each module's declared scopes with `Action::required_scope_name()` and
+`extra_scope_names()` before submitting. ircu3 checks the grant again when the call is made, and every node checks it
+once more on apply. RustWorld's local check is deliberately coarser where ircu3's depends on state:
+
+| `Action` | RustWorld local check | ircu3's finer check |
+|---|---|---|
+| `Introduce` | `pseudo` | `pseudo`, `nicks`, `umodes`, `max_pseudo_users` (and `account.set` if an account is given) |
+| `Quit`, `Join`, `Part` | `pseudo` | none (own pseudo-user only) |
+| `Kick` | `pseudo` | `channel.kick` when the actor is not op |
+| `Topic` | `pseudo` | `channel.topic` when the actor is not op or member |
+| `Mode` from a pseudo-user | `pseudo` | `channel.mode` when the actor is not op; `+R` needs `channel.register` too |
+| `Message` from a pseudo-user, broadcast | `pseudo` | `broadcast` |
+| `Mode`, `OpMode`, `ClearMode` from the server | the named scope (plus `channel.register` on `R`) | same |
+| `Message` from the server | `server.notice` (to a user or a channel) or `broadcast` | same |
+| `Wallops` | `wallops` | same |
+| `Invite` from a pseudo-user | `pseudo` | none (own pseudo-user only) |
+| `Kick`, `Topic`, `Invite` from the server | `channel.kick`, `channel.topic`, `channel.invite` | same (a `+k` user is never kicked) |
+| `Kill` | `user.kill` | plus own actor (from a pseudo-user) and protected targets |
+| `Gline`, `GlineRemove` | `gline` | plus own actor (from a pseudo-user) and the `gline_max_ms` cap |
+| `Jupe`, `Unjupe` | `jupe` | plus own actor (from a pseudo-user) |
+| `AccountSet` | `account.set` | same |
+| `UserOpMode` | `user.opmode` | plus not a P10 user, not an own pseudo-user, and for `Oper` a class of the grant's `oper_classes` the config defines |
+| `CheckReply` | `query.answer` | same |
+| `DirectedReply` | none | none |
+
+`user.mode` has no RustWorld `Action`. `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
+the network's spam filter (`Event::Spam`, `ServiceCore::reply_spam`), which RustWorld is not; no `Action` needs it.
+
+## Registration checks and SASL
+
+| ircu3 | RustWorld |
+|---|---|
+| `Event::Check { from, key, query }` | `MeshUpdate::Query(InboundQuery { id: new QueryId, from, kind: QueryKind::Check { key, query } })`. The adapter remembers `QueryId` to `(from, key)` |
+| `Event::CheckDone { from, key, disconnect }` | `InboundQuery { id: the stored QueryId, kind: CheckDone { key, disconnect } }`. The entry is dropped |
+| `Action::CheckReply { query, reply }` | `reply_check(now, from, key, reply)`. Needs `query.answer`. Grammar: `OK [text]`, `NO <reason>`, `MORE <text>`, `AGAIN <text>`. Off-log, so confirmed at once |
+
+A check reaches RustWorld when a `[[registration.check]]` of the signed config names the member, and only while the
+grant holds `query.answer`. If the member is unreachable, the check's `on_unreachable` decides. RustWorld handles the
+`dronecheck` kind only, the check iauthd-c runs for ccontrol's connection limits: the core parses its line
+(`CHECK <nick> <user> <ip> <host> [<certfp>] <account|*> :<realname>`, the fingerprint only for a client with a TLS
+certificate) into a `RegCheck`. Other kinds are not for RustWorld: a `verify` check (`VERIFY …`), a `custom` kind's
+own template, or any line it cannot parse, is answered `OK` by the core (fail-open) with a WARN, so a network that
+routes one to the member by mistake never holds registrations on it.
+
+**SASL is refused.** If the grant has `sasl.answer`, RustWorld stops with the error
+`sasl.answer is not supported by RustWorld`:
+
+- SASL query frames are relayed hop by hop and every member on the path can read them, so a PLAIN password would cross
+  the members between the asking server and the service. ircu3 does not yet route queries to their target only.
+- Multi-round SASL is not implemented in ircu3 either.
+
+The grant is only known once the signed config has applied, so the check runs at `Event::Ready` and again on each
+`Payload::NetworkConfig` hint. On failure the adapter sends `MeshUpdate::Lost { reason }` and stops the runner. If an
+`Event::Sasl` or `SaslAbort` arrives anyway, it is logged at WARN and ignored; the asking server answers `904` after
+its 10 s timeout and fails closed.
+
+**Spam filter events are ignored.** ircu3 sends `Event::Spam` and `Event::SpamDone` only to the member holding
+`sline`, and only that member may answer (`reply_spam`). RustWorld never holds it; should either event arrive, it is
+logged at DEBUG and ignored, and the asking server's hold timeout decides the held message.
+
+## Hot upgrade
+
+RustWorld replaces its process without the network seeing the services leave (see
+[hot-upgrade.md](hot-upgrade.md#hot-upgrade) for operating it and `crates/rustworld/src/upgrade/mod.rs` for the
+protocol). On the ircu3 side it uses:
+
+| Step | ircu3 call | Where |
+|---|---|---|
+| Stop the runner | The commands the core queued before its freeze are handed to the runner first; then `RunnerHandle::stop()`, and `run` returns the `Member`, from which the adapter takes the `ServiceCore` | `Ircu3Status::freeze` (driver task) |
+| Freeze | `ServiceCore::freeze(self, now)` with the runner's clock: the node state, request and session counters, peer addresses, the live-events flag, the links that were up, the submissions not yet confirmed, the clock and the pending timers | same |
+| Serialize | `Frozen::to_bytes()`; the new process reads it with `Frozen::from_bytes()` | `FrozenMember` |
+| Restore | `let clock = frozen.resume_clock(); ServiceCore::restore(frozen, node, clock.now())` on the freshly loaded `[member]` and network config: same incarnation, so the pseudo-users stay; every frozen link is reported down; another identity is refused | `Prepared::restore` (new process), `Ircu3Status::resume` (rollback) |
+| Run again | `Runner::with_clock(core, connector, clock)`: the monotonic time goes on from the freeze, advanced by the wall time since, so the carried timers fire when due. `Event::Ready` comes again, and the adapter sends `Linked` and a `Snapshot` | `Restored::start`, `Ircu3Status::resume` |
+
+The **MeshHandle channels stay open across a freeze**: the driver task owns them and the runner comes and goes. That is
+what makes the rollback cheap: the old process restores its own member in place, from its own `Frozen`, on the same
+channels, and keeps the adapter's state (submissions awaiting their outcome, held actions, open directed messages and
+checks). The core is told `Lost` first (the member has no link until it has redialled) and reseeds on the next
+`Ready`. A new process starts with a fresh adapter: outcomes of submissions in flight at the freeze never arrive there,
+and directed messages and registration checks open at the freeze are not answered (their senders time out).
+
+A freeze that fails once the runner has stopped (the runner task failed, or `ServiceCore::freeze` returned an error)
+leaves no member to restore: the driver tells the core `Lost`, drops the commands it was holding for a resume, and
+stops, closing the update channel; `Ircu3Status::resume` then fails. RustWorld treats that, and a member freeze that
+does not finish within `[upgrade] max_freeze_ms`, as fatal: the old process shuts down instead of rolling back.
+
+- **No link handover.** ircu3 has no library for passing link fds or kTLS state. The member's links drop at the freeze;
+  the restored member redials its hubs once the new process has committed, and must relink within the peers'
+  reachability timeout (`DEFAULT_REACHABILITY_TIMEOUT_MS`, 2 s), or the network sees a services split: the pseudo-users
+  quit on the other side and return when it heals. The runner dials at once on start and retries after `REDIAL_MS`
+  (1 s), so one failed attempt uses half the budget. Only the API's listening socket crosses the process boundary, by
+  `ircu3_platform::send_fds`; RustWorld keeps `unsafe_code = "forbid"`, and every descriptor call (`spawn_with_fd`,
+  `take_inherited_fd`, `send_fds`/`recv_fds`, `pidfd_wait`, `sd_notify`) is `ircu3-platform`'s. It has no
+  `fexecve`/`O_PATH` start nor a pidfd kept from start, so the upgrade binary is checked by path and then started by
+  that path, and the new process opens its predecessor's pidfd by pid only when it needs it (see `upgrade/process.rs`).
+- **A restored member is ready before it has a link.** Its node state says ready, so ircu3 sends `Event::Ready` at
+  once after `restore`, before the runner has redialled a hub. The adapter then holds `Linked` and the `Snapshot` back
+  until a hub link is up and the member is ready (checked on every link-up and every batch of link bytes), so the core
+  never sees a `Linked` that the link watch takes back a second later, and nothing is submitted into a member with no
+  link: ircu3 does not retransmit messages, so one sent then would be lost.
+- **A stopped core cannot be rerun directly.** `RunnerHandle::stop` ends `run` without reporting `link_down` for the
+  live links, and a new `Runner` numbers links from 1 again; so even the rollback goes through `freeze` and `restore`.
+
+## Responsiveness
+
+- **RustWorld counts in every member's watermark W like a zero-vote leaf.** Its acks bound W, so a stalled RustWorld
+  delays finality network-wide. A dead or wedged service is excluded by the buffer-limit `Exclude` like a dead leaf.
+- **The mesh task never waits on the core or on modules.**
+  - `on_event` and `call` closures are synchronous. They do only `try_send` into the bounded `updates` channel
+    (capacity 4096), push to the overflow queue and update maps. They never `.await` the core.
+  - The core never waits on modules: each has a bounded inbox, and a full inbox means a drop and a later resync.
+  - The one O(state) cost on the mesh task is cloning `state()` for each `Live` or `Snapshot`. Changes of one runner
+    drain are batched and cloned once, clones at least 25 ms apart (see [Live state](#live-state)). Any other update
+    flushes the batch first, ignoring that floor, so under a burst of messages interleaved with state changes this
+    degrades to one clone per change.
+- **Upgrade RustWorld before the hubs.** Rules activation never waits for a service: the common version is the minimum
+  over non-service members, and a service built for an older rules version halts on the activated one.
+- **Latency.** Events reach RustWorld as soon as its hub relays them, plus the clone-rate floor of at most 25 ms. The
+  final frontier, a diagnostic, trails by about one beacon interval (`DEFAULT_HEARTBEAT_INTERVAL_MS`, 500 ms). After
+  30 s without activity the beacon backs off to 2 s until activity resumes. During split detection the delay can
+  reach about 6 s. The beacon interval is a node config value and W depends on every member's beacons, so shortening
+  it is a network config change, not a RustWorld one.
+
+## Rules versions
+
+ircu3 has one released rules version. A higher, unreleased one exists only so that rules activation stays exercised,
+and only `allow_unreleased_rules` (test networks only) lets a member advertise it. Readiness does not depend on a rules
+version: `ServiceCore::is_ready()` is `node().ready() && is_service()`, and no user of an earlier incarnation of the
+member is left in the state. The adapter never names a rules number. When
+`[member].max_rules_version` is unset it uses `runnable_max_rules()`. A member that cannot run the version the network
+activates halts.
+
+If a linked member never becomes ready, the usual cause is a missing `[[service]]` grant for it in the applied signed
+config. ircu3 says nothing about this, so the adapter logs a WARN 30 s after the first hub link
+(`workarounds::ready_check`).
+
+The adapter never encodes or signs a network config; it only reads `State::network`. Its tests sign one with
+`NetConfig::sign`.
+
+## Changes from ircu3 `7516063` to `a82a832`
+
+What moved in the service API and the replicated state between the two pins, and how RustWorld follows.
+
+| ircu3 change | RustWorld |
+|---|---|
+| Mesh protocol 2 became 4 (`ircu3_node::frame::PROTOCOL_VERSION`). A peer whose preamble names no version this build speaks is refused | RustWorld links only to networks of ircu3 `a82a832` or later ([operating.md](operating.md#joining-a-real-ircu3-network)) |
+| A gateway member role (`NetRole::Gateway`) hosts the P10 border; the check that a service member is not the P10 border is gone | Server lists name the role `gateway` (`NetIndex`, `mod.debug`) |
+| New log payloads: `HydraIntroduce` (a user introduced as a Hydra session in one event), `P10HandoffDone` (a passed P10 handoff fence lifted) and `Netsplit` (the end of a soft split) | The live-update footprint admits the user's events for `HydraIntroduce` and everything for `P10HandoffDone` and `Netsplit`. None is a service act |
+| Soft split: a `Partition` keeps the users of the servers it cut off as soft users (`State::soft_split`, `State::soft_kills`) until a `Netsplit` removes them or a `Merge` settles them | Their quits reach modules when the `Netsplit` applies, not at the `Partition`; after a heal before the `Netsplit` there are none |
+| `InjectOp::Introduce` has a `hydra` field (an attach token's hash) | Pseudo-users are introduced with `hydra: None` |
+| Every submission gets exactly one `Event::Confirmed`, also when a `Merge` by another member takes its event in; `Event::Unconfirmed` reports an ack timeout (2 s) | `Confirmed` is the outcome; `Unconfirmed` is logged, not an outcome ([Outcomes](#outcomes)) |
+| After a restart `Event::Ready` waits until the previous incarnation's users are gone; meanwhile calls answer `SubmitError::NotReady` | `NotReady` holds the action for a retry instead of refusing it ([Outcomes](#outcomes)) |
+| Remote oper: `Scope::UserOpmode` (`user.opmode`), `ServiceGrant::oper_class`, `ServiceAct::UserOpMode`, `ServiceCore::set_user_opmode` | `Action::UserOpMode` and the `user.opmode` scope ([Mapping](#mapping)) |
+| `ServiceCore::freeze(self, now)`; `Frozen` carries the clock and the pending timers; `Frozen::resume_clock`, `Clock::with_origin` | Used by hot upgrade ([Hot upgrade](#hot-upgrade)) |
+| A first signed network config may have any version from 1 | Nothing to do: the adapter never proposes a config |
+
+## Changes from ircu3 `a82a832` to `e2b7d8f`
+
+| ircu3 change | RustWorld |
+|---|---|
+| Per-act operator class: `ServiceGrant::oper_classes: Vec<String>` replaces `oper_class` (the first is the default; each must be a class of the config; `user.opmode` needs at least one; `ServiceGrant::oper_class_for`). `ServiceAct::UserOpMode` and `ServiceCore::set_user_opmode` take `class: Option<String>` | `UserOpMode::Oper { class }` is passed through instead of refused locally ([Mapping](#mapping)); mod.ccontrol's `auto_op` names a class per oper level. `mod.debug`'s `NETCONFIG scopes` shows `oper_classes` |
+| A user `OPMODE +o` gives `OperGrant::ServiceMember { class, by }`; a later `+o` of the same member re-classes it, any other grant is kept; `-o` of any member removes any grant | The fake mesh applies the same rules. mod.ccontrol tells its own grants from others' by `by` |
+| New refusals: `Refusal::OperClass` is now `operator class not granted` (a class the grant does not list, or the config does not define); a class with `Deoper` or `HideHost` is `Refusal::Malformed` | Outcomes carry the text (`refused: service: operator class not granted`); RustWorld's `UserOpMode` carries a class on `Oper` only, so `Malformed` cannot arise |
+| A message whose sender quits (or whose recipient leaves) in the same batch is delivered (`Node::at_release`) | A temporary pseudo-user's quit follows its lines at once; the 2 s delay is gone ([modules.md](modules.md)) |
+| The replicated state carries every mesh user's P10 numnick (`State::numnicks`, part of the state hash); new config checks for the P10 numerics of members and the Hydra server | Nothing to map. The state encoding differs from builds before it, so a member must run the same ircu3 commit as its network ([operating.md](operating.md#joining-a-real-ircu3-network)) |
+| The harness can route the `verify` and `dronecheck` registration checks to the service member (`IRCU3_SERVICE_CHECKS`) and set the grant's `umodes` and `oper_classes` (`IRCU3_SERVICE_UMODES`, `IRCU3_SERVICE_OPER_CLASS`) | The registration-check API (`Event::Check`, `Event::CheckDone`, `reply_check`) is unchanged. The core now parses the certificate fingerprint ircu3 puts before the account for a client with a TLS certificate (such lines were answered `OK` unparsed before). `VERIFY` lines (the `verify` kind) are not ccontrol's and are still answered `OK` by the core. The milestone runs against a network that routes `dronecheck` to the member and expects a real refusal at registration |
+| Unchanged: the service events, `ServiceCore::freeze(now)`, `Frozen` and its codec, and mesh protocol 4 | Nothing to do |
+
+## Changes from ircu3 `e2b7d8f` to `33ad769`
+
+| ircu3 change | RustWorld |
+|---|---|
+| A pseudo-user may be introduced `+o`: `UserModes::pseudo_oper`, allowed when the grant's `umodes` lists `o` (`GRANTABLE_UMODES` is `oiwdkgRxIc`), else refused (`service: user mode not granted`). Every server shows it as an operator (`User::shows_oper`); it has no operator grant and no privilege | The adapter sets `pseudo_oper` for `o` in a `PseudoSpec`'s `umodes` instead of dropping it; the fake mesh does the same. `rustworld grant` puts `o` in the grant's `umodes` without a warning |
+| `ServiceAct` acts by a pseudo-user: `Payload::ServiceAct` and `InjectOp::ServiceAct` carry `by: Option<SessionId>`; `ServiceCore::pseudo_act(now, by, act)` submits one | Not used: RustWorld's server-sourced acts go through `server_act` (`by: None`) |
+| New scope `channel.join` (`Scope::ChannelJoin`): a pseudo-user's `JOIN` of an existing channel skips bans, `+i`, `+k`, `+l`, `+r` and `+Z` | Known by name (`Scope::ChannelJoin`); no module requests it |
+| A pseudo-user that creates a channel by joining it gets ops | Nothing to map |
+| The encoding of `UserModes` (one more byte) and of `ServiceAct` changed | Hot upgrade and handover across this pin are not supported: restart RustWorld cold when moving to it |
+| Unchanged: the service events, `ServiceCore::freeze(now)`, `Frozen` and its codec, and mesh protocol 4 | Nothing to do |
+
+## Current limitations of `ircu3-service`
+
+Each row is something `ircu3-service` does not offer at the pinned commit, what that means for RustWorld, and how
+RustWorld copes. Each workaround is small and local, so it can be replaced when ircu3 gains the feature. The ones in
+`crates/mesh-ircu3/src/workarounds.rs` are marked.
+
+| Limitation | Effect | RustWorld workaround | Where |
+|---|---|---|---|
+| `Event::Message` carries only the sender's `SessionId`, while `Event::Directed` carries nick, user, host and account as of sending | Modules that check the sender's account (`mod.debug`'s `permit_user`) need it | Reads the sender from the live state at delivery and drops the message if the user is gone. This can race with an account or nick change between sending and delivery | `workarounds::sender_identity` |
+| The mode-string parser (`parse_modes`) is crate-private | `InjectOp::Mode` and `ServiceAct` take `Vec<ModeChange>`. A second parser can drift from ircu3's mode table and argument rules | RustWorld has its own parsers for channel modes and user modes | `mapping.rs` |
+| `run` does not report `link_down` for its links on `stop` | A stopped core cannot be rerun directly | Freeze and restore instead, which reports frozen links down | [Hot upgrade](#hot-upgrade) |
+| A restored `ServiceCore` sends `Event::Ready` before it has a link (its node state is ready) | `Linked` would come before the member can reach anyone, and the link watch would report `Lost` a second later | On `Ready` without a linked peer the adapter waits, and links on the first link-up or link bytes after which it has a hub link and is ready | `member.rs` (`link_when_ready`) |
+| An accepted event that apply turns into a no-op (an earlier event narrowed the grant, a ban or key blocked a `Join`) produces no service event | A module cannot learn why a join or mode change did not happen | Modules read the outcome from the live state, which is RustWorld's model anyway | `Outcome` handling in `member.rs` |
+| `ServiceCore::introduce` picks its own session and drops the `RequestId` | Outcomes of introductions cannot be correlated | `new_session()` plus `submit(InjectOp::Introduce { .. })`, passing the spec's address (`ip_text()`, default `127.0.0.1`) and account, and `introduce`'s defaults for the rest (`tls: false`, `hydra: None`) | `workarounds::introduce` |
+| `state()` returns `&State` | Handing it to another task needs a deep clone, which is O(network size) on the mesh task | Coalesce and clone at most once per runner drain and at most once per 25 ms, logging each clone's duration at DEBUG | `member.rs`, `outbox.rs` |
+| No event when the last hub link drops or returns. The node stays ready when links drop | `MeshUpdate::Lost`, `Linked` and `/readyz` need to know | Polls `linked_peers()` and `is_ready()` on the 1 s tick | `workarounds::link_watch` |
+| No event when a linked member never becomes ready (no `[[service]]` grant in the applied config) | The operator sees nothing | Warns once after 30 s | `workarounds::ready_check` |
+| No operation deletes a G-line record (by design, as ircu2's `GLINE -mask` for a global G-line) | A removed G-line stays in the state, inactive, until its expiry | `GlineRemove` is sent as a deactivation (`active: Some(false)`, nothing else given); modules treat an inactive G-line as removed | `dispatch.rs` |
+| A nick in use is not refused: apply gives the new user a guest nick | RustWorld's core retries a refused introduction with `<nick>_` and needs a refusal to trigger it | Checks the live state with `find_user` first and refuses `nick <nick> is in use`. Two introductions of one nick in flight at once, or a remote user taking it in the same beacon, still end with a guest nick, visible only in the live state | `workarounds::introduce` |
+| `NodeConfig::with_defaults` keeps every own event for the audit (`audit_own_events: true`) | A long-running service grows without bound | Sets it to `false` after parsing | `config::service_config` |
+| The runner hands out a drain's events after the core handled the whole input, so `state()` is already ahead of every `StateChanged` of the drain still to come | A `Live` flushed in the middle of a drain (forced by a message) would carry changes its hints do not name, though `full` is clear | `take_actions` moves each `StateChanged` payload into a queue; a flush takes the hints still queued along, and those events then send nothing. The seed `Snapshot` likewise covers the ones queued behind it | `member.rs` |
+| Server `WALLOPS` honour the hubs' `his.wallops` (on by default): only `+w` operators receive them | A `Wallops` action is confirmed when sent, whoever reads it | Nothing to do; it is hub configuration | |
+| No public in-process test mesh (the pipe `Connector` and hub setup are private to ircu3's tests) | The adapter's tests need a real two-hub mesh | The helpers are copied into `crates/mesh-ircu3/tests` | `tests/support.rs` |
+
+Fixed by `a82a832` and gone from this table: a submission whose event reached the network only through another
+member's `Merge` (a restarted member split off and rejoined) was never confirmed, so its outcome timed out though it
+applied; ircu3 now confirms every submission exactly once and reports a missing ack with `Event::Unconfirmed`. After a
+restart, `Ready` no longer comes while the previous incarnation's pseudo-users still hold their nicks. `Frozen` now
+carries the runner's clock and pending timers.
+
+Known on the ircu3 side and not worked around: rate limits per grant, a `channel.join` override and an older
+`ChannelTs`, service-to-service messages, directed SASL routing, and link fd and kTLS handover as a library.
+
+To raise with ircu3: the pinned commit locks `heapless` 0.7 (through `postcard`), which has open RustSec advisories.
+They are not ignored in `.cargo/audit.toml`, so `cargo audit` reports them until ircu3 moves to a fixed `postcard` and
+`heapless` and the pin follows.
+
+Not covered by the adapter's in-process tests: registration checks end to end (only the refusal of an unknown
+`CheckReply` is, the `Check` and `CheckDone` mapping is unit-tested), and relinking after `Lost`, which needs a hub
+restarted under a new runner.

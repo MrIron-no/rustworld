@@ -1,0 +1,4 @@
+# mod.s3test: server-sourced MODE, OPMODE, CLEARMODE, WALLOPS. Test networks only.
+presence = "stealth"
+stealth_names = ["s3test"]
+permit_user = ["alice"]

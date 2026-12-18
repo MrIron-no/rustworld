@@ -1,0 +1,26 @@
+# mod.cloner for the milestone. `alice` is an irc-up test account (SASL), the one the other modules permit too;
+# operators are not let in, so access does not depend on who has opered by then. The network's grant must allow the
+# scopes `pseudo` and `account.set`, any nick (`*`), the user modes `dikx` (and `o` for the `LOADCLONES -o` check) and
+# `max_pseudo_users` for this instance (1 + max_clones) besides the other modules' pseudo-users
+# (`IRCU3_SERVICE_MAX_PSEUDO_USERS` with irc-up; docs/testing.md).
+nick = "Cloner"
+ident = "cloner"
+host = "cloner.testnet"
+realname = "RustWorld milestone clone loader"
+umodes = "+idk"
+permit_user = ["alice"]
+allow_opers = false
+
+# The clones. The test finds them on the network by their real name (WHO <clonedescription> r): with
+# `LOADCLONES -rx` their hosts are hidden behind their accounts.
+fakehost = ["a.clones.milestone.invalid", "b.clones.milestone.invalid"]
+fakeuser = ["clone", "drone"]
+# Obviously fake accounts, none of them permitted: the clones are logged in to them network-wide.
+fakeaccount = ["rwclonea", "rwcloneb"]
+clonedescription = "rw-milestone-clone"
+clonemode = "+d"
+minnicklength = 5
+maxnicklength = 9
+cloneburstcount = 35
+# The stage has at most 20 at once; the rest is room for CYCLE's replacements.
+max_clones = 24

@@ -1,0 +1,103 @@
+# RustWorld config for the milestone test against a real ircu3 mesh (`just milestone`).
+#
+# This is a template: the test (crates/rustworld/tests/milestone.rs) replaces each placeholder, a NAME between two
+# at signs, at run time and writes the result, with the files in modules/, to a temporary directory. The values come
+# from the output directory of ircu3's `just irc-up` (its service.json), so no machine paths or credentials are
+# committed here. The placeholders:
+#
+#   CERT, KEY       the service member's certificate and key, service.json `cert` and `key`
+#   NETWORK_TOML    the network config the member starts with, service.json `network_toml`
+#   MEMBER_NAME     service member name, service.json `name`
+#   MEMBER_ID       service member id, service.json `id`
+#   ADMIN_PUBKEY    network admin public key, service.json `admin_public_key`
+#   PEERS           one [[member.peer]] table per hub, service.json `hubs`
+#   API_PORT        a free loopback port for the API
+#   TOKEN_HASH      argon2 hash of a token generated for this run
+#   CCONTROL_PG     PostgreSQL URL of the mod.ccontrol database, from RUSTWORLD_MILESTONE_PG
+#
+# The lines between `#@ccontrol:begin` and `#@ccontrol:end` configure mod.ccontrol. The test drops them (with the
+# markers) when RUSTWORLD_MILESTONE_PG is unset or the network's grant lacks the scopes mod.ccontrol needs, and keeps
+# them (without the markers) otherwise. The lines between `#@cloner:begin` and `#@cloner:end` configure mod.cloner
+# the same way: dropped when the network's grant cannot hold its clones (no `pseudo` or `account.set` scope, a nick
+# list without `*`, missing user modes or too few pseudo-users), kept otherwise.
+
+[member]
+backend = "ircu3"
+name = "@MEMBER_NAME@"
+id = @MEMBER_ID@
+cert = "@CERT@"
+key = "@KEY@"
+network_config = "@NETWORK_TOML@"
+network_admin_key = "@ADMIN_PUBKEY@"
+
+@PEERS@
+
+[logging]
+default = "info"
+[[logging.sink]]
+kind = "console"
+format = "text"
+
+[api]
+bind = "127.0.0.1:@API_PORT@"
+[[api.token]]
+name = "milestone"
+hash = "@TOKEN_HASH@"
+modules = ["*", "core"]
+access = "write"
+
+#@ccontrol:begin
+# A shared pool: mod.ccontrol names it as its database (`database = "ccontrol"` in the [core] table of
+# modules/ccontrol.toml) and the audit log uses it too.
+[database.ccontrol]
+url = "@CCONTROL_PG@"
+max_connections = 4
+
+# A test setup: the audit log shares mod.ccontrol's pool (and role), which the daemon warns about. In production give
+# it a dedicated [database.audit] pool whose role has only INSERT and SELECT (docs/audit.md, "A dedicated audit
+# role").
+[audit]
+database = "ccontrol"
+#@ccontrol:end
+
+[upgrade]
+max_freeze_ms = 500
+
+# Stealth diagnostics: debug@<member>.
+[[module]]
+instance = "debug"
+kind = "debug"
+config = "modules/debug.toml"
+
+# The same module as a pseudo-user. Needs the `pseudo` scope and a nick the grant allows.
+[[module]]
+instance = "debugp"
+kind = "debug"
+config = "modules/debugp.toml"
+
+# Server-sourced actions: s3test@<member>. It asks for `broadcast`, which the irc-up grant lacks: the daemon warns at
+# start, and the network refuses BROADCAST.
+[[module]]
+instance = "s3test"
+kind = "s3test"
+config = "modules/s3test.toml"
+
+#@ccontrol:begin
+# mod.ccontrol: the oper services as the pseudo-user UWorld, ANNOUNCE as the temporary user A, logging to its
+# msgchan and limitschan (modules/ccontrol.toml). Needs the network's grant to give the member the scopes it uses and
+# allow the nicks UWorld and A (docs/testing.md, "Testing against a real ircu3 mesh").
+[[module]]
+instance = "ccontrol"
+kind = "ccontrol"
+config = "modules/ccontrol.toml"
+#@ccontrol:end
+
+#@cloner:begin
+# mod.cloner: the pseudo-user Cloner, which loads clones for `alice` (modules/cloner.toml). Needs the network's grant
+# to give the member `pseudo` and `account.set`, any nick (`*`), the user modes `dikx`, and room for 25 more
+# pseudo-users plus the other modules' (docs/testing.md, "Testing against a real ircu3 mesh").
+[[module]]
+instance = "cloner"
+kind = "cloner"
+config = "modules/cloner.toml"
+#@cloner:end

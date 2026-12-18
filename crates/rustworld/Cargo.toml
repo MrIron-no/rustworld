@@ -1,0 +1,46 @@
+[package]
+name = "rustworld"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "rustworld"
+path = "src/main.rs"
+
+[dependencies]
+rustworld-mesh.workspace = true
+rustworld-mesh-ircu3.workspace = true
+rustworld-log.workspace = true
+rustworld-core.workspace = true
+rustworld-db.workspace = true
+rustworld-api.workspace = true
+rustworld-metrics.workspace = true
+rustworld-mod-debug.workspace = true
+rustworld-mod-s3test.workspace = true
+rustworld-mod-ccontrol.workspace = true
+rustworld-mod-cloner.workspace = true
+ircu3-platform.workspace = true
+clap.workspace = true
+blake3.workspace = true
+rmp-serde.workspace = true
+thiserror.workspace = true
+rustworld-util.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+argon2.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+rustworld-mesh = { workspace = true, features = ["testkit"] }
+ircu3-core.workspace = true
+sqlx.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+# mod.debug, the diagnostics module (docs/mod/debug.md). Unknown keys are errors.
+
+# stealth: reachable as <name>@<member name> for each name below, with no user on the network.
+# pseudo: a user with a nick; needs the `pseudo` scope in the network's grant (the module asks for it), plus the
+# pseudo-user keys (nick, ident, host, realname, umodes, channels) documented in docs/config.md.
+presence = "stealth"
+
+# Names reachable as name@<member name>, so here: /msg debug@<member name> SERVERS
+stealth_names = ["debug"]
+
+# Accounts (logged-in IRC account names, not nicks) allowed to give commands, compared case-insensitively. Everyone
+# else is ignored silently. Empty means nobody. These accounts can also use STATUS, REHASH, SHUTDOWN, DBSTATUS and
+# LOGLEVEL <target> <level> (mod.debug has core control), so they can stop the daemon: keep this list short.
+# This is the only key that changes on `rustworld ctl reload-config debug`.
+permit_user = ["<operator account name>"]

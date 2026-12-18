@@ -1,0 +1,239 @@
+//! The commands of mod.cloner, with GNUWorld's replies.
+//!
+//! A command is the first word of the message, compared ASCII case-insensitively; an unknown one is ignored, as in
+//! GNUWorld. Every reply is a NOTICE from the module's pseudo-user. The commands read the state the message came with
+//! and act through a [`Net`]: in the module a [`CtxNet`] over its `Ctx`.
+//!
+//! LOADCLONES only queues the clones and JOIN `-d` and CYCLE only store their settings: the module's timers introduce,
+//! join and cycle the clones from [`Clones`].
+
+mod act;
+pub mod clones;
+mod help;
+mod load;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_bulk;
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use rustworld_core::{Ctx, Scope};
+use rustworld_mesh::{Action, InboundMessage, SessionId, Source, State};
+use rustworld_util::command::Tokens;
+use rustworld_util::join::JoinRefusal;
+
+pub use crate::commands::act::{join_clones, join_one};
+pub use crate::commands::clones::{
+    CloneSettings, Clones, Cycle, DelayedJoin, Followed, MAX_RETRIES, Reconciled,
+};
+pub use crate::commands::load::{grant_umodes, room};
+
+/// What a command needs of the network: the state, the module's grant, replies to the sender, and acting as its
+/// clones.
+pub trait Net {
+    /// The state the command reads.
+    fn state(&self) -> &State;
+    /// The scopes granted to the module.
+    fn granted(&self) -> &BTreeSet<Scope>;
+    /// The name of RustWorld's member in the network config.
+    fn member_name(&self) -> &str;
+    /// How many more pool users the network grant allows now, counting the users on their way of every module
+    /// ([`rustworld_core::Ctx::pool_fit`]); 0 without a grant.
+    fn pool_fit(&self) -> usize;
+    /// Sends `text` to the sender as a NOTICE.
+    fn reply(&mut self, text: &str);
+    /// Submits `action` (a clone joining, parting or speaking); false when it was not accepted.
+    fn act(&mut self, action: Action) -> bool;
+    /// Quits clone `session` with `reason`; false when the core did not take the request.
+    fn quit(&mut self, session: SessionId, reason: &str) -> bool;
+    /// Submits `actions` (clones joining, parting or speaking, one each) as one batch, paced so that the host's queue
+    /// takes them a few at a time; returns how many were taken. By default each goes through [`Net::act`].
+    fn act_all(&mut self, actions: Vec<Action>) -> usize {
+        actions.into_iter().filter(|a| self.act(a.clone())).count()
+    }
+    /// Quits the clones `sessions` with `reason` as one request; returns the sessions whose quit the core took. By
+    /// default each goes through [`Net::quit`].
+    fn quit_all(&mut self, sessions: Vec<SessionId>, reason: &str) -> Vec<SessionId> {
+        sessions
+            .into_iter()
+            .filter(|s| self.quit(*s, reason))
+            .collect()
+    }
+    /// The module's own pseudo-user, if it is on the network.
+    fn own_session(&self) -> Option<SessionId> {
+        None
+    }
+    /// A clone's join was skipped because the channel's join rules refuse it; counted in the module's metrics.
+    fn join_skipped(&mut self, _refusal: &JoinRefusal) {}
+}
+
+/// How many actions of a batch ([`Net::act_all`]) the host sends per [`BULK_INTERVAL`].
+pub const BULK_BURST: u32 = 256;
+
+/// The pause between two bursts of a batch.
+pub const BULK_INTERVAL: Duration = rustworld_core::MIN_PACED_INTERVAL;
+
+/// The clone `action` is taken as: the session joining, parting or speaking.
+fn actor(action: &Action) -> Option<SessionId> {
+    match action {
+        Action::Join { session, .. } | Action::Part { session, .. } => Some(*session),
+        Action::Message {
+            source: Source::Pseudo(session),
+            ..
+        } => Some(*session),
+        _ => None,
+    }
+}
+
+/// A [`Net`] over the module's context, answering `msg` and reading `state`.
+pub struct CtxNet<'a> {
+    /// The module's context.
+    pub ctx: &'a Ctx,
+    /// The command being answered; `None` for the timer's work, which answers no one (a reply is only logged).
+    pub msg: Option<&'a InboundMessage>,
+    /// The state the command came with.
+    pub state: &'a State,
+}
+
+impl Net for CtxNet<'_> {
+    fn state(&self) -> &State {
+        self.state
+    }
+
+    fn granted(&self) -> &BTreeSet<Scope> {
+        self.ctx.granted()
+    }
+
+    fn member_name(&self) -> &str {
+        self.ctx.member_name()
+    }
+
+    fn pool_fit(&self) -> usize {
+        self.ctx.pool_fit()
+    }
+
+    fn reply(&mut self, text: &str) {
+        let Some(msg) = self.msg else {
+            tracing::debug!(instance = %self.ctx.instance(), "no one to reply to: {text}");
+            return;
+        };
+        if let Err(e) = self.ctx.reply(msg, text) {
+            tracing::warn!(instance = %self.ctx.instance(), "reply to {} failed: {e}", msg.from_nick);
+        }
+    }
+
+    fn act(&mut self, action: Action) -> bool {
+        match self.ctx.submit(action) {
+            Ok(_) => true,
+            Err(e) => {
+                tracing::debug!(instance = %self.ctx.instance(), "clone action refused: {e}");
+                false
+            }
+        }
+    }
+
+    fn quit(&mut self, session: SessionId, reason: &str) -> bool {
+        match self.ctx.quit_user(session, reason) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!(instance = %self.ctx.instance(), "quitting clone {session} failed: {e}");
+                false
+            }
+        }
+    }
+
+    /// A paced batch ([`Ctx::submit_paced`]): one request to the host, sent [`BULK_BURST`] per [`BULK_INTERVAL`].
+    /// An action of a clone the core no longer holds is left out, so it does not refuse the whole batch.
+    fn act_all(&mut self, actions: Vec<Action>) -> usize {
+        let owned: BTreeSet<SessionId> = self.ctx.pool_users().into_iter().collect();
+        let actions: Vec<Action> = actions
+            .into_iter()
+            .filter(|a| actor(a).is_some_and(|s| owned.contains(&s)))
+            .collect();
+        if actions.is_empty() {
+            return 0;
+        }
+        let n = actions.len();
+        match self.ctx.submit_paced(actions, BULK_BURST, BULK_INTERVAL) {
+            Ok(_) => n,
+            Err(e) => {
+                tracing::warn!(instance = %self.ctx.instance(), "{n} clone actions refused: {e}");
+                0
+            }
+        }
+    }
+
+    /// One request for every quit ([`Ctx::quit_users`]); a clone the core no longer holds is left out.
+    fn quit_all(&mut self, sessions: Vec<SessionId>, reason: &str) -> Vec<SessionId> {
+        let owned: BTreeSet<SessionId> = self.ctx.pool_users().into_iter().collect();
+        let sessions: Vec<SessionId> = sessions.into_iter().filter(|s| owned.contains(s)).collect();
+        if sessions.is_empty() {
+            return sessions;
+        }
+        match self.ctx.quit_users(sessions.clone(), reason) {
+            Ok(()) => sessions,
+            Err(e) => {
+                tracing::warn!(instance = %self.ctx.instance(), "quitting {} clones failed: {e}", sessions.len());
+                Vec::new()
+            }
+        }
+    }
+
+    fn own_session(&self) -> Option<SessionId> {
+        self.ctx.my_pseudo()
+    }
+
+    fn join_skipped(&mut self, refusal: &JoinRefusal) {
+        crate::metrics::join_skipped(self.ctx, refusal);
+    }
+}
+
+/// Runs the command `text` from a permitted sender against `clones`; `max_clones` bounds LOADCLONES.
+pub fn run(clones: &mut Clones, max_clones: u16, net: &mut dyn Net, text: &str) {
+    let st = Tokens::new(text);
+    let Some(command) = st.upper(0) else {
+        return;
+    };
+    match command.as_str() {
+        "SHOWCOMMANDS" => help::showcommands(net),
+        "HELP" => help::help(net, st.upper(1).as_deref().unwrap_or_default()),
+        "LOADCLONES" => load::loadclones(clones, max_clones, net, &command, &st),
+        "CYCLE" => load::cycle(clones, net, &command, &st),
+        "JOIN" => act::join(clones, net, &command, &st),
+        "PART" => act::part(clones, net, &command, &st),
+        "KILLALL" | "QUITALL" => act::killall(clones, net, &st),
+        "QUIT" => act::quit(clones, net, &command, &st),
+        "SAYALL" | "MSGALL" => act::say(clones, net, &command, &st, act::Say::Message),
+        "ACTALL" | "DOALL" | "DESCRIBEALL" => {
+            act::say(clones, net, &command, &st, act::Say::Action)
+        }
+        "NOTICEALL" => act::say(clones, net, &command, &st, act::Say::Notice),
+        _ => {}
+    }
+}
+
+/// `name` with a leading `#` added when it has none (GNUWorld's `withChannelPrefix`).
+pub fn with_channel_prefix(name: &str) -> String {
+    if name.starts_with('#') {
+        name.to_owned()
+    } else {
+        format!("#{name}")
+    }
+}
+
+/// The count in `s`, which [`is_numeric`](rustworld_util::command::is_numeric) accepted. Only overflow fails to
+/// parse; it reads as `usize::MAX`, more than any clone list or grant holds.
+fn digits(s: &str) -> usize {
+    s.parse().unwrap_or(usize::MAX)
+}
+
+/// `action` as a CTCP ACTION (`/me`).
+pub fn action_text(action: &str) -> String {
+    if action.is_empty() {
+        "\u{1}ACTION\u{1}".to_owned()
+    } else {
+        format!("\u{1}ACTION {action}\u{1}")
+    }
+}

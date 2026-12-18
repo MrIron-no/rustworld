@@ -1,0 +1,40 @@
+# mod.cloner instance config (kind = "cloner"). Loads clones (users on RustWorld's own member) for load and behaviour
+# tests; see docs/mod/cloner.md. Test and development only: never enable it on a production network.
+# Unknown keys are errors. Only `permit_user` and `allow_opers` change on `reload-config`; the rest needs a module reload.
+
+# The module's own pseudo-user, which receives the commands.
+nick = "Cloner"                         # nickname
+ident = "Cloner"                        # ident
+host = "undernet.org"                   # hostname; set your own
+realname = "I am the clone man!"        # real name
+umodes = "+idk"                         # user modes: empty, or + followed by letters from i k d w g I o
+
+# Who may use it: the accounts in permit_user (compared case-insensitively), and IRC operators if allow_opers is true.
+permit_user = ["mriron"]
+allow_opers = true                     # with true, any IRC operator can load clones, `-k` (unkickable) ones too; set false unless all opers are trusted
+
+# The clones. Each takes a random nick and an ident, host and (with LOADCLONES -r) account from these lists.
+fakehost = [                            # hosts; at least one
+    "this.is.a.fake.host.com",
+    "clone.fbi.gov",
+    "i.hacked.cia.gov",
+    "88.99.26.152",
+    "232.87.248.12",
+    "d262:7591:409c:8d47:7f21:b957:a592:71bb",
+]
+fakeuser = ["bill", "hillary", "george", "lincoln", "kennedy", "obama"]  # idents; at least one
+# Accounts (names only, at most 12 characters); at least one, none of them in permit_user. A clone loaded with -r is
+# logged in to one of these network-wide: every service that trusts accounts sees a real login, so keep the names
+# obviously fake and never use a registered account's name.
+fakeaccount = ["rwclone1", "rwclone2", "rwclone3", "rwclone4"]
+clonedescription = "This is a clone, this is only a clone..."           # real name of every clone
+clonemode = "+d"                        # user modes of every clone
+minnicklength = 5                       # shortest random nick (at least 1)
+maxnicklength = 9                       # longest random nick (more than minnicklength, at most 15)
+cloneburstcount = 35                    # clones introduced per burst (at least 1)
+max_clones = 100                        # most clones at once, 1 to 4096; the network grant needs room for them
+# GNUWorld's fakeservername and fakeserverdescription are refused: clones are users of RustWorld's own server.
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md). Every key is optional.
+# [core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)

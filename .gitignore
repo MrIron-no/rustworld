@@ -1,0 +1,7 @@
+# Cargo build output.
+/target
+# Log files, including the example config's file sink (`rustworld.log`, rotated as `rustworld.log.<date>`).
+*.log
+# Local tooling state, not part of the project.
+/.claude/
+rustworld.log*

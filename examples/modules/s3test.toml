@@ -1,0 +1,9 @@
+# mod.s3test instance config (kind = "s3test"). Exercises server-sourced actions (MODE, OPMODE, CLEARMODE, WALLOPS).
+# Test and development only: never enable it on a production network.
+presence = "stealth"                    # stealth only; any other value is an error
+stealth_names = ["s3test"]              # names reachable as name@<member name>
+permit_user = ["mriron"]                # accounts allowed to give commands, compared case-insensitively
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md). Every key is optional.
+# [core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)

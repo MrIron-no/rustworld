@@ -1,0 +1,16 @@
+# mod.debug instance config (kind = "debug"). Diagnostics commands for network operators; see docs/mod/debug.md.
+# Unknown keys are errors. Only `permit_user` changes on `reload-config`; the rest needs a module reload.
+presence = "stealth"                    # stealth: reachable as name@<member name>, no user on the network | pseudo: a user with a nick
+stealth_names = ["debug"]               # names reachable as name@<member> (stealth only); each must be claimed by one instance
+# The keys below apply when presence = "pseudo" (the module then asks for the `pseudo` scope, which the network must grant) and are ignored otherwise.
+nick = "debug"                          # nickname; required when presence = "pseudo"
+ident = "debug"                         # ident of the pseudo-user (default: the nick)
+host = "uworld.undernet.org"            # hostname of the pseudo-user; set your own
+realname = "RustWorld debug"            # real name of the pseudo-user
+umodes = "+ik"                          # user modes of the pseudo-user: empty, or + followed by letters from i k d w g I o
+channels = []                           # channels the pseudo-user joins, e.g. ["#rw-log"]; the first gets "Network config changed" notices
+permit_user = ["mriron", "admin2"]      # accounts allowed to give commands, compared case-insensitively; empty means nobody
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md). Every key is optional.
+# [core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)

@@ -1,0 +1,72 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-2.0-or-later"
+
+[workspace.dependencies]
+# Workspace crates.
+rustworld-mesh = { path = "crates/mesh" }
+rustworld-log = { path = "crates/log" }
+rustworld-core = { path = "crates/core" }
+rustworld-db = { path = "crates/db" }
+rustworld-api = { path = "crates/api" }
+rustworld-mod-debug = { path = "crates/mod-debug" }
+rustworld-mod-s3test = { path = "crates/mod-s3test" }
+rustworld-mod-ccontrol = { path = "crates/mod-ccontrol" }
+rustworld-mod-cloner = { path = "crates/mod-cloner" }
+rustworld-mesh-ircu3 = { path = "crates/mesh-ircu3" }
+rustworld-util = { path = "crates/util" }
+rustworld-metrics = { path = "crates/metrics" }
+
+# ircu3 service crates, fetched from the ircu3 repository and pinned to one commit (`rev`) so builds are
+# reproducible and do not change when ircu3 moves on. The five entries must share the same URL and `rev`.
+# Move the pin deliberately, and re-run the adapter tests (`crates/mesh-ircu3`) when you do.
+#
+# To build against a local ircu3 checkout instead (for example while changing both projects), add an untracked
+# `.cargo/config.toml` with a patch section; see "Building" in README.md.
+ircu3-core = { git = "https://github.com/MrIron-no/ircu3", rev = "33ad769c38d5097909ad23291550ad5ed951a483" }
+ircu3-node = { git = "https://github.com/MrIron-no/ircu3", rev = "33ad769c38d5097909ad23291550ad5ed951a483" }
+ircu3-irc = { git = "https://github.com/MrIron-no/ircu3", rev = "33ad769c38d5097909ad23291550ad5ed951a483" }
+ircu3-service = { git = "https://github.com/MrIron-no/ircu3", rev = "33ad769c38d5097909ad23291550ad5ed951a483" }
+# Descriptor passing, spawning with an inherited descriptor, pidfd and sd_notify for hot upgrade: all the unsafe OS
+# calls live there, so RustWorld keeps `unsafe_code = "forbid"`.
+ircu3-platform = { git = "https://github.com/MrIron-no/ircu3", rev = "33ad769c38d5097909ad23291550ad5ed951a483" }
+
+# External crates.
+tokio = { version = "1.54.2", features = ["full"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json", "registry", "fmt"] }
+tracing-appender = "0.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+rmp-serde = "1.3.1"
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+axum = "0.8.9"
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+argon2 = "0.6.0"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate"] }
+proptest = "1.12.0"
+futures = "0.3.34"
+clap = { version = "4", features = ["derive", "env"] }
+tower = "0.5"
+http-body-util = "0.1"
+blake3 = "1.8.9"
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rcgen = "0.14.12"
+prometheus-client = "0.26"
+rand = { version = "0.10.5", default-features = false, features = ["std", "std_rng"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"

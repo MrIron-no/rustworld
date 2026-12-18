@@ -1,0 +1,59 @@
+# mod.ccontrol, the oper services ported from GNUWorld (docs/mod/ccontrol.md). Unknown keys are errors.
+# No key changes on `rustworld ctl reload-config ccontrol`: reload (unload and load) the instance instead.
+# Durations are strings: "90" (seconds), "5m", "1h30m", "2d".
+
+# The pseudo-user. The network's grant must give the member the `pseudo` scope with a `nicks` pattern allowing this
+# nick (and `announce_nick` below), and the other scopes mod.ccontrol uses (docs/mod/ccontrol.md).
+nick = "<service nick, e.g. UWorld>"
+ident = "uworld"
+host = "<pseudo-user hostname, e.g. uworld.example.net>"
+realname = "Oper services"
+umodes = "+iodkw"
+
+# The oper channels the pseudo-user joins. `msgchan` (one of them) receives the module's log lines, the excesses
+# reported after connect included; `limitschan` (also one of them) the connection-limit refusal reports. The module
+# posts both itself through its pseudo-user (no [[logging.sink]] in rustworld.toml). An empty limitschan turns those
+# reports off.
+# All three are for IRC operators only: once the pseudo-user is in one it sets +ns there (other modes are kept), and
+# anyone who is not an IRC operator is kicked ("This is now an IRC Operator only channel"), on joining and when the
+# pseudo-user arrives. Network services (+k) and this member's own pseudo-users stay; while the network config does not
+# name this member, nobody is kicked. Needs the `channel.mode` and `channel.kick` scopes.
+channels = ["<oper channel, e.g. #opers>"]
+msgchan = "<oper channel, e.g. #opers>"
+limitschan = ""
+
+# Nick of the temporary user ANNOUNCE speaks as. The network's `pseudo` grant must allow it.
+announce_nick = "A"
+
+# Length of a G-line set without a duration. CONFIG -GTime sets the length of the automatic G-lines instead.
+default_gline = "1h"
+# How often ended suspensions, expired G-lines and flood ignores are cleared.
+maintenance_interval = "60s"
+# Shortest gap between two reports of the same excess (by group and mask) that is not G-lined: a no_gline group's
+# excess, an unidented client, or a user that is not a new connection.
+excess_report_interval = "8h"
+# Whether the IPs a channel G-line hits are logged.
+show_changline_ips = false
+# Appended to the reason of automatic G-lines for excessive connections.
+url_excessive_conn = ""
+
+# On a fresh install: the services account made a CODER on load while there are no opers, so someone can run ADDUSER.
+# Ignored once any oper exists; remove it after the first start.
+# bootstrap_coder = "<your services account>"
+
+# --- What the core handles for this instance (the reserved [core] table, docs/config.md) ---------------------------
+# Changes here take effect when the instance is reloaded (`rustworld ctl reload ccontrol`), not on rehash.
+[core]
+# Bounded inbox capacity (default 1024).
+# inbox = 1024
+
+# The module's own PostgreSQL pool, named "ccontrol" (after the instance) in DBSTATUS and the metrics. Its tables live
+# in the schema `ccontrol`, created on load.
+[core.database]
+url = "postgres://<user>:<password>@<host>/<database>"
+max_connections = 4
+
+# The level cap and rate of its log channels (msgchan and limitschan).
+[core.log]
+level = "info"
+rate = { lines = 5, per_secs = 2, burst = 10 }

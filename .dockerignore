@@ -1,0 +1,7 @@
+# Keep the build context small: the image is built from Cargo.toml, Cargo.lock, .cargo/ and crates/ only.
+target/
+.claude/
+.git/
+tests-output/
+*.log
+rustworld.log*

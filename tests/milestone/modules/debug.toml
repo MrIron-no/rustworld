@@ -1,0 +1,4 @@
+# mod.debug, stealth: reachable as debug@<member>. `alice` is an irc-up test account.
+presence = "stealth"
+stealth_names = ["debug"]
+permit_user = ["alice"]

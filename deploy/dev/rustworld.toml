@@ -1,0 +1,118 @@
+# RustWorld as a service member of an ircu3 network, for the container image (see docs/deployment.md).
+#
+# Copy this directory to the host as /etc/rustworld (it is mounted into the container there), replace every value in
+# angle brackets, and check it with:
+#
+#   docker run --rm -v /srv/rustworld/etc:/etc/rustworld:ro rustworld check-config --config /etc/rustworld/rustworld.toml
+#
+# Every key is described in docs/config.md. Unknown keys are errors.
+
+# --- Who RustWorld is on the mesh ----------------------------------------------------------------------------------
+[member]
+# The real ircu3 backend. ("fake" is an in-process mesh for tests only.)
+backend = "ircu3"
+# The member name. It must match a `[[member]]` with `role = "service"` in the signed network config, and the
+# certificate below must carry it as a subject alternative name (SAN).
+name = "<service member name, e.g. uworld.example.net>"
+# The server id of that member in the network config.
+id = 900
+# The member's TLS certificate (PEM) for mesh links, and its private key. The network config pins the certificate by
+# its SHA-256 (`cert_sha256`). Relative paths resolve against this file's directory.
+cert = "/etc/rustworld/member.crt"
+key = "/etc/rustworld/member.key"
+# The network config (network.toml) that the network admin signed with this member in it, as the network operator
+# hands it out. This is only the starting copy: later signed versions arrive over the mesh and are checked against
+# network_admin_key.
+network_config = "/etc/rustworld/network.toml"
+# The network admin PUBLIC key (64 hex digits) that signs the network config. Without it no signed config is ever
+# accepted and the member never joins.
+network_admin_key = "<64 hex digits: the network admin public key>"
+# true only on a test network that runs an unreleased ircu3 rules version.
+allow_unreleased_rules = false
+# Optional: the highest ircu3 rules version to run. Unset means the highest this build supports.
+# max_rules_version = 1
+
+# The hubs to dial. A service member dials its hubs and nobody dials it. Add one table per hub that the network config
+# lists without an address; `name` is the hub's member name there, `address` its mesh listener as host:port.
+[[member.peer]]
+name = "<hub member name, e.g. hub1.example.net>"
+address = "<hub mesh address, e.g. hub1.example.net:7000>"
+
+# [[member.peer]]
+# name = "<second hub member name>"
+# address = "<second hub mesh address>"
+
+# --- Logging -------------------------------------------------------------------------------------------------------
+# To the console only, so `docker logs` shows everything. For a file sink, put its `path` under /var/lib/rustworld,
+# the writable directory of the image.
+[logging]
+# Level for every target not listed in [logging.targets]: off | error | warn | info | debug | trace.
+default = "info"
+
+[logging.targets]
+# Per-target levels: rustworld::<area> for the core (core, mesh, api, host, db, log), module::<instance> for modules.
+# "rustworld::mesh" = "debug"
+
+[[logging.sink]]
+kind = "console"
+# text for people, json for a log collector.
+format = "text"
+
+# --- HTTP API ------------------------------------------------------------------------------------------------------
+# Used by `rustworld ctl` (run it inside the container with `docker exec`) and by modules' own routes.
+[api]
+# Loopback only: reachable from inside the container, not from the host or the network. To reach it from outside,
+# bind "0.0.0.0:8095", publish the port, and either set tls_cert and tls_key below, or publish it on a private
+# network only (for example `-p 127.0.0.1:8095:8095`). Without TLS, bearer tokens travel in the clear.
+bind = "127.0.0.1:8095"
+# PEM certificate chain and key for HTTPS (TLS 1.3). Both empty means plain HTTP; both must be set or both empty.
+tls_cert = ""
+tls_key = ""
+
+[[api.token]]
+# A label for logs.
+name = "ops"
+# The argon2 hash of the bearer token. This placeholder never matches. Make a hash with:
+#   openssl rand -base64 32 | tee token.txt | docker run --rm -i rustworld hash-token
+hash = "<output of: rustworld hash-token>"
+# Module instances this token may reach. "*" is every module but not the core API; list "core" for `ctl` commands.
+modules = ["*", "core"]
+# read: GET and HEAD only. write: every method, including shutdown and module (un)loading.
+access = "write"
+
+# --- Metrics -------------------------------------------------------------------------------------------------------
+# Optional Prometheus metrics: plain HTTP serving GET /metrics only, never the API. To scrape from outside the
+# container, bind "0.0.0.0:9095" and publish the port on a private interface only (for example
+# `-p 10.0.0.5:9095:9095`), firewall it to the Prometheus server, or set token_hash (or all of these).
+# [metrics]
+# bind = "127.0.0.1:9095"
+# token_hash = "<output of: rustworld hash-token>"
+
+# --- Hot upgrade ---------------------------------------------------------------------------------------------------
+# Optional. `rustworld ctl upgrade` (or SIGUSR2) starts `binary` (default: the running binary) and hands the process
+# over to it; an upgrade that is not ready within max_freeze_ms of the freeze is rolled back.
+[upgrade]
+max_freeze_ms = 500
+
+# --- Modules -------------------------------------------------------------------------------------------------------
+# mod.debug with a stealth presence: reachable as debug@<member name>, with no user on the network.
+[[module]]
+# Unique instance name; also the API prefix (/api/debug) and the log target (module::debug).
+instance = "debug"
+# The module type compiled into the binary.
+kind = "debug"
+# The instance's own file, relative to this file's directory. Everything else about the instance is there, or
+# declared by the module itself: a stealth mod.debug asks for the `server.notice` scope (replies as server NOTICEs),
+# a pseudo-user one (presence = "pseudo") for `pseudo` too, and it has core control (STATUS, REHASH, SHUTDOWN,
+# LOGLEVEL <target> <level>, DBSTATUS). The signed network config must grant the member the scopes its modules use in
+# its [[service]] entry, or ircu3 refuses the actions; the daemon warns at start about any the grant lacks.
+config = "modules/debug.toml"
+
+# mod.ccontrol, the oper services (docs/mod/ccontrol.md). Off by default. To enable it, edit modules/ccontrol.toml
+# (its nick, channels and database are there) and uncomment the instance below. The signed network config must grant
+# the member the scopes mod.ccontrol uses, and `pseudo` with a `nicks` pattern allowing the module's nick and "A".
+#
+# [[module]]
+# instance = "ccontrol"
+# kind = "ccontrol"
+# config = "modules/ccontrol.toml"
