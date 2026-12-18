@@ -101,7 +101,7 @@ What the network operator must add to the signed network config:
 name = "uworld.undernet.org"      # = [member] name; the SAN of RustWorld's certificate
 id = 900                          # = [member] id
 role = "service"                  # votes 0; no address, no client_address
-cert_sha256 = "<64 hex digits>"   # pin of RustWorld's certificate
+cert_sha256 = "<64 hex digits>"   # pin of RustWorld's certificate (or key_sha256: of its public key)
 
 [[link]]                          # to hubs only
 a = "uworld.undernet.org"
@@ -119,12 +119,23 @@ Narrowing a grant later takes effect from that config on; pseudo-users that no l
 
 On the RustWorld side:
 
-1. Create a certificate and key for the member name (a SAN equal to `[member] name`) and give the network operator its
-   SHA-256 pin for `cert_sha256`.
-2. Copy the signed network config to the host, set `network_config` to it.
-3. Set `[member]`: `name`, `id`, `cert`, `key`, `network_config`, `backend = "ircu3"`, and
-   `network_admin_key` (the admin **public** key, 64 hex digits; without it no signed config ever applies).
-4. If the network config gives a hub no address, add a `[[member.peer]]` for it.
+1. Create a certificate and key for the member name (a SAN equal to `[member] name`) and give the network operator a
+   pin of it: `cert_sha256` (SHA-256 of the certificate) or `key_sha256` (SHA-256 of its public key, the
+   SubjectPublicKeyInfo DER; a renewal with the same key keeps it). `ircd pin <cert.pem>` prints both.
+2. Choose where the network config comes from (see [config.md](config.md#member-required)):
+   - **From a seed** (recommended): set `network_admin_key` (the admin **public** key, 64 hex digits),
+     `network_cache` (a file in an existing, writable directory) and a `[[member.seed]]` with the mesh `address` of each running
+     member to fetch from. Nothing is copied to the host: at its first start RustWorld fetches the signed config from a
+     seed, verifies it against `network_admin_key` (it must list this member as a service with its id and
+     certificate, and the seed's certificate must be pinned in it) and writes it to `network_cache`, retrying until a
+     seed answers with such a config. Later starts, and the new process of a hot upgrade, read the cache and contact
+     no seed; while it runs, RustWorld keeps the cache at the config the network applies. Delete the cache to fetch afresh (for example after the admin key
+     changed).
+   - **From a copy**: copy the signed network config to the host and set `network_config` to it, and
+     `network_admin_key` (without it no signed config ever applies).
+3. Set the rest of `[member]`: `name`, `id`, `cert`, `key`, `backend = "ircu3"`.
+4. If the network config gives a hub no address, add a `[[member.peer]]` for it (each seed is dialled as the hub it
+   authenticated as).
 5. Add a `[[module]]` entry (`instance`, `kind`, `config`) for each module to run, and set up its own file, database
    and log channels included ([config.md](config.md#module-any-number)). Each module asks for the scopes it needs
    ([config.md](config.md#module-files) lists them per module): the grant must give them. `rustworld grant` prints the

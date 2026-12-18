@@ -60,8 +60,8 @@ A patch replaces the git source, so the pin no longer holds by itself. The build
 at the pinned commit and stops with an error if it is not:
 
 ```
-error: the ircu3 context is at 74f3d6f... (--build-arg IRCU3_REV), but Cargo.toml pins 33ad769c.... Check out the
-pinned commit (git -C <ircu3> checkout 33ad769c...), or pass --build-arg IRCU3_ALLOW_REV_MISMATCH=1 for a development build
+error: the ircu3 context is at 74f3d6f... (--build-arg IRCU3_REV), but Cargo.toml pins 1426d618.... Check out the
+pinned commit (git -C <ircu3> checkout 1426d618...), or pass --build-arg IRCU3_ALLOW_REV_MISMATCH=1 for a development build
 ```
 
 How the build learns the commit of the context, first match wins:
@@ -112,6 +112,9 @@ repository with `could not read Username for 'https://github.com'`.
 - The Cargo registry and git cache are BuildKit cache mounts, so a rebuild downloads nothing it already has
   (`docker builder prune` removes them). The compile itself always starts from a clean target directory, so an image
   never reuses ircu3 code compiled from another checkout; when nothing changed, Docker's layer cache skips it.
+- `--build-arg CARGO_BUILD_JOBS=2` caps the compile jobs on a small build host; unset, cargo uses every CPU.
+- The builder and the runtime image must have the same glibc: with `RUST_IMAGE=rust:1-trixie` pass
+  `RUNTIME_IMAGE=debian:trixie-slim` too.
 - Tag images by what they contain, for example `rustworld:$(git rev-parse --short HEAD)`, so a running container
   can be traced back to a RustWorld commit and, through its `Cargo.toml`, to an ircu3 commit.
 
@@ -125,19 +128,30 @@ mounted as `/etc/rustworld`:
 | `rustworld.toml` | `deploy/dev/rustworld.toml`, with the placeholders in angle brackets filled in |
 | `modules/debug.toml` | `deploy/dev/modules/debug.toml`, with your account in `permit_user` |
 | `modules/ccontrol.toml` | Only to run mod.ccontrol: `deploy/dev/modules/ccontrol.toml` with its nick, channels and database URL filled in, and its `[[module]]` entry uncommented in `rustworld.toml` ([mod/ccontrol.md](mod/ccontrol.md#setup)) |
-| `network.toml` | The network config the network admin signed with this member in it, from the network operator. Later versions arrive over the mesh |
+| `network.toml` | Only to start from a copy (`network_config`): the network config the network admin signed with this member in it, from the network operator. Joining from a seed (the template's way) needs no file: the member fetches the config itself |
 | `member.crt`, `member.key` | The member's TLS certificate and key (PEM). The certificate's subject alternative name (SAN) must be the member name |
 | `network_admin_key` | Not a file: the network admin public key (64 hex digits), a value in `rustworld.toml` |
-| Hub addresses | Not a file: one `[[member.peer]]` per hub that the network config lists without an address |
+| Seeds | Not a file: one `[[member.seed]]` with the mesh address of each running member (hub) to fetch the signed network config from |
+| Hub addresses | Not a file: one `[[member.peer]]` per hub that the network config lists without an address (each seed is dialled as the hub it authenticated as) |
 
-A certificate and key for the member name, and the SHA-256 pin the network operator needs for `cert_sha256`:
+The template joins from a seed: at its first start the member fetches the signed network config from a seed, verifies
+it against `network_admin_key` and writes it to `network_cache`, `/var/lib/rustworld/network-cache.json` in the
+writable volume (`/etc/rustworld` is mounted read-only). It retries until a seed answers with a config that lists this
+member, so it can be started before the network operator has rolled the member in. Later starts, and hot upgrades,
+read the cache and contact no seed, so keep the volume. To start from a copy instead, put the signed file at
+`/etc/rustworld/network.toml`, set `network_config` to it, and remove `network_cache` and the seeds.
+
+A certificate and key for the member name, and the pin the network operator needs: `cert_sha256` (SHA-256 of the
+certificate) or `key_sha256` (SHA-256 of its public key, the SubjectPublicKeyInfo DER, which a renewal with the same
+key keeps). `ircd pin member.crt` prints both; with openssl:
 
 ```sh
 NAME=uworld.example.net
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
   -subj "/CN=$NAME" -addext "subjectAltName=DNS:$NAME" \
   -keyout member.key -out member.crt
-openssl x509 -in member.crt -outform der | sha256sum     # give this to the network operator
+openssl x509 -in member.crt -outform der | sha256sum                                     # cert_sha256
+openssl x509 -in member.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum  # key_sha256
 ```
 
 The container runs as uid 10001, which must be able to read the key:
@@ -160,10 +174,13 @@ docker run --rm -v /srv/rustworld/etc:/etc/rustworld:ro rustworld:latest \
   check-config --config /etc/rustworld/rustworld.toml
 ```
 
-`check-config` checks the syntax and schema of every file. It does not read the certificate, key or network config,
-and it does not notice a placeholder left in a string value: those are checked when the daemon starts, which then
-stops with a message naming the file, for example
-`error: cannot start the "ircu3" mesh backend: /etc/rustworld/network.toml: No such file or directory`.
+`check-config` checks the syntax and schema of every file, the form of the member name, the admin key and the seed
+addresses, and that the network cache's directory exists and is writable (it creates a probe file there and removes it
+again; the daemon checks the same at start, before it contacts a seed). It contacts no seed and does not read the
+certificate, key, network config or network cache; until the cache exists it notes that the network config is fetched
+at start. It does not notice most placeholders left in a string value: those
+are checked when the daemon starts, which then stops with a message naming the file or key, for example
+`error: cannot start the "ircu3" mesh backend: bootstrap from a seed: /etc/rustworld/member.crt: ...`.
 
 ## The grant the network needs
 
@@ -184,7 +201,7 @@ template's config, a stealth `mod.debug` and nothing else:
 name = "uworld.example.net"         # = [member] name, and the certificate's SAN
 id = 900                            # = [member] id
 role = "service"                    # zero votes; no address, no client_address
-cert_sha256 = "<64 hex digits>"     # the pin printed above
+cert_sha256 = "<64 hex digits>"     # the pin printed above (or key_sha256)
 
 [[link]]                            # one per hub the member dials
 a = "uworld.example.net"
@@ -352,7 +369,11 @@ KillMode=mixed
 Restart=on-failure
 ```
 
-A fresh start sends `READY=1`. In an upgrade the old process, still the main one, sends `MAINPID=<new pid>` right after
+A fresh start sends `READY=1`. A member that joins from a seed and has no network cache yet first waits for a seed,
+which lasts until a seed answers with a config that lists it, possibly long after systemd's start timeout
+(`TimeoutStartSec`, 90 s by default). Meanwhile it sets the unit's status (`STATUS=waiting for a network config from a
+seed`, shown by `systemctl status`) and extends the start timeout every 10 s (`EXTEND_TIMEOUT_USEC`), so systemd does
+not stop the wait. Setting `TimeoutStartSec=infinity` in `[Service]` does the same for every start. In an upgrade the old process, still the main one, sends `MAINPID=<new pid>` right after
 the commit and waits (at most 5 s) until the new process says it runs before it exits, so systemd's main pid moves to
 the new process before the old one is gone; `NotifyAccess=main` is enough. The new process then sends `MAINPID` and
 `READY=1` itself. `KillMode=mixed` sends the stop signal to the main pid only, so `systemctl stop` is a graceful

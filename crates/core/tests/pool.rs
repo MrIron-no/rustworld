@@ -306,6 +306,7 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 
 fn user(tag: u64, nick: &str) -> UserSpec {
     UserSpec {
+        tls: true,
         tag,
         nick: nick.into(),
         ident: "clone".into(),

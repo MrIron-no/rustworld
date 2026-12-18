@@ -16,6 +16,7 @@ const MEMBER: &str = "rw.example";
 
 pub(super) fn spec(tag: u64, nick: &str) -> UserSpec {
     UserSpec {
+        tls: true,
         tag,
         nick: nick.into(),
         ident: "clone".into(),

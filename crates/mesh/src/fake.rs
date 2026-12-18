@@ -986,6 +986,7 @@ mod tests {
         let (mut handle, ctl) = fake_with(network()).await;
         let pseudo = |n: u128, nick: &str| {
             Action::Introduce(crate::types::PseudoSpec {
+                tls: true,
                 session: sid(n),
                 nick: nick.into(),
                 ident: "svc".into(),
@@ -1020,6 +1021,7 @@ mod tests {
         let (mut handle, ctl) = fake_with(network()).await;
         let spec = |n: u128, nick: &str, ip: Option<std::net::IpAddr>, account: Option<&str>| {
             Action::Introduce(crate::types::PseudoSpec {
+                tls: true,
                 session: sid(n),
                 nick: nick.into(),
                 ident: "svc".into(),
@@ -1296,7 +1298,8 @@ mod tests {
                 role: ircu3_core::netconfig::NetRole::Service,
                 votes: 0,
                 address: None,
-                cert_sha256: "0".repeat(64),
+                cert_sha256: vec!["0".repeat(64)],
+                key_sha256: Vec::new(),
                 client_address: None,
             }],
             links: vec![],
@@ -1464,6 +1467,7 @@ mod tests {
             &mut handle,
             1,
             Action::Introduce(crate::types::PseudoSpec {
+                tls: true,
                 session: sid(SESSION_BASE),
                 nick: "Mine".into(),
                 ident: "svc".into(),

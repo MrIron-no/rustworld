@@ -24,18 +24,25 @@ RustWorld sees only `Action`, `MeshUpdate` and `MeshCommand`. RustWorld does not
 
 `ServiceConfig` is ircu3's config for a service member, normally read from a `service.toml`. RustWorld keeps its own
 `[member]` table in `rustworld.toml`. The adapter (`crates/mesh-ircu3/src/config.rs`) synthesizes the equivalent
-`service.toml` text, never written to disk, and hands it to `ServiceConfig::parse`. ircu3 therefore validates
-`[member]` exactly as it validates its own file.
+`service.toml` text, so ircu3 validates `[member]` exactly as it validates its own file. With `network_config` the
+text is handed to `ServiceConfig::parse`, never written to disk. Joining from a seed (no `network_config`), ircu3's
+path-based loaders do the work: the text goes to a private temporary file (mode 0600, next to the network cache, with
+a random name), removed when the load is over (after the wait for a seed, if there is one), for
+`ServiceConfig::load_or_bootstrap` at a fresh start (fetch and verify from a seed when there is no cache yet, then load
+the cache) or `ServiceConfig::load` (the cache only: a hot upgrade's new process, which never contacts a seed).
+`check-config` writes no such file: it hands the text to `ServiceConfig::parse` against a stand-in network config that
+lists the member alone, which checks the seed keys, and says whether a fetch is due.
 
 | Step | ircu3 call | From `[member]` |
 |---|---|---|
-| Network config | `config::parse_network` (`[network]`, `[[member]]`, `[[link]]` only) | `network_config` |
+| Network config | `config::parse_network` (`[network]`, `[[member]]`, `[[link]]` only), or the verified network cache | `network_config`, or `network_admin_key`, `network_cache`, `[[member.seed]]` |
 | Node config | `NodeConfig::with_defaults(name, ServerId(id), network)` | `name`, `id` |
 | Rules bound | `node.max_rules_version`; when unset the adapter uses `node.runnable_max_rules()` | `max_rules_version`, `allow_unreleased_rules` |
 | Admin key | `node.admin_key` | `network_admin_key` |
 | Validation | `node.validate()` and the check that the network config lists this name and id with `role = "service"` | |
 | TLS identity | `TlsConnector::load`: TLS 1.3 against the certificate pins of the network config | `cert`, `key` |
-| Hub addresses | `peers`: name to `host:port`, for hubs the network config gives no address | `[[member.peer]]` |
+| Hub addresses | `peers`: name to `host:port`, for hubs the network config gives no address; each verified seed for the member it authenticated as | `[[member.peer]]`, `[[member.seed]]` |
+| Network cache | `ServiceConfig::network_cache()`, given to every runner (`Runner::keep_network_cache`: a fresh start, a resume in place, a restore in a new process) | `network_cache` |
 | Core | `ServiceCore::with_peers(node, peers, Incarnation(now.wall_ms), now)`, then `set_live_events(true)` | |
 
 Two `[member]` keys are easy to miss:

@@ -1,5 +1,7 @@
 //! User pools: batches of users the module owns and acts as (see [`crate::pool`]).
 
+use std::collections::BTreeSet;
+
 use rustworld_mesh::SessionId;
 use rustworld_util::text::sanitize;
 
@@ -91,10 +93,13 @@ impl Ctx {
     /// one request to the host however many there are: the way to quit many at once without filling the host's
     /// queue. Never blocks. Taken whole or refused whole, with nothing sent: [`SpawnError::NotAllowed`] when one of
     /// `sessions` is not one of its landed pool users, [`SpawnError::NotLinked`] while the link is not ready,
-    /// [`SpawnError::Host`] when the host's queue is full or the host is gone. An empty batch does nothing.
+    /// [`SpawnError::Host`] when the host's queue is full or the host is gone. An empty batch does nothing. A session
+    /// listed more than once is sent once, so a batch is never longer than the module's pool.
     /// `PoolEvent::Gone` follows for each once it has left the state.
     pub fn quit_users(&self, sessions: Vec<SessionId>, reason: &str) -> Result<(), SpawnError> {
         let parts = &self.inner.parts;
+        let mut seen = BTreeSet::new();
+        let sessions: Vec<SessionId> = sessions.into_iter().filter(|s| seen.insert(*s)).collect();
         if let Some(session) = sessions
             .iter()
             .find(|s| !parts.pool.owns(&parts.instance, **s))
@@ -142,6 +147,7 @@ mod tests {
 
     fn user(tag: u64, nick: &str) -> UserSpec {
         UserSpec {
+            tls: true,
             tag,
             nick: nick.into(),
             ident: "clone".into(),
@@ -366,6 +372,13 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert_eq!(ctx.quit_users(Vec::new(), "bye"), Ok(()));
         assert!(rx.try_recv().is_err());
+        // A session listed again is sent once, in the order first given.
+        let twice = vec![mine[1], mine[0], mine[1], mine[0], mine[1]];
+        ctx.quit_users(twice, "bye").unwrap();
+        let Ok(HostRequest::QuitPoolUser { sessions, .. }) = rx.try_recv() else {
+            panic!("no quit");
+        };
+        assert_eq!(sessions, [mine[1], mine[0]]);
         pool.set_linked(false);
         assert_eq!(ctx.quit_users(mine, "bye"), Err(SpawnError::NotLinked));
     }

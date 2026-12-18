@@ -40,7 +40,8 @@ pub fn network() -> NetworkConfig {
         id: ServerId(id),
         role,
         address: (role != Role::Service).then(|| format!("{name}:7000")),
-        cert_sha256: format!("{id:0>64}"),
+        cert_sha256: vec![format!("{id:0>64}")],
+        key_sha256: Vec::new(),
         votes: None,
         client_address: None,
     };
@@ -388,7 +389,9 @@ pub fn member_config() -> MemberConfig {
         id: X_ID,
         cert: "x.crt".into(),
         key: "x.key".into(),
-        network_config: "network.toml".into(),
+        network_config: Some("network.toml".into()),
+        network_cache: None,
+        seed: Vec::new(),
         allow_unreleased_rules: false,
         backend: Backend::Ircu3,
         network_admin_key: Some(

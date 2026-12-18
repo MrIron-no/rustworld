@@ -31,7 +31,7 @@ General rules:
 - **Unknown keys are errors** in the core file (every table), in `[logging]`, in the `[core]` table of every module
   file, and in the module files of `mod.debug`, `mod.s3test` and `mod.ccontrol`. The error names the line and column, never the offending text, since that could be a secret.
 - Relative paths: module `config` paths resolve against the directory of `rustworld.toml`. The `[member]` paths
-  (`cert`, `key`, `network_config`) are also resolved against that directory by the ircu3 backend. `[api]` TLS paths
+  (`cert`, `key`, `network_config`, `network_cache`) are also resolved against that directory by the ircu3 backend. `[api]` TLS paths
   are used as written (relative to the working directory), so use absolute paths for them; `[upgrade] binary` must be
   absolute.
 - `SIGHUP` / `REHASH` re-read the files; what applies live is listed per section below.
@@ -42,7 +42,18 @@ Sections: `[member]`, `[logging]`, `[database.<name>]`, `[api]`, `[upgrade]`, `[
 
 ### `[member]` (required)
 
-Who RustWorld is on the mesh.
+Who RustWorld is on the mesh, and where it gets the signed network config. That comes one of two ways:
+
+- **Joining from a seed** (recommended): leave `network_config` out and set `network_admin_key`, `network_cache` and
+  one or more `[[member.seed]]`. At its first start RustWorld fetches the signed network config from a seed (a running
+  member of the network), adopts it only if it is signed under `network_admin_key`, lists this member as
+  `role = "service"` with this `id` and certificate, and the seed's certificate is pinned in it; then it writes it to
+  `network_cache`. Until a seed answers with such a config it retries (1 s, doubling to 30 s), logging each seed's
+  reason at WARN; `SIGTERM` / `SIGINT` stop it meanwhile. Later starts read the cache and contact no seed, so a restart
+  works while the seeds are down. While it runs, RustWorld rewrites the cache whenever the network applies a newer
+  config that still lists it, so the next start pins the members of the config it runs then.
+- **A copied network config**: set `network_config` to the signed `network.toml` the network operator hands out. Then
+  `network_cache` and `[[member.seed]]` are refused (set one or the other).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -50,15 +61,27 @@ Who RustWorld is on the mesh.
 | `id` | integer (u32) | required | Server id. Must match the network config |
 | `cert` | path | required | TLS certificate (PEM) for the mesh |
 | `key` | path | required | Private key of `cert` |
-| `network_config` | path | required | The signed network config (the initial copy; later versions arrive over the mesh) |
+| `network_config` | path | unset | A copy of the signed network config (the initial one; later versions arrive over the mesh). Unset: the member joins from a seed |
+| `network_cache` | path | required without `network_config` | Where the network config fetched from a seed is kept (JSON, written owner-only). RustWorld writes it, so its directory must exist and be writable: in the container, under `/var/lib/rustworld`. The daemon checks that at start, before it contacts a seed, and `check-config` checks it too. A fresh start removes the `.rustworld-service-*.toml` files a killed daemon left there |
+| `[[member.seed]]` | array of tables | none | Without `network_config`: running members to fetch the signed network config from. At least one while `network_cache` does not exist; once it does, they may be left out |
 | `backend` | `"ircu3"` or `"fake"` | `"ircu3"` | Mesh backend. `"fake"` is for tests and development and refuses to start unless the environment has `RUSTWORLD_ALLOW_FAKE=1` |
 | `allow_unreleased_rules` | bool | `false` | `true` only on test networks that run an unreleased ircu3 rules version |
-| `network_admin_key` | string, 64 hex digits | unset | The network admin public key the first signed network config must carry. **Required to become a service member**: without it no signed config ever applies |
+| `network_admin_key` | string, 64 hex digits | unset | The network admin **public** key the signed network configs must carry. Required without `network_config` (the config fetched from a seed is verified against it). With `network_config` it is still **required to become a service member**: without it no signed config ever applies |
 | `max_rules_version` | integer (u16) | unset | Highest rules version to run. Unset means the highest ircu3 can run (unreleased ones only with `allow_unreleased_rules`) |
 | `[[member.peer]]` | array of tables | none | Dial addresses for hubs the network config gives no address |
 
-With `backend = "fake"` the keys `cert`, `key` and `network_config` must still be present (they are required by the
-schema) but are not read.
+With `backend = "fake"` the keys `cert` and `key` must still be present (they are required by the schema), and one of
+the two ways above set, but nothing is read.
+
+`[[member.seed]]`:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `address` | string | The seed's mesh address, `host:port` (an ircd's mesh listener) |
+| `name` | string, optional | The member the seed must authenticate as. Unset: any member whose pin in the fetched config its certificate matches |
+
+Every seed that verified becomes a dial address for the member it authenticated as, unless a `[[member.peer]]` names
+that member.
 
 `[[member.peer]]`:
 
@@ -68,11 +91,15 @@ schema) but are not read.
 | `address` | string | Its mesh address, `host:port` |
 
 A service member dials its hubs and nobody dials it, so every hub the network config lists without an address needs
-a `[[member.peer]]`.
+a `[[member.peer]]` (or a seed that names it).
 
-Validation: the core file only checks the schema. `network_admin_key`, `max_rules_version`, the member's role and id,
-and the certificate are validated by ircu3 when the backend starts (`backend = "ircu3"`); a problem makes startup fail
-with a message naming the key or file. Mesh links use TLS 1.3 against the certificate pins of the network config.
+Validation: the core file checks the schema and that exactly one of the two ways is set, with its keys (the error
+names the key, such as `member.network_cache`). `check-config` also checks the form of `network_admin_key` and of
+the seed addresses as ircu3 does, without contacting a seed, checks that the network cache's directory exists and is
+writable (with a probe file it removes again), and says when the network cache does not exist yet (it is fetched at
+start). `network_admin_key` (with `network_config`), `max_rules_version`, the network cache's
+signatures, the member's role and id, and the certificate are validated by ircu3 when the backend starts
+(`backend = "ircu3"`); a problem makes startup fail with a message naming the key or file. Mesh links use TLS 1.3 against the certificate pins of the network config.
 
 ### `[logging]` (optional)
 

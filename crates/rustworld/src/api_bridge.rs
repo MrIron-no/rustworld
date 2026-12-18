@@ -314,14 +314,12 @@ fn audit_api_error(e: rustworld_core::audit::AuditError) -> ApiError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
-    use std::collections::BTreeSet;
-    use std::path::Path;
 
     use rustworld_core::config;
     use rustworld_core::{Core, Registry, Services, StateSeq};
 
     use super::*;
-    use crate::prepare::{BackendGuard, prepare_mesh};
+    use crate::prepare::{BackendGuard, MeshPrep};
 
     #[test]
     fn audit_read_errors_map_to_api_errors() {
@@ -408,15 +406,10 @@ max_freeze_ms = 500
         )
         .unwrap();
         let loaded = config::load(&path).unwrap();
-        let (mesh, backend) = prepare_mesh(
-            &loaded.core.member,
-            Path::new("."),
-            BTreeSet::new(),
-            Some("1"),
-        )
-        .unwrap()
-        .start()
-        .unwrap();
+        let member = &loaded.core.member;
+        let (mesh, backend) = MeshPrep::Fake(member.name.clone(), member.id)
+            .start()
+            .unwrap();
         (
             Core::start(loaded, mesh, Registry::new(), Services::default()),
             backend,

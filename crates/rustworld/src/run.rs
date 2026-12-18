@@ -6,7 +6,9 @@
 //! 2. Load the config and start logging.
 //! 3. Register the modules compiled into the binary.
 //! 4. Prepare the mesh backend (`[member].backend`: `ircu3`, or `fake` for tests when `RUSTWORLD_ALLOW_FAKE=1`): the
-//!    network config and the TLS identity.
+//!    network config and the TLS identity. A member that joins from a seed needs the network cache's directory to
+//!    exist and be writable (checked first); with no network cache yet it fetches the network config from a seed,
+//!    waiting until one answers; `SIGTERM` or `SIGINT` meanwhile stops the daemon (exit 0).
 //! 5. Connect the databases, if any are configured, and start the audit log writer when `[audit]` names one of them
 //!    (it runs the audit table migration first, retrying while the database cannot be reached; if the migration fails
 //!    permanently it logs an ERROR and audit records are only logged).
@@ -18,7 +20,9 @@
 //! 8. Start the IRC log sink: when `[logging]` has an IRC target, the logger hands lines to a pump task that calls
 //!    [`CoreHandle::post_log_line`]. The core posts them from the named pseudo-user and never waits on a full mesh
 //!    queue, so logging cannot stall the daemon. The pump ends when the core stops accepting lines.
-//! 9. Write the pidfile (`--pidfile`) and tell systemd `READY=1` (when `NOTIFY_SOCKET` is set).
+//! 9. Write the pidfile (`--pidfile`) and tell systemd `READY=1` (when `NOTIFY_SOCKET` is set). While step 4 waits
+//!    for a seed, systemd is told why (`STATUS=`) and its start timeout is extended every
+//!    [`SEED_WAIT_NOTIFY_EVERY`](process::SEED_WAIT_NOTIFY_EVERY).
 //! 10. Wait for a signal, an upgrade request or for the core to stop:
 //!
 //! - `SIGHUP`: [`CoreHandle::rehash`] (core config, logging, module configs).
@@ -56,6 +60,7 @@ use rustworld_core::audit::AuditWriter;
 use rustworld_core::config;
 use rustworld_core::{CoreError, CoreHandle};
 use rustworld_log::LogHandle;
+use rustworld_mesh_ircu3::config::SeedWait;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -88,10 +93,25 @@ pub const STARTED_WAIT: Duration = Duration::from_secs(5);
 
 /// `rustworld check-config`: loads and validates the core config, every enabled module file and `[logging]`. Each
 /// enabled module is built from its file by its kind's factory (which runs no module code beyond parsing the config),
-/// so an unknown kind and the module's own config errors are reported too.
+/// so an unknown kind and the module's own config errors are reported too. A member that joins from a seed has its
+/// seed keys checked as the ircu3 backend checks them, without contacting a seed, and the network cache's directory
+/// checked to exist and be writable (a probe file is created there and removed again); with no network cache yet, a
+/// note says it is fetched at start.
 pub fn check_config(path: &Path) -> anyhow::Result<()> {
     let loaded = config::load(path)?;
     parse_log_config(&loaded.core.logging)?;
+    let member = &loaded.core.member;
+    if member.backend == config::Backend::Ircu3 && member.network_config.is_none() {
+        rustworld_mesh_ircu3::config::check_network_cache_dir(member, &loaded.base_dir)?;
+        let pending = rustworld_mesh_ircu3::config::pending_bootstrap(member, &loaded.base_dir)?;
+        if let Some(cache) = pending {
+            eprintln!(
+                "note: the network cache {} does not exist yet; the network config is fetched from a [[member.seed]] \
+                 when the daemon starts",
+                cache.display()
+            );
+        }
+    }
     let registry = registry();
     let declared = log_channels(&module_manifests(&registry, &loaded));
     let euid = ircu3_platform::effective_uid();
@@ -145,14 +165,37 @@ pub async fn run(path: &Path, pidfile: Option<&Path>) -> anyhow::Result<()> {
     }
 }
 
-/// A fresh start (see the module docs).
+/// A fresh start (see the module docs). A member that joins from a seed and has no network cache yet waits in step 4
+/// until a seed answers; `SIGTERM` or `SIGINT` meanwhile stops the daemon.
 async fn fresh(
     path: &Path,
     pidfile: Option<&Path>,
-    signals: Signals,
+    mut signals: Signals,
     inv: Invocation,
 ) -> anyhow::Result<()> {
-    let mut prepared = prepare(path)?;
+    // Under systemd the wait for a seed keeps extending the start timeout, so it is not cut short.
+    let mut notice = process::SeedWaitNotice::new(process::notify);
+    let mut tick = || notice.tick();
+    let wait = SeedWait {
+        every: process::SEED_WAIT_NOTIFY_EVERY,
+        tick: &mut tick,
+    };
+    // The only await in `prepare` is the wait for a seed, so dropping it on a signal abandons nothing half done.
+    let prepared = tokio::select! {
+        prepared = prepare(path, Some(wait)) => Ok(prepared?),
+        _ = signals.term.recv() => Err("SIGTERM"),
+        _ = signals.int.recv() => Err("SIGINT"),
+    };
+    let mut prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(signal) => {
+            tracing::info!(target: TARGET, signal, "stopped while starting");
+            if let Some(pidfile) = pidfile {
+                write_exit_status(pidfile, true);
+            }
+            return Ok(());
+        }
+    };
     let (mesh, backend) = prepared
         .mesh
         .take()
@@ -178,7 +221,7 @@ async fn fresh(
         process::write_pidfile(path, std::process::id())
             .with_context(|| format!("{}: cannot write the pidfile", path.display()))?;
     }
-    process::notify("READY=1");
+    notice.ready();
     daemon.serve(path, pidfile, signals, inv).await
 }
 
@@ -242,6 +285,16 @@ async fn take_over(
     // The old process already told systemd `MAINPID` (it was the main process then); this repeats it from here.
     process::notify(&format!("MAINPID={}\nREADY=1", std::process::id()));
     daemon.serve(path, pidfile, signals, inv).await
+}
+
+/// Writes the exit status of a daemon that stopped (`ok`: 0, else 1) next to `pidfile` ([`status_file`]); a failure
+/// is logged.
+fn write_exit_status(pidfile: &Path, ok: bool) {
+    let code = if ok { "0" } else { "1" };
+    let file = status_file(pidfile);
+    if let Err(e) = std::fs::write(&file, format!("{code}\n")) {
+        tracing::warn!(target: TARGET, file = %file.display(), error = %e, "cannot write the exit status");
+    }
 }
 
 /// Where a daemon that stopped (not one upgraded away) leaves its exit status: `<pidfile>.status`.
@@ -355,11 +408,7 @@ impl Daemon {
             writer.shutdown(AUDIT_FLUSH_WAIT).await;
         }
         if stopped && let Some(pidfile) = pidfile {
-            let code = if result.is_ok() { "0" } else { "1" };
-            let file = status_file(pidfile);
-            if let Err(e) = std::fs::write(&file, format!("{code}\n")) {
-                tracing::warn!(target: TARGET, file = %file.display(), error = %e, "cannot write the exit status");
-            }
+            write_exit_status(pidfile, result.is_ok());
         }
         drop(self.log);
         result

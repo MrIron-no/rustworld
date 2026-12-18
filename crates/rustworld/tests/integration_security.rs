@@ -508,6 +508,7 @@ async fn pseudo_actions_need_ownership_and_their_own_scopes() {
 
     // Introduce and DirectedReply are core-only: refused even with every scope.
     let intro = Action::Introduce(PseudoSpec {
+        tls: true,
         session: SessionId(1 << 63),
         nick: "NEGMARK".into(),
         ident: "x".into(),

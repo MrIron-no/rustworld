@@ -115,8 +115,8 @@ fn check_config_accepts_the_example() {
     assert!(stdout(&out).contains("config ok"));
 }
 
-/// `check-config` accepts every shipped config (the examples, the container's and the milestone's, its placeholders
-/// filled in) without a warning.
+/// `check-config` accepts every shipped config (the examples, the container's and the milestone's, the placeholders
+/// it checks filled in) without a warning.
 #[test]
 fn check_config_accepts_every_shipped_config_without_warnings() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -144,9 +144,37 @@ fn check_config_accepts_every_shipped_config_without_warnings() {
         )
         .unwrap();
     }
+    // The container's: its member name, admin key and seed address are checked for their form, and the network
+    // cache's directory (the container's volume) must exist and be writable.
+    let dev = temp_dir("dev");
+    std::fs::create_dir_all(dev.join("state")).unwrap();
+    let template = std::fs::read_to_string(root.join("deploy/dev/rustworld.toml")).unwrap();
+    let filled = template
+        .replace(
+            "<service member name, e.g. uworld.example.net>",
+            "uworld.example.net",
+        )
+        .replace(
+            "<64 hex digits: the network admin public key>",
+            &"07".repeat(32),
+        )
+        .replace(
+            "<hub mesh address, e.g. hub1.example.net:7000>",
+            "hub1.example.net:7000",
+        )
+        .replace(
+            "/var/lib/rustworld/network-cache.json",
+            dev.join("state/network-cache.json").to_str().unwrap(),
+        );
+    std::fs::write(dev.join("rustworld.toml"), filled).unwrap();
+    std::fs::create_dir_all(dev.join("modules")).unwrap();
+    for entry in std::fs::read_dir(root.join("deploy/dev/modules")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dev.join("modules").join(entry.file_name())).unwrap();
+    }
     for path in [
         examples().join("rustworld.toml"),
-        root.join("deploy/dev/rustworld.toml"),
+        dev.join("rustworld.toml"),
         milestone.join("rustworld.toml"),
     ] {
         let out = rustworld(&["check-config", "--config", path.to_str().unwrap()])

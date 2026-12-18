@@ -1361,9 +1361,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
+name = "ircu3-bootstrap"
+version = "0.1.0"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
+dependencies = [
+ "anyhow",
+ "hex",
+ "ircu3-core",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
 name = "ircu3-core"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -1376,7 +1394,7 @@ dependencies = [
 [[package]]
 name = "ircu3-irc"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1394,7 +1412,7 @@ dependencies = [
 [[package]]
 name = "ircu3-node"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "ircu3-core",
  "postcard",
@@ -1406,7 +1424,7 @@ dependencies = [
 [[package]]
 name = "ircu3-p10"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "ircu3-core",
  "serde",
@@ -1415,7 +1433,7 @@ dependencies = [
 [[package]]
 name = "ircu3-platform"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "libc",
  "rustls",
@@ -1428,9 +1446,10 @@ dependencies = [
 [[package]]
 name = "ircu3-service"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=33ad769c38d5097909ad23291550ad5ed951a483#33ad769c38d5097909ad23291550ad5ed951a483"
+source = "git+https://github.com/MrIron-no/ircu3?rev=1426d6186cb400e391e5b52ce491c69ba4542f41#1426d6186cb400e391e5b52ce491c69ba4542f41"
 dependencies = [
  "hex",
+ "ircu3-bootstrap",
  "ircu3-core",
  "ircu3-irc",
  "ircu3-node",
@@ -2316,6 +2335,7 @@ dependencies = [
  "clap",
  "ircu3-core",
  "ircu3-platform",
+ "rcgen",
  "reqwest",
  "rmp-serde",
  "rustworld-api",
@@ -2435,6 +2455,7 @@ dependencies = [
  "ircu3-irc",
  "ircu3-node",
  "ircu3-service",
+ "rcgen",
  "rustworld-core",
  "rustworld-mesh",
  "thiserror",

@@ -161,7 +161,8 @@ member), the module's own pseudo-user, or one of its clones.
 - **PART's reason** comes after the optional count: `PART <#channel> [# of clones] [reason]`.
 - **The SAYALL family refuses** services, the module's own clones and `+k` users as nick targets: the clones are logged
   in to accounts, and a service that trusts accounts would take their messages for the account owners'.
-- **Bulk actions are paced:** 256 per 100 ms.
+- **Bulk actions are paced:** 256 per 100 ms, and the module's batches go one after the other, so several bulk
+  commands in a row do not add up to a faster rate.
 - **Refused clones are retried.** A clone the core refuses (a nick in use, say) is queued again, twice at most, then
   dropped. The refusals are logged at WARN, once per second.
 - **QUIT `n` quits fewer** when some of the first `n` clones are no longer the core's, and the reply counts the ones

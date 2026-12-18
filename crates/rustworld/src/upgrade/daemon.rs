@@ -308,7 +308,11 @@ impl Incoming {
 
 impl Taker for Incoming {
     async fn prepare(&mut self, offer: &Offer) -> Result<(), String> {
-        let prepared = prepare::prepare(&self.path).map_err(|e| format!("{e:#}"))?;
+        // A successor never fetches the network config from a seed: the process it takes over from keeps the network
+        // cache of a member that joins from one.
+        let prepared = prepare::prepare(&self.path, None)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
         let member = &prepared.loaded.core.member;
         if (member.name.as_str(), member.id) != (offer.member.as_str(), offer.member_id) {
             return Err(format!(

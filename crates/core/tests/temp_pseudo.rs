@@ -300,6 +300,7 @@ async fn free_nick_introduces_sends_in_order_quits_and_reports_ok() {
     assert_eq!(
         actions(&fake),
         [Action::Introduce(PseudoSpec {
+            tls: true,
             session: TEMP,
             nick: "A".into(),
             ident: "announce".into(),

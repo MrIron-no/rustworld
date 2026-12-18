@@ -61,12 +61,18 @@ pub fn serverinfo_lines(state: &State, pattern: &str) -> Result<Vec<String>, Not
     ))
 }
 
-/// One member in full: `<name> id <id> role <r> votes <v> address <addr|-> client_address <addr|-> cert <16 hex>…
-/// users <n> <linked|split>`.
+/// One member in full: `<name> id <id> role <r> votes <v> address <addr|-> client_address <addr|-> cert <pins>
+/// [key <pins>] users <n> <linked|split>`, where `<pins>` is the first pin's first 16 hex digits and `…`, then `+<n>`
+/// for the others (`cert -` for a member pinned by key only; `key` only when it has key pins).
 pub fn member_line(state: &State, m: &NetMember, counts: &BTreeMap<ServerId, usize>) -> String {
-    let cert: String = m.cert_sha256.chars().take(16).collect();
+    let cert = pins(&m.cert_sha256);
+    let key = if m.key_sha256.is_empty() {
+        String::new()
+    } else {
+        format!(" key {}", pins(&m.key_sha256))
+    };
     format!(
-        "{} id {} role {} votes {} address {} client_address {} cert {}\u{2026} users {} {}",
+        "{} id {} role {} votes {} address {} client_address {} cert {}{key} users {} {}",
         sanitize(&m.name),
         m.id.0,
         role_name(m.role),
@@ -77,10 +83,23 @@ pub fn member_line(state: &State, m: &NetMember, counts: &BTreeMap<ServerId, usi
         m.client_address
             .as_deref()
             .map_or_else(|| "-".to_owned(), sanitize),
-        sanitize(&cert),
+        cert,
         counts.get(&m.id).copied().unwrap_or(0),
         link_state(state, m.id)
     )
+}
+
+/// A member's pins of one kind for [`member_line`]: the first one's first 16 hex digits and `…`, `+<n>` for the
+/// others; `-` for none.
+fn pins(list: &[String]) -> String {
+    let Some(first) = list.first() else {
+        return "-".to_owned();
+    };
+    let head: String = first.chars().take(16).collect();
+    match list.len() {
+        1 => format!("{}\u{2026}", sanitize(&head)),
+        n => format!("{}\u{2026}+{}", sanitize(&head), n - 1),
+    }
 }
 
 /// Number of users per owning server.
@@ -232,5 +251,15 @@ mod tests {
     fn serverinfo_no_match() {
         let err = serverinfo_lines(&state(None), "hub?").unwrap_err();
         assert_eq!(err.to_string(), "No such server: hub?");
+    }
+
+    #[test]
+    fn pins_show_the_first_and_count_the_rest() {
+        assert_eq!(pins(&[]), "-");
+        assert_eq!(pins(&["ab".repeat(32)]), "abababababababab\u{2026}");
+        assert_eq!(
+            pins(&["cd".repeat(32), "ef".repeat(32), "01".repeat(32)]),
+            "cdcdcdcdcdcdcdcd\u{2026}+2"
+        );
     }
 }

@@ -154,6 +154,7 @@ async fn until(what: &str, within: Duration, f: impl Fn() -> bool) {
 
 fn user(tag: u64) -> UserSpec {
     UserSpec {
+        tls: true,
         tag,
         nick: format!("c{tag}"),
         ident: "clone".into(),

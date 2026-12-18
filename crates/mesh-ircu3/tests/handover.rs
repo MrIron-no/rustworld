@@ -49,6 +49,7 @@ async fn act(mesh: &MeshHandle, updates: &Updates, id: u64, action: Action) -> O
 
 fn spec(session: SessionId, nick: &str) -> PseudoSpec {
     PseudoSpec {
+        tls: true,
         session,
         nick: nick.into(),
         ident: "bot".into(),

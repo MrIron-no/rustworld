@@ -176,8 +176,13 @@ pub struct UserSpec {
     pub realname: String,
     pub umodes: String,                    // e.g. "+i"; the network grant's `umodes` must allow them
     pub account: Option<String>,           // logged in to this account at introduce; needs `account.set`
+    pub tls: bool,                         // shown as a TLS user (`+z`); true unless you opt out
 }
 ```
+
+Every user RustWorld introduces, a module's pseudo-user included, is shown as connected over TLS (`+z`, WHOIS
+`671`, admitted to `+Z` channels): the member's link to the network is always mutual TLS. A pool user with
+`tls: false` is not. `z` is no user mode a module asks for in `umodes`.
 
 | Method | Purpose |
 |---|---|
@@ -247,6 +252,7 @@ let users = (0..10).map(|n| UserSpec {
     realname: "a bot".into(),
     umodes: "+i".into(),
     account: None,
+    tls: true,
 }).collect();
 match ctx.spawn_users(users) {
     Ok(()) => {}
@@ -612,7 +618,9 @@ batch instead, and the host sends at most `per_interval` of its actions per `int
 once, the next one `interval` later, and so on. It never blocks and returns a `PacedBatch { id, actions }`: `id` is
 the batch's `PacedId`, `actions` the `ActionId` of each action, in the order given. The host holds to the pace
 even when it is busy: a round that went out late moves the next one back, so two rounds are never less than
-`interval` apart.
+`interval` apart. Your batches go **one after the other**: a batch queued while an earlier one still has actions
+waits until that one has ended, so several batches together are sent at one batch's pace, not faster. A cancelled
+or empty batch ends at once all the same.
 
 - **All or nothing.** Every action is scope-checked up front; if any is refused, `Err(SubmitError::Scope(..))` and
   nothing is queued. `per_interval` must be at least 1 and `interval` at least 100 ms (`MIN_PACED_INTERVAL`), else

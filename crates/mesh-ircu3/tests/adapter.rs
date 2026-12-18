@@ -67,6 +67,7 @@ async fn act(mesh: &MeshHandle, updates: &Updates, id: u64, action: Action) -> O
 
 fn spec(session: SessionId, nick: &str, umodes: &str) -> PseudoSpec {
     PseudoSpec {
+        tls: true,
         session,
         nick: nick.into(),
         ident: "bot".into(),
@@ -1227,9 +1228,10 @@ async fn an_action_submitted_before_ready_goes_through_once_ready() {
 }
 
 /// An introduce with `+o` sets ircu3's `pseudo_oper`: every server shows the pseudo-user as an operator, without an
-/// operator grant. Without `o` in the grant's `umodes` ircu3 refuses the introduction.
+/// operator grant. Without `o` in the grant's `umodes` ircu3 refuses the introduction. Every pseudo-user is `+z`
+/// unless its spec opts out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_introduce_with_o_shows_the_pseudo_user_as_an_operator() {
+async fn an_introduce_with_o_shows_the_pseudo_user_as_an_operator_and_tls_by_default() {
     let mesh = Mesh::start().await;
     let (handle, _status) = start_adapter(&mesh, 4096);
     let (updates, _) = Updates::collect(handle.updates);
@@ -1256,7 +1258,10 @@ async fn an_introduce_with_o_shows_the_pseudo_user_as_an_operator() {
             &handle,
             &updates,
             2,
-            Action::Introduce(spec(plain, "Plain", "+i"))
+            Action::Introduce(PseudoSpec {
+                tls: false,
+                ..spec(plain, "Plain", "+i")
+            })
         )
         .await,
         Outcome::Confirmed
@@ -1269,6 +1274,9 @@ async fn an_introduce_with_o_shows_the_pseudo_user_as_an_operator() {
     let (oper_user, plain_user) = (users.0.expect("Oper on h2"), users.1.expect("Plain on h2"));
     assert!(oper_user.umodes.pseudo_oper && oper_user.shows_oper() && oper_user.oper.is_none());
     assert!(!plain_user.umodes.pseudo_oper && !plain_user.shows_oper());
+    // A pseudo-user is shown as a TLS user (`+z`) unless its spec opts out.
+    assert!(oper_user.umodes.tls, "+z by default");
+    assert!(!plain_user.umodes.tls, "opted out");
     mesh.stop();
 
     let mesh = Mesh::start().await;

@@ -821,6 +821,7 @@ async fn pseudo_module_gets_new_session_introduce_my_pseudo_then_join_once_in_th
     assert_eq!(
         actions(&fake),
         [Action::Introduce(PseudoSpec {
+            tls: true,
             session,
             nick: "Svc".into(),
             ident: "svc".into(),

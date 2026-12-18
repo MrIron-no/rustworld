@@ -119,6 +119,7 @@ fn invite(source: Source) -> Action {
 
 fn introduce(session: SessionId) -> Action {
     Action::Introduce(PseudoSpec {
+        tls: true,
         session,
         nick: "X".into(),
         ident: "x".into(),
@@ -408,6 +409,7 @@ fn introduce_is_core_only_even_with_pseudo_granted() {
 
 fn spec_with_account(account: Option<&str>) -> PseudoSpec {
     PseudoSpec {
+        tls: true,
         session: OWN,
         nick: "X".into(),
         ident: "x".into(),

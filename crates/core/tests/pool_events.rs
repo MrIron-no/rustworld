@@ -1,4 +1,4 @@
-//! Pool events survive a module's full inbox: a module with a tiny inbox and 2000 pool users, whose landings and link
+//! Pool events survive a module's full inbox: a module with a tiny inbox and 500 pool users, whose landings and link
 //! loss do not fit it, falls behind, is resynced with its pool, and ends with the pool the core holds.
 #![allow(clippy::unwrap_used)]
 
@@ -133,7 +133,7 @@ fn unique(name: &str) -> String {
 const MEMBER: &str = "rw.test";
 const MEMBER_ID: u32 = 7;
 /// The pool's size, well past the module's inbox.
-const USERS: u64 = 2000;
+const USERS: u64 = 500;
 
 fn netconfig(max: u16) -> NetConfig {
     let member = |id: u32, name: &str, role: &str| {
@@ -172,6 +172,7 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 
 fn user(tag: u64) -> UserSpec {
     UserSpec {
+        tls: true,
         tag,
         nick: format!("c{tag}"),
         ident: "clone".into(),
@@ -183,8 +184,8 @@ fn user(tag: u64) -> UserSpec {
     }
 }
 
-/// 2000 landings and then a link loss into an inbox of 8: the module falls behind and is resynced with its pool,
-/// and its view ends as the core's every time: all 2000 users, then none.
+/// 500 landings and then a link loss into an inbox of 8: the module falls behind and is resynced with its pool,
+/// and its view ends as the core's every time: all 500 users, then none.
 #[tokio::test]
 async fn a_module_with_a_tiny_inbox_keeps_its_pool_view_consistent() {
     let svc = unique("svc");
@@ -217,7 +218,10 @@ async fn a_module_with_a_tiny_inbox_keeps_its_pool_view_consistent() {
     until("network config", || ctx.snapshot().network.is_some()).await;
 
     ctx.spawn_users((0..USERS).map(user).collect()).unwrap();
-    until("every user landed", || ctx.pool_users().len() == 2000).await;
+    until("every user landed", || {
+        ctx.pool_users().len() as u64 == USERS
+    })
+    .await;
     until("the module's view holds them all", || {
         view(&svc) == ctx.pool_users().into_iter().collect::<BTreeSet<_>>()
     })

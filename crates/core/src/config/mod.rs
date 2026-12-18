@@ -5,8 +5,10 @@
 //! cross-file rules: instance names, unique instances, known databases (of modules and `[audit]`) and unique stealth
 //! names. See [`ModuleEntry`] for the `[[module]]` entry and [`ModuleSettings`] for the `[core]` table.
 
+mod member;
 mod module;
 
+pub use member::{Backend, MemberConfig, PeerConfig, SeedConfig};
 pub use module::{
     DEFAULT_INBOX, DEFAULT_LOG_CHANNEL_LEVEL, ModuleDatabase, ModuleEntry, ModuleLog,
     ModuleSettings, RESERVED_TABLE, load_module, log_sink_warnings,
@@ -83,60 +85,6 @@ pub struct CoreConfig {
     /// settings.
     #[serde(default)]
     pub module: Vec<ModuleEntry>,
-}
-
-/// `[member]`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemberConfig {
-    /// Our member name in the signed network config.
-    pub name: String,
-    /// Our ServerId.
-    pub id: u32,
-    /// TLS certificate (PEM) for the mesh links, relative to the core file's directory unless absolute.
-    pub cert: PathBuf,
-    /// Private key (PEM) of `cert`, resolved like it.
-    pub key: PathBuf,
-    /// The initial signed network config, resolved like `cert`; later versions arrive over the mesh.
-    pub network_config: PathBuf,
-    /// True only on test networks that run an unreleased ircu3 rules version.
-    #[serde(default)]
-    pub allow_unreleased_rules: bool,
-    /// Which mesh backend to run.
-    #[serde(default)]
-    pub backend: Backend,
-    /// The network admin public key the first signed network config must carry (64 hex digits). Without it no
-    /// signed config ever applies, so the member never becomes a service member. Validated by ircu3.
-    #[serde(default)]
-    pub network_admin_key: Option<String>,
-    /// Highest rules version to run. Unset: the highest ircu3 can run (with `allow_unreleased_rules`, the unreleased
-    /// ones too). Validated by ircu3.
-    #[serde(default)]
-    pub max_rules_version: Option<u16>,
-    /// `[[member.peer]]`: dial addresses of members (hubs) the network config gives no address.
-    #[serde(default)]
-    pub peer: Vec<PeerConfig>,
-}
-
-/// `[[member.peer]]`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PeerConfig {
-    /// The member's name in the network config.
-    pub name: String,
-    /// Its mesh address, `host:port`.
-    pub address: String,
-}
-
-/// The mesh backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Backend {
-    /// The real ircu3 mesh, through `ircu3-service`.
-    #[default]
-    Ircu3,
-    /// Tests and development only.
-    Fake,
 }
 
 /// `[database.<name>]`.
@@ -305,6 +253,7 @@ pub fn load(path: &Path) -> Result<LoadedConfig, ConfigError> {
 
     let mut core = core;
     validate_core(path, &core)?;
+    member::validate(path, &base_dir, &core.member)?;
 
     let mut modules = Vec::new();
     for entry in core.module.iter_mut().filter(|m| m.enabled) {

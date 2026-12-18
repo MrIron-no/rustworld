@@ -83,14 +83,16 @@ commit; the network must run a build of the same ircu3 commit.
 cargo build --release -p rustworld
 ```
 
-**2. Make the member's certificate.** Its subject alternative name is the member name. Give the SHA-256 pin to the
-network operator:
+**2. Make the member's certificate.** Its subject alternative name is the member name. Give a pin to the network
+operator: `cert_sha256` (SHA-256 of the certificate) or `key_sha256` (SHA-256 of its public key, the
+SubjectPublicKeyInfo DER, which a renewal with the same key keeps). `ircd pin member.crt` prints both; with openssl:
 
 ```sh
 NAME=uworld.example.net
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
   -subj "/CN=$NAME" -addext "subjectAltName=DNS:$NAME" -keyout member.key -out member.crt
-openssl x509 -in member.crt -outform der | sha256sum
+openssl x509 -in member.crt -outform der | sha256sum                                     # cert_sha256
+openssl x509 -in member.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum  # key_sha256
 ```
 
 **3. Have the network operator add the member.** They add it to the network config, link it to the hubs, give it a
@@ -103,7 +105,7 @@ with the reason for every value; for a stealth mod.debug alone it is the `[[serv
 name = "uworld.example.net"         # = [member] name and the certificate's SAN
 id = 900                            # = [member] id
 role = "service"                    # zero votes, no address
-cert_sha256 = "<the pin from step 2>"
+cert_sha256 = "<the pin from step 2>"  # or key_sha256
 
 [[link]]                            # one per hub the member dials
 a = "uworld.example.net"
@@ -114,14 +116,18 @@ member = "uworld.example.net"
 scopes = ["server.notice"]          # all a stealth mod.debug needs
 ```
 
-Ask them for the signed config file (`network.toml`), the network admin **public** key, and the hubs' mesh
-addresses.
+Ask them for the network admin **public** key and the mesh address of one or more running members (hubs) to join
+from: the seeds. (Or, to start from a copy instead, the signed config file `network.toml`.)
 
 **4. Configure RustWorld.** Copy `examples/` and edit `rustworld.toml`:
 
-- `[member]`: `name` and `id` as in the network config, `cert` and `key` from step 2, `network_config` the signed
-  file, `network_admin_key` the admin public key, and `backend = "ircu3"`. Add a `[[member.peer]]` with `address` for
-  each hub the network config lists without one.
+- `[member]`: `name` and `id` as in the network config, `cert` and `key` from step 2, `network_admin_key` the admin
+  public key, `network_cache` a file in a writable directory, a `[[member.seed]]` with the `address` of each seed, and
+  `backend = "ircu3"`. At its first start RustWorld fetches the signed network config from a seed, verifies it against
+  `network_admin_key` and keeps it in `network_cache`; later starts read the cache. (To start from a copy instead, set
+  `network_config` to the signed file and leave `network_cache` and the seeds out.) Add a `[[member.peer]]` with
+  `address` for each other hub the network config lists without one (each seed is dialled as the hub it authenticated
+  as).
 - `[[module]] debug`: as in the example, `instance`, `kind` and `config` only. mod.debug asks for `server.notice`
   (stealth) itself; the grant must give it. Its settings, `[core]` table included, are in `modules/debug.toml`.
 - `[[api.token]]`: the hash of a token of your own (`echo 'a-long-random-token' | target/release/rustworld
@@ -135,7 +141,9 @@ target/release/rustworld check-config --config rustworld.toml
 target/release/rustworld run --config rustworld.toml
 ```
 
-The log shows the backend dialing the hubs, then `mesh linked`. `GET /readyz` answers 200 once the first network
+At the first start the log shows the network config being fetched from a seed (retried until a seed answers with a
+config that lists this member: until the operator's step 3 is rolled out, it waits), then the backend dialing the
+hubs, then `mesh linked`. `GET /readyz` answers 200 once the first network
 state has arrived:
 
 ```sh

@@ -17,27 +17,34 @@ name = "<service member name, e.g. uworld.example.net>"
 # The server id of that member in the network config.
 id = 900
 # The member's TLS certificate (PEM) for mesh links, and its private key. The network config pins the certificate by
-# its SHA-256 (`cert_sha256`). Relative paths resolve against this file's directory.
+# its SHA-256 (`cert_sha256`) or its public key's (`key_sha256`); `ircd pin member.crt` prints both. Relative paths
+# resolve against this file's directory.
 cert = "/etc/rustworld/member.crt"
 key = "/etc/rustworld/member.key"
-# The network config (network.toml) that the network admin signed with this member in it, as the network operator
-# hands it out. This is only the starting copy: later signed versions arrive over the mesh and are checked against
-# network_admin_key.
-network_config = "/etc/rustworld/network.toml"
-# The network admin PUBLIC key (64 hex digits) that signs the network config. Without it no signed config is ever
-# accepted and the member never joins.
+# The network admin PUBLIC key (64 hex digits) that signs the network config. The network config fetched from a seed
+# is verified against it, and so is every later version that arrives over the mesh.
 network_admin_key = "<64 hex digits: the network admin public key>"
+# Where the signed network config fetched from a seed is kept. RustWorld writes it, so it lives in the writable
+# volume; keep the volume: later starts read it and contact no seed.
+network_cache = "/var/lib/rustworld/network-cache.json"
 # true only on a test network that runs an unreleased ircu3 rules version.
 allow_unreleased_rules = false
 # Optional: the highest ircu3 rules version to run. Unset means the highest this build supports.
 # max_rules_version = 1
+# To start from a copy of the signed network config (network.toml, as the network operator hands it out) instead of a
+# seed, set this and remove network_cache and the [[member.seed]] tables:
+# network_config = "/etc/rustworld/network.toml"
 
-# The hubs to dial. A service member dials its hubs and nobody dials it. Add one table per hub that the network config
-# lists without an address; `name` is the hub's member name there, `address` its mesh listener as host:port.
-[[member.peer]]
-name = "<hub member name, e.g. hub1.example.net>"
+# The seeds: running members (hubs) to fetch the signed network config from at the first start, one table per seed.
+# It is retried until a seed answers with a config that lists this member. `address` is the seed's mesh listener as
+# host:port; `name` (optional) the member it must authenticate as.
+[[member.seed]]
 address = "<hub mesh address, e.g. hub1.example.net:7000>"
+name = "<hub member name, e.g. hub1.example.net>"
 
+# The hubs to dial. A service member dials its hubs and nobody dials it. Each seed is dialled as the hub it
+# authenticated as; add one table per other hub that the network config lists without an address. `name` is the hub's
+# member name there, `address` its mesh listener as host:port.
 # [[member.peer]]
 # name = "<second hub member name>"
 # address = "<second hub mesh address>"

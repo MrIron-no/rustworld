@@ -69,6 +69,16 @@ pub struct PseudoSpec {
     pub ip: Option<std::net::IpAddr>,
     /// The account the user is logged in to at introduce. `None`: none.
     pub account: Option<String>,
+    /// Whether the network shows the user as connected over TLS (`+z`, WHOIS `671`). `true` everywhere RustWorld
+    /// introduces a user unless a module opts out: a service member's link is always mutual TLS. A spec handed over
+    /// without the field (an older RustWorld) reads as `true`.
+    #[serde(default = "tls_default")]
+    pub tls: bool,
+}
+
+/// [`PseudoSpec::tls`] of a spec handed over without it.
+fn tls_default() -> bool {
+    true
 }
 
 /// The address an introduced user shows when its [`PseudoSpec`] gives none (as ircu3's own `introduce`).
@@ -752,6 +762,7 @@ mod tests {
     #[test]
     fn ip_text_is_the_ip_or_the_default() {
         let mut spec = PseudoSpec {
+            tls: true,
             session: s(1),
             nick: "n".into(),
             ident: "i".into(),
@@ -879,6 +890,7 @@ mod tests {
         vec![
             (
                 Action::Introduce(PseudoSpec {
+                    tls: true,
                     session: s(1),
                     nick: "X".into(),
                     ident: "x".into(),
@@ -1261,6 +1273,7 @@ mod tests {
     fn extra_scope_account_set_on_an_introduce_with_an_account() {
         let spec = |account: Option<&str>| {
             Action::Introduce(PseudoSpec {
+                tls: true,
                 session: s(1),
                 nick: "N".into(),
                 ident: "n".into(),

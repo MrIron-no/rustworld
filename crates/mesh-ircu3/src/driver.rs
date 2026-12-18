@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ircu3_node::config::NodeConfig;
 use ircu3_service::runner::Clock;
-use ircu3_service::{Connector, Runner, RunnerHandle, ServiceCore};
+use ircu3_service::{Connector, NetworkCache, Runner, RunnerHandle, ServiceCore};
 use rustworld_mesh::{MeshCommand, MeshUpdate};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -34,8 +34,18 @@ pub(crate) struct Running {
 }
 
 impl Running {
-    pub(crate) fn spawn(member: Member, connector: Arc<dyn Connector>, clock: Clock) -> Running {
-        let runner = Runner::with_clock(member, connector, clock);
+    /// Starts a runner for `member`; with `cache` (a member that joins from a seed) it keeps the network cache
+    /// current.
+    pub(crate) fn spawn(
+        member: Member,
+        connector: Arc<dyn Connector>,
+        clock: Clock,
+        cache: Option<NetworkCache>,
+    ) -> Running {
+        let mut runner = Runner::with_clock(member, connector, clock);
+        if let Some(cache) = cache {
+            runner.keep_network_cache(cache);
+        }
         let handle = runner.handle();
         let me = handle.clone();
         handle.call(move |m: &mut Member, _| m.set_handle(me));
@@ -52,6 +62,8 @@ pub(crate) struct Driver {
     /// The member's node config, for a restore in place.
     node: NodeConfig,
     connector: Arc<dyn Connector>,
+    /// The network cache the runners keep current, for a member that joins from a seed.
+    cache: Option<NetworkCache>,
     /// The running member's clock.
     clock: Clock,
     /// `None` while frozen (or once the member is gone).
@@ -70,6 +82,7 @@ impl Driver {
         outbox: Arc<outbox::Shared>,
         node: NodeConfig,
         connector: Arc<dyn Connector>,
+        cache: Option<NetworkCache>,
         clock: Clock,
         running: Running,
     ) -> Driver {
@@ -78,6 +91,7 @@ impl Driver {
             outbox,
             node,
             connector,
+            cache,
             clock,
             running: Some(running),
             frozen: None,
@@ -243,6 +257,7 @@ impl Driver {
             Member::new(core, adapter),
             self.connector.clone(),
             clock,
+            self.cache.clone(),
         ));
         tracing::info!(target: TARGET, "ircu3 member resumed in place; redialling the hubs");
         Ok(())
@@ -285,7 +300,8 @@ mod tests {
                     id: IrcServerId(1),
                     role: Role::Hub,
                     address: Some("h1:7000".into()),
-                    cert_sha256: "1".repeat(64),
+                    cert_sha256: vec!["1".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },
@@ -294,7 +310,8 @@ mod tests {
                     id: IrcServerId(9),
                     role: Role::Service,
                     address: None,
-                    cert_sha256: "9".repeat(64),
+                    cert_sha256: vec!["9".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },
@@ -324,11 +341,11 @@ mod tests {
         let clock = Clock::new();
         let core = ServiceCore::new(node(), Incarnation(1), clock.now());
         let connector: Arc<dyn Connector> = Arc::new(NoLinks);
-        let running = Running::spawn(Member::new(core, adapter), connector.clone(), clock);
+        let running = Running::spawn(Member::new(core, adapter), connector.clone(), clock, None);
         running
             .handle
             .call(|_: &mut Member, _| panic!("the runner fails (injected by the test)"));
-        let driver = Driver::new(command_rx, outbox, node(), connector, clock, running);
+        let driver = Driver::new(command_rx, outbox, node(), connector, None, clock, running);
         let task = tokio::spawn(driver.run(control_rx, update_tx, stop));
 
         let (reply, rx) = oneshot::channel();

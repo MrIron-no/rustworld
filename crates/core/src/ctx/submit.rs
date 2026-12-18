@@ -212,6 +212,7 @@ mod tests {
         let (ctx, mut rx) = Ctx::new_for_test("dbg", BTreeSet::from([Scope::Pseudo]), Some(OWN));
         let err = ctx
             .submit(Action::Introduce(rustworld_mesh::PseudoSpec {
+                tls: true,
                 session: OWN,
                 nick: "X".into(),
                 ident: "x".into(),

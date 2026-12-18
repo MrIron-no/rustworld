@@ -57,7 +57,7 @@ use ircu3_node::config::NodeConfig;
 use ircu3_service::runner::Clock;
 use ircu3_service::tls::TlsConnector;
 use ircu3_service::types::Incarnation;
-use ircu3_service::{Connector, Frozen, ServiceCore};
+use ircu3_service::{Connector, Frozen, NetworkCache, ServiceConfig, ServiceCore};
 use rustworld_core::config::MemberConfig;
 use rustworld_mesh::{MESH_CHANNEL_CAPACITY, MeshHandle, ServerId};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -195,13 +195,36 @@ impl Ircu3Mesh {
     }
 
     /// Everything [`Ircu3Mesh::start_with`] does before it starts the member: the service config from `[member]` and
-    /// the network config, and the TLS connector. No I/O beyond reading those files; nothing is spawned.
+    /// the network config (the copied file, or the network cache of a member that joins from a seed), and the TLS
+    /// connector. No I/O beyond reading those files; nothing is spawned, no seed is contacted: a member that joins from
+    /// a seed and has no network cache yet is refused ([`Ircu3Mesh::prepare_or_bootstrap`] fetches it).
     pub fn prepare(
         cfg: &MemberConfig,
         base_dir: &Path,
         opts: StartOptions,
     ) -> Result<Prepared, Ircu3Error> {
         let service = config::service_config(cfg, base_dir)?;
+        Self::prepared(cfg, service, opts)
+    }
+
+    /// [`Ircu3Mesh::prepare`], after fetching the network config from a seed when the member joins from one and has
+    /// no network cache yet ([`config::service_config_or_bootstrap`]): it waits until a seed answers with a verified
+    /// config, logging each round and telling `wait`. Drop the future to give up.
+    pub async fn prepare_or_bootstrap(
+        cfg: &MemberConfig,
+        base_dir: &Path,
+        opts: StartOptions,
+        wait: config::SeedWait<'_>,
+    ) -> Result<Prepared, Ircu3Error> {
+        let service = config::service_config_or_bootstrap(cfg, base_dir, wait).await?;
+        Self::prepared(cfg, service, opts)
+    }
+
+    fn prepared(
+        cfg: &MemberConfig,
+        service: ServiceConfig,
+        opts: StartOptions,
+    ) -> Result<Prepared, Ircu3Error> {
         let connector: Arc<dyn Connector> = match opts.connector {
             Some(c) => c,
             None => Arc::new(
@@ -209,12 +232,14 @@ impl Ircu3Mesh {
                     .map_err(|e| Ircu3Error::Config(e.to_string()))?,
             ),
         };
+        let cache = service.network_cache();
         Ok(Prepared {
             name: cfg.name.clone(),
             id: cfg.id,
             node: service.node,
             peers: service.peers,
             connector,
+            cache,
             module_scopes: opts.module_scopes,
             capacity: opts.capacity,
         })
@@ -229,6 +254,8 @@ pub struct Prepared {
     node: NodeConfig,
     peers: BTreeMap<String, String>,
     connector: Arc<dyn Connector>,
+    /// The network cache to keep current, for a member that joins from a seed.
+    cache: Option<NetworkCache>,
     module_scopes: BTreeSet<String>,
     capacity: usize,
 }
@@ -279,12 +306,18 @@ impl Prepared {
         if restored {
             adapter = adapter.restored();
         }
-        let running = Running::spawn(Member::new(core, adapter), self.connector.clone(), clock);
+        let running = Running::spawn(
+            Member::new(core, adapter),
+            self.connector.clone(),
+            clock,
+            self.cache.clone(),
+        );
         let driver = Driver::new(
             command_rx,
             outbox,
             self.node,
             self.connector,
+            self.cache,
             clock,
             running,
         );

@@ -37,6 +37,9 @@ ARG IRCU3_REV=""
 # Method (a) only. Set to 1 to build from a checkout that is not at the pinned commit, or that has uncommitted changes
 # to the crates. For development only: the result is not the reproducible build the pin describes.
 ARG IRCU3_ALLOW_REV_MISMATCH=0
+# Optional: the most compile jobs cargo runs at once (`--build-arg CARGO_BUILD_JOBS=2` on a small build host). Unset,
+# cargo uses every CPU.
+ARG CARGO_BUILD_JOBS
 
 WORKDIR /src
 

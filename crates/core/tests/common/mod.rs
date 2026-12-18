@@ -472,7 +472,8 @@ pub fn member_config(version: u64) -> NetConfig {
             role: *role,
             votes: u16::from(*role != NetRole::Service),
             address: None,
-            cert_sha256: "0".repeat(64),
+            cert_sha256: vec!["0".repeat(64)],
+            key_sha256: Vec::new(),
             client_address: None,
         })
         .collect();

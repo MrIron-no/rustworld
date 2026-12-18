@@ -64,6 +64,10 @@ fn examples_load() {
     assert_eq!(core.member.id, 900);
     assert!(!core.member.allow_unreleased_rules);
     assert_eq!(core.member.backend, Backend::Ircu3);
+    // It joins from a seed.
+    assert_eq!(core.member.network_config, None);
+    assert_eq!(core.member.seed.len(), 1);
+    assert!(core.member.network_cache.is_some());
     assert_eq!(
         core.logging.get("default").and_then(|v| v.as_str()),
         Some("info")

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use ircu3_core::netconfig::ChainEntry;
 use ircu3_irc::server::ServerTimer;
 use ircu3_node::config::Member as NetMember;
 use ircu3_node::io::LinkId;
@@ -217,6 +218,9 @@ impl Host for Member {
     }
     fn dial_targets(&self) -> Vec<(NetMember, String)> {
         self.core.dial_peers().clone()
+    }
+    fn network_chain(&self) -> &[ChainEntry] {
+        &self.core.state().network_chain
     }
 }
 
@@ -748,7 +752,8 @@ mod tests {
                     id: IrcServerId(1),
                     role: Role::Hub,
                     address: Some("h1:7000".into()),
-                    cert_sha256: "1".repeat(64),
+                    cert_sha256: vec!["1".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },
@@ -757,7 +762,8 @@ mod tests {
                     id: IrcServerId(9),
                     role: Role::Service,
                     address: None,
-                    cert_sha256: "9".repeat(64),
+                    cert_sha256: vec!["9".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },

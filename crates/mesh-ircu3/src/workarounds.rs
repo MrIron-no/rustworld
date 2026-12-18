@@ -99,8 +99,8 @@ pub(crate) fn ready_check(
 
 /// Introduces `spec` with the session the core chose (`MeshCommand::NewSession`) through
 /// `submit(InjectOp::Introduce)`. ircu3's own `introduce` picks the session itself and drops the `RequestId`, so its
-/// outcome could not be correlated. The spec's ip (default `127.0.0.1`, as `introduce` fills it) and account are passed
-/// on; `tls` is `false`, as `introduce` fills it.
+/// outcome could not be correlated. The spec's ip (default `127.0.0.1`, as `introduce` fills it), account and `tls`
+/// (`+z`; `true` unless a module opted out, as ircu3's `PseudoUser::new`) are passed on.
 ///
 /// - `+o` is `UserModes::pseudo_oper`: every server shows the pseudo-user as an operator, with no operator grant and no
 ///   privilege. ircu3 refuses the introduction unless the grant's `umodes` lists `o`.
@@ -126,8 +126,7 @@ pub(crate) fn introduce(
 }
 
 /// The `InjectOp::Introduce` for `spec` with its parsed user modes: the spec's ip (else
-/// [`rustworld_mesh::DEFAULT_PSEUDO_IP`], [`PseudoSpec::ip_text`]) and account,
-/// no TLS.
+/// [`rustworld_mesh::DEFAULT_PSEUDO_IP`], [`PseudoSpec::ip_text`]), account and TLS.
 pub(crate) fn introduce_op(spec: &PseudoSpec, modes: ParsedUmodes) -> InjectOp {
     InjectOp::Introduce {
         session: spec.session,
@@ -138,7 +137,7 @@ pub(crate) fn introduce_op(spec: &PseudoSpec, modes: ParsedUmodes) -> InjectOp {
         realname: spec.realname.clone(),
         account: spec.account.clone(),
         umodes: modes.umodes,
-        tls: false,
+        tls: spec.tls,
         invisible: modes.invisible,
         hydra: None,
     }

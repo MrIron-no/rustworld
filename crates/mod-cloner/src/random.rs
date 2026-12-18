@@ -120,6 +120,7 @@ pub fn identity(
     let ip = host.parse::<IpAddr>().unwrap_or_else(|_| random_ip(rng));
     let account = settings.mode_r.then(|| pick(rng, &cfg.fakeaccount));
     UserSpec {
+        tls: true,
         tag,
         nick,
         ident,

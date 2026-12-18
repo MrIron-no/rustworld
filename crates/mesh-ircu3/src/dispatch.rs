@@ -439,7 +439,8 @@ mod tests {
                     id: IrcServerId(1),
                     role: Role::Hub,
                     address: Some("h1:7000".into()),
-                    cert_sha256: "1".repeat(64),
+                    cert_sha256: vec!["1".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },
@@ -448,7 +449,8 @@ mod tests {
                     id: IrcServerId(9),
                     role: Role::Service,
                     address: None,
-                    cert_sha256: "9".repeat(64),
+                    cert_sha256: vec!["9".repeat(64)],
+                    key_sha256: Vec::new(),
                     votes: None,
                     client_address: None,
                 },
@@ -540,6 +542,7 @@ mod tests {
 
     fn pseudo(ip: Option<std::net::IpAddr>, account: Option<&str>) -> rustworld_mesh::PseudoSpec {
         rustworld_mesh::PseudoSpec {
+            tls: true,
             session: S,
             nick: "Clone1".into(),
             ident: "c".into(),
@@ -556,6 +559,20 @@ mod tests {
             InjectOp::Introduce { ip, account, .. } => (ip, account),
             other => panic!("not an introduce: {other:?}"),
         }
+    }
+
+    /// A pseudo-user is shown as a TLS user (`+z`) unless its spec opts out.
+    #[test]
+    fn an_introduce_carries_tls() {
+        let modes = crate::mapping::parse_umodes("+ik").expect("valid modes");
+        let tls = |spec: &rustworld_mesh::PseudoSpec| match introduce_op(spec, modes.clone()) {
+            InjectOp::Introduce { tls, .. } => tls,
+            other => panic!("not an introduce: {other:?}"),
+        };
+        let mut spec = pseudo(None, None);
+        assert!(tls(&spec), "on by default");
+        spec.tls = false;
+        assert!(!tls(&spec), "a module may opt out");
     }
 
     #[test]

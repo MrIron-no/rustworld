@@ -452,6 +452,7 @@ impl PresenceRouter {
             instance: instance.to_owned(),
             kind: PresenceAction::Introduce(session),
             action: Action::Introduce(PseudoSpec {
+                tls: true,
                 session,
                 nick,
                 ident: p.spec.ident.clone(),
@@ -910,6 +911,7 @@ mod tests {
                     instance: "x".into(),
                     kind: PresenceAction::Introduce(sid(5)),
                     action: Action::Introduce(PseudoSpec {
+                        tls: true,
                         session: sid(5),
                         nick: "X".into(),
                         ident: "svc".into(),

@@ -23,6 +23,7 @@ use rustworld_log::LogHandle;
 use rustworld_log::config::LogConfig;
 use rustworld_mesh::fake::{FakeControl, FakeMesh};
 use rustworld_mesh::{MeshHandle, ServerId};
+use rustworld_mesh_ircu3::config::SeedWait;
 use rustworld_mesh_ircu3::{Ircu3Mesh, Ircu3Status, StartOptions};
 use rustworld_metrics::Metrics;
 use tokio::sync::{oneshot, watch};
@@ -102,8 +103,11 @@ pub struct Prepared {
 }
 
 /// Loads the config, starts logging, registers the modules, prepares the mesh backend, connects the database pools and
-/// starts the audit writer, creates the API server and loads its TLS files. Nothing touches the IRC network.
-pub fn prepare(path: &Path) -> anyhow::Result<Prepared> {
+/// starts the audit writer, creates the API server and loads its TLS files. Nothing touches the IRC network, except,
+/// with `bootstrap`, fetching the network config from a seed when `[member]` joins from one and has no network cache
+/// yet: that waits until a seed answers, telling `bootstrap` meanwhile (drop the future to give up). Without
+/// `bootstrap` such a member is refused.
+pub async fn prepare(path: &Path, bootstrap: Option<SeedWait<'_>>) -> anyhow::Result<Prepared> {
     let loaded = config::load(path)?;
     let log_cfg = parse_log_config(&loaded.core.logging)?;
     let log = rustworld_log::init(&log_cfg).context("cannot start logging")?;
@@ -132,7 +136,9 @@ pub fn prepare(path: &Path) -> anyhow::Result<Prepared> {
         &loaded.base_dir,
         module_scopes(&loaded, &manifests),
         allow_fake.as_deref(),
-    )?;
+        bootstrap,
+    )
+    .await?;
 
     // The metrics registry, built once and handed to everything that records.
     let metrics = Metrics::new(crate::metrics::build_info());
@@ -448,12 +454,14 @@ pub fn held_scopes(entry: &config::ModuleEntry, manifest: &Manifest) -> BTreeSet
 
 /// Prepares the backend chosen by `[member].backend`. `base_dir` is the directory of `rustworld.toml` (relative
 /// `[member]` paths resolve against it), `module_scopes` the enabled modules' scopes (the ircu3 backend warns about
-/// those its grant lacks), `allow_fake` the value of `RUSTWORLD_ALLOW_FAKE`.
-pub(crate) fn prepare_mesh(
+/// those its grant lacks), `allow_fake` the value of `RUSTWORLD_ALLOW_FAKE`. With `bootstrap` a member that joins from a
+/// seed and has no network cache yet fetches the network config first, telling `bootstrap` (see [`prepare`]).
+pub(crate) async fn prepare_mesh(
     member: &MemberConfig,
     base_dir: &Path,
     module_scopes: BTreeSet<String>,
     allow_fake: Option<&str>,
+    bootstrap: Option<SeedWait<'_>>,
 ) -> anyhow::Result<MeshPrep> {
     match member.backend {
         Backend::Fake => {
@@ -469,8 +477,11 @@ pub(crate) fn prepare_mesh(
                 module_scopes,
                 ..StartOptions::default()
             };
-            let prepared = Ircu3Mesh::prepare(member, base_dir, opts)
-                .context(r#"cannot start the "ircu3" mesh backend"#)?;
+            let prepared = match bootstrap {
+                Some(wait) => Ircu3Mesh::prepare_or_bootstrap(member, base_dir, opts, wait).await,
+                None => Ircu3Mesh::prepare(member, base_dir, opts),
+            }
+            .context(r#"cannot start the "ircu3" mesh backend"#)?;
             Ok(MeshPrep::Ircu3(Box::new(prepared)))
         }
     }
@@ -559,7 +570,9 @@ mod tests {
             id: 7,
             cert: "c".into(),
             key: "k".into(),
-            network_config: "n".into(),
+            network_config: Some("n".into()),
+            network_cache: None,
+            seed: Vec::new(),
             allow_unreleased_rules: false,
             backend,
             network_admin_key: None,
@@ -568,23 +581,25 @@ mod tests {
         }
     }
 
-    fn start(
+    async fn start(
         member: &MemberConfig,
         allow_fake: Option<&str>,
     ) -> anyhow::Result<(MeshHandle, BackendGuard)> {
-        prepare_mesh(member, Path::new("."), BTreeSet::new(), allow_fake)?.start()
+        prepare_mesh(member, Path::new("."), BTreeSet::new(), allow_fake, None)
+            .await?
+            .start()
     }
 
     #[tokio::test]
     async fn fake_backend_needs_the_env_var_set_to_1() {
         for value in [None, Some("0"), Some("yes")] {
-            let err = start(&member(Backend::Fake), value).err().unwrap();
+            let err = start(&member(Backend::Fake), value).await.err().unwrap();
             assert_eq!(
                 err.to_string(),
                 r#"backend "fake" requires RUSTWORLD_ALLOW_FAKE=1"#
             );
         }
-        let (mesh, _guard) = start(&member(Backend::Fake), Some("1")).unwrap();
+        let (mesh, _guard) = start(&member(Backend::Fake), Some("1")).await.unwrap();
         assert_eq!(mesh.member_name, "rw.test");
         assert_eq!(mesh.member_id, ServerId(7));
     }
@@ -592,9 +607,21 @@ mod tests {
     #[tokio::test]
     async fn ircu3_backend_reports_a_missing_network_config_by_path() {
         let dir = std::env::temp_dir().join(format!("rw-run-ircu3-{}", std::process::id()));
-        let err = prepare_mesh(&member(Backend::Ircu3), &dir, BTreeSet::new(), None)
-            .err()
-            .unwrap();
+        let mut tick = || {};
+        let wait = SeedWait {
+            every: std::time::Duration::from_secs(10),
+            tick: &mut tick,
+        };
+        let err = prepare_mesh(
+            &member(Backend::Ircu3),
+            &dir,
+            BTreeSet::new(),
+            None,
+            Some(wait),
+        )
+        .await
+        .err()
+        .unwrap();
         let text = format!("{err:#}");
         assert!(
             text.contains(r#"cannot start the "ircu3" mesh backend"#),

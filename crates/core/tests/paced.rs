@@ -395,17 +395,18 @@ async fn batch_over_the_cap_is_busy() {
     );
     let second = ctx.submit_paced(notices(4_000), 1, FIVE).unwrap().id;
     let effects = pump(&mut h).await;
-    // One action of each batch was sent: 9 998 remain queued, so two more fit, but not three.
-    assert_eq!(texts(&effects), ["n0", "n0"]);
+    // One action of the first batch was sent; the second waits its turn. 9 999 remain queued, so one more fits, but
+    // not two.
+    assert_eq!(texts(&effects), ["n0"]);
     assert_eq!(
-        ctx.submit_paced(notices(3), 1, FIVE),
+        ctx.submit_paced(notices(2), 1, FIVE),
         Err(SubmitError::Busy)
     );
-    ctx.submit_paced(notices(2), 1, FIVE).unwrap();
+    ctx.submit_paced(notices(1), 1, FIVE).unwrap();
     // Cancelling frees the room again.
     assert!(ctx.cancel_paced(first));
     assert!(ctx.cancel_paced(second));
-    ctx.submit_paced(notices(9_998), 1, FIVE).unwrap();
+    ctx.submit_paced(notices(9_999), 1, FIVE).unwrap();
     assert_eq!(
         ctx.submit_paced(notices(1), 1, FIVE),
         Err(SubmitError::Busy)
@@ -686,4 +687,23 @@ async fn reload_drops_the_queue() {
     }
     ctx2.submit_paced(notices(1), 1, FIVE).unwrap();
     assert_eq!(texts(&pump(&mut h).await), names(0..1));
+}
+
+/// Two batches of one module go one after the other: the second sends nothing while the first has actions left, then
+/// takes its turn at its own pace once the first has ended.
+#[tokio::test(start_paused = true)]
+async fn a_modules_batches_go_one_after_the_other() {
+    let mut h = host();
+    let (_rx, ctx) = load(&mut h, "a").await;
+    ctx.submit_paced(notices(3), 2, FIVE).unwrap();
+    ctx.submit_paced(notices(2), 2, FIVE).unwrap();
+    assert_eq!(
+        texts(&pump(&mut h).await),
+        ["n0", "n1"],
+        "the first batch only"
+    );
+    // The first batch ends; the second's pacing task, started while it waited, takes its turn on the same tick, and
+    // then goes at its own pace.
+    assert_eq!(texts(&advance(&mut h, FIVE).await), ["n2", "n0", "n1"]);
+    assert!(advance(&mut h, FIVE * 2).await.is_empty());
 }

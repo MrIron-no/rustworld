@@ -389,6 +389,7 @@ impl TempUsers {
         a.deadline = Some(Instant::now() + TEMP_LAND_TIMEOUT);
         let spec = &a.request.spec;
         Some(Action::Introduce(PseudoSpec {
+            tls: true,
             session,
             nick: spec.nick.clone(),
             ident: spec.ident.clone(),

@@ -41,6 +41,7 @@ toml.workspace = true
 rustworld-mesh = { workspace = true, features = ["testkit"] }
 ircu3-core.workspace = true
 sqlx.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true

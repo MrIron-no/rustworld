@@ -109,12 +109,22 @@ pub struct UserSpec {
     pub umodes: String,
     /// The account the user is logged in to at introduce (needs `account.set`). `None`: none.
     pub account: Option<String>,
+    /// Whether the network shows the user as connected over TLS (`+z`). `true` unless the module opts out; a spec
+    /// handed over without the field reads as `true`.
+    #[serde(default = "tls_default")]
+    pub tls: bool,
+}
+
+/// [`UserSpec::tls`] of a spec handed over without it.
+fn tls_default() -> bool {
+    true
 }
 
 impl UserSpec {
     /// The `Introduce` spec of this user with `session`.
     fn pseudo(&self, session: SessionId) -> PseudoSpec {
         PseudoSpec {
+            tls: self.tls,
             session,
             nick: self.nick.clone(),
             ident: self.ident.clone(),

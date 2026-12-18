@@ -72,6 +72,7 @@ fn gline_action() -> Action {
 
 fn introduce(session: SessionId, nick: &str) -> Action {
     Action::Introduce(PseudoSpec {
+        tls: true,
         session,
         nick: nick.into(),
         ident: "svc".into(),

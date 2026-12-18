@@ -73,6 +73,54 @@ pub fn notify(state: &str) {
     }
 }
 
+/// How often a fresh start that waits for a seed tells systemd it is still starting.
+pub const SEED_WAIT_NOTIFY_EVERY: Duration = Duration::from_secs(10);
+
+/// How far each of those messages extends systemd's start timeout (`EXTEND_TIMEOUT_USEC`): three rounds, so a late
+/// round does not let it run out.
+pub const SEED_WAIT_EXTEND: Duration = Duration::from_secs(30);
+
+/// What a fresh start tells systemd (`Type=notify`) while it waits for a seed, through `send` ([`notify`] in the
+/// daemon): the status once, and on every round an extension of the start timeout, so `TimeoutStartSec` does not stop
+/// a wait that may last until the network operator has added the member. [`SeedWaitNotice::ready`] then sends
+/// `READY=1`, clearing the status if a wait set it.
+pub struct SeedWaitNotice<F> {
+    send: F,
+    waiting: bool,
+}
+
+impl<F: FnMut(&str)> SeedWaitNotice<F> {
+    /// A notice that has sent nothing yet.
+    pub fn new(send: F) -> SeedWaitNotice<F> {
+        SeedWaitNotice {
+            send,
+            waiting: false,
+        }
+    }
+
+    /// One round of the wait: the status on the first, and the start timeout extended by [`SEED_WAIT_EXTEND`].
+    pub fn tick(&mut self) {
+        let extend = format!("EXTEND_TIMEOUT_USEC={}", SEED_WAIT_EXTEND.as_micros());
+        if self.waiting {
+            (self.send)(&extend);
+        } else {
+            self.waiting = true;
+            (self.send)(&format!(
+                "STATUS=waiting for a network config from a seed\n{extend}"
+            ));
+        }
+    }
+
+    /// The daemon serves: `READY=1`.
+    pub fn ready(&mut self) {
+        (self.send)(if self.waiting {
+            "READY=1\nSTATUS="
+        } else {
+            "READY=1"
+        });
+    }
+}
+
 /// The default `[upgrade] binary`: `argv[0]` made absolute against the start-up directory; a bare name (found on
 /// `PATH`) falls back to the running executable's path.
 pub fn absolute_argv0(argv0: &Path, cwd: &Path, exe: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
@@ -198,6 +246,29 @@ mod tests {
         // No temporary file is left behind.
         assert_eq!(entries(&dir), ["rustworld.pid"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_wait_for_a_seed_extends_the_start_timeout_and_says_why() {
+        let mut sent = Vec::new();
+        let mut notice = SeedWaitNotice::new(|m: &str| sent.push(m.to_string()));
+        notice.tick();
+        notice.tick();
+        notice.ready();
+        assert_eq!(
+            sent,
+            [
+                "STATUS=waiting for a network config from a seed\nEXTEND_TIMEOUT_USEC=30000000",
+                "EXTEND_TIMEOUT_USEC=30000000",
+                "READY=1\nSTATUS=",
+            ]
+        );
+        // Each extension outlasts the rounds between them.
+        assert!(SEED_WAIT_EXTEND > 2 * SEED_WAIT_NOTIFY_EVERY);
+        // Without a wait, READY=1 alone.
+        let mut sent = Vec::new();
+        SeedWaitNotice::new(|m: &str| sent.push(m.to_string())).ready();
+        assert_eq!(sent, ["READY=1"]);
     }
 
     #[test]
