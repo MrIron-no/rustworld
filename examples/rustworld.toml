@@ -51,14 +51,16 @@ level = "debug"
 # targets = ["rustworld", "module"]     # target prefixes forwarded (matched at "::" boundaries); empty = everything
 # rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit on posted lines
 
-# A shared PostgreSQL pool: for the [audit] log, or for modules that name it with `database = "cservice"` in the [core]
-# table of their own file. A module's own database belongs in its file ([core.database]), not here. Created lazily: a
-# database that is down never prevents startup. Changes need a restart.
-[database.cservice]
-url = "postgres://rustworld@localhost/cservice"
-max_connections = 8                     # pool maximum
-min_connections = 1                     # pool minimum
-connect_timeout_secs = 5                # also applies to LISTEN reconnects
+# A shared PostgreSQL pool, for the [audit] log or for modules that name it with `database = "<name>"` in the [core]
+# table of their own file. No shipped module needs one: a module's own database belongs in its file
+# ([core.database]). Uncomment it only for the audit log (below) or such a module; a configured pool that cannot log
+# in reports a failed health check every few seconds. Created lazily: a database that is down never prevents startup.
+# Changes need a restart.
+# [database.shared]
+# url = "postgres://rustworld@localhost/rustworld?host=/var/run/postgresql"
+# max_connections = 8                   # pool maximum
+# min_connections = 1                   # pool minimum
+# connect_timeout_secs = 5              # also applies to LISTEN reconnects
 
 # The shared audit log of operator actions, stored in a [database.*] pool (table rustworld_audit.audit, created at
 # start). Without it audit records only go to the log. Changes need a restart.
