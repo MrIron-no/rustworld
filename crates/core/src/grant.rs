@@ -220,6 +220,28 @@ pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
             umodes: &'n str,
         }
         let mut users = Vec::new();
+        if let Presence::Pseudo { channels, join, .. } = &m.manifest.presence
+            && !channels.is_empty()
+        {
+            let how = match (join.op, join.modes.is_empty()) {
+                (true, true) => "opped".to_owned(),
+                (true, false) => format!("opped, with {}", join.modes),
+                (false, true) => "as a burst member".to_owned(),
+                (false, false) => format!("with {}", join.modes),
+            };
+            add(
+                &mut scopes,
+                "channel.burst",
+                format!("{inst}: its pseudo-user burst-joins its channels {how}"),
+            );
+            if join.modes.contains('R') {
+                add(
+                    &mut scopes,
+                    "channel.register",
+                    format!("{inst}: +R in the modes its pseudo-user burst-joins with"),
+                );
+            }
+        }
         if let Presence::Pseudo { nick, umodes, .. } = &m.manifest.presence {
             users.push(Users {
                 n: 1,

@@ -183,6 +183,7 @@ impl Config {
                         .unwrap_or_else(|| DEFAULT_REALNAME.to_owned()),
                     umodes: self.umodes.clone(),
                     channels: self.channels.clone(),
+                    join: Default::default(),
                 }
             }
         }
@@ -516,6 +517,7 @@ mod tests {
                 realname: DEFAULT_REALNAME.to_owned(),
                 umodes: "+ik".to_owned(),
                 channels: vec!["#rw-log".to_owned()],
+                join: Default::default(),
             }
         );
         let m = factory(&table("presence = \"pseudo\"\nnick = \"dbg\"")).unwrap();

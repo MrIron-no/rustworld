@@ -412,6 +412,7 @@ accepted: it only went into G-lines of unidented clients, which are reported her
 | `realname` | string | none | **Required.** Real name of the pseudo-user; non-empty, no control characters |
 | `umodes` | string | `"+iodkw"` | User modes of the pseudo-user, GNUWorld's: invisible, shown as an IRC operator, deaf (it does not receive channel messages), network service and wallops. The network's `[[service]]` grant must allow them (`umodes = "oiwdk"`) |
 | `channels` | array of strings | `[]` | Oper channels the pseudo-user joins |
+| `oper_channel_modes` | string | `"+isn"` | Modes the pseudo-user burst-joins the oper channels with, opped (GNUWorld's `operchanmodes`): `+` and channel flags, no key or limit. Needs `channel.burst` in the grant; without it the channels are joined plainly |
 | `msgchan` | string | none | **Required.** The log channel; must be one of `channels`. The module posts its log records (`module::<instance>` and below, except the limits reports) there itself, through its pseudo-user |
 | `limitschan` | string | `""` | Channel for the connection-limit refusal reports (log target `module::<instance>::limits`); must be one of `channels`. The module posts them there itself. Empty turns them off. The excesses reported after connect go to the msgchan |
 | `database` | string | unset | Old key: a `[database.*]` pool listed in an old `databases` key of the instance's entry, warned about at load. Put the database in the `[core]` table instead |

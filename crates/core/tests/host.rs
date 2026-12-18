@@ -105,6 +105,7 @@ fn probe(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
                 realname: "Probe".into(),
                 umodes: "+ik".into(),
                 channels: Vec::new(),
+                join: Default::default(),
             },
             None => Presence::None,
         },

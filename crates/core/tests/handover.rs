@@ -108,6 +108,7 @@ fn counter(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
             realname: "Counter".into(),
             umodes: "+i".into(),
             channels: vec![],
+            join: Default::default(),
         },
         None => Presence::None,
     };
@@ -770,6 +771,7 @@ fn decode_caps_the_counts_and_the_action_seq() {
             realname: "r".into(),
             umodes: String::new(),
             channels: vec![],
+            join: Default::default(),
         },
         introduced: false,
         collisions: 0,
@@ -935,6 +937,7 @@ async fn orphan_pseudo_of_a_removed_module_is_quit() {
                 realname: "Gone".into(),
                 umodes: "+i".into(),
                 channels: vec![],
+                join: Default::default(),
             },
             introduced: true,
             collisions: 0,

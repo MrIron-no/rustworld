@@ -71,6 +71,7 @@ fn probe(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
             realname: "Probe".into(),
             umodes: "+ik".into(),
             channels: vec![],
+            join: Default::default(),
         },
         (None, Some(name)) => Presence::Stealth {
             names: vec![name.into()],

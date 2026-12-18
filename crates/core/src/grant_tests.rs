@@ -8,6 +8,7 @@ fn pseudo(nick: &str, umodes: &str) -> Presence {
         realname: "r".to_owned(),
         umodes: umodes.to_owned(),
         channels: Vec::new(),
+        join: Default::default(),
     }
 }
 

@@ -44,8 +44,8 @@ pub use handover::{
 };
 pub use host::{HostDeps, HostEffect, HostError, ModuleHost, PacedQueues};
 pub use module::{
-    BoxFuture, Factory, LogChannel, Manifest, Module, ModuleError, ModuleState, ModuleStatus,
-    Presence, Registry,
+    BoxFuture, ChannelJoin, Factory, LogChannel, Manifest, Module, ModuleError, ModuleState,
+    ModuleStatus, Presence, Registry,
 };
 pub use pool::{SpawnError, UserSpec};
 pub use presence::{

@@ -190,6 +190,9 @@ impl Host for TestHub {
     fn dial_targets(&self) -> Vec<(Member, String)> {
         self.dial.clone()
     }
+    fn shutdown(&mut self, now: Time) {
+        self.handle(now, ServerInput::Node(Input::Shutdown));
+    }
 }
 
 /// In-memory links: a dial hands the far end to the dialled hub's runner as an inbound link from `me`.

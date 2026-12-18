@@ -88,11 +88,17 @@ pub enum Scope {
     /// `channel.join`: reserved. In ircu3 a pseudo-user joining an existing channel under it skips the join checks
     /// (bans, `+i`, `+k`, `+l`, `+r`, `+Z`); no RustWorld action requires it.
     ChannelJoin,
+    /// `channel.burst`: a `BurstJoin` (a pseudo-user enters a channel as one member of a `BURST`, with op, voice and
+    /// modes); the core burst-joins every pseudo-user's configured channels with it.
+    ChannelBurst,
+    /// `channel.burst.ts`: with `channel.burst`, a `BurstJoin` with a TS older than the channel's, which wipes the
+    /// channel's modes and members' status. RustWorld asks for it whenever a `BurstJoin` names a TS.
+    ChannelBurstTs,
 }
 
 impl Scope {
     /// Every scope.
-    pub const ALL: [Scope; 21] = [
+    pub const ALL: [Scope; 23] = [
         Scope::Pseudo,
         Scope::ChannelMode,
         Scope::ChannelOpmode,
@@ -114,6 +120,8 @@ impl Scope {
         Scope::Sline,
         Scope::UserOpmode,
         Scope::ChannelJoin,
+        Scope::ChannelBurst,
+        Scope::ChannelBurstTs,
     ];
 
     /// The ircu3 scope string.
@@ -140,6 +148,8 @@ impl Scope {
             Scope::Sline => "sline",
             Scope::UserOpmode => "user.opmode",
             Scope::ChannelJoin => "channel.join",
+            Scope::ChannelBurst => "channel.burst",
+            Scope::ChannelBurstTs => "channel.burst.ts",
         }
     }
 }
@@ -225,6 +235,7 @@ fn actor(action: &Action) -> Option<SessionId> {
     match action {
         Action::Quit { session, .. }
         | Action::Join { session, .. }
+        | Action::BurstJoin { session, .. }
         | Action::Part { session, .. } => Some(*session),
         Action::Message { source, .. }
         | Action::Mode { source, .. }

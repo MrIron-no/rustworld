@@ -133,6 +133,7 @@ fn probe(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
             realname: "Probe".into(),
             umodes: "+ik".into(),
             channels: strings(raw, "channels"),
+            join: Default::default(),
         },
         other => return Err(ModuleError::Config(format!("presence {other}"))),
     };
@@ -627,7 +628,7 @@ async fn presence_joins_go_out_on_the_first_live_state_with_the_pseudo_user() {
     let joins = || {
         actions(&fake)
             .into_iter()
-            .filter(|a| matches!(a, Action::Join { .. }))
+            .filter(|a| matches!(a, Action::BurstJoin { .. }))
             .count()
     };
 
@@ -651,9 +652,14 @@ async fn presence_joins_go_out_on_the_first_live_state_with_the_pseudo_user() {
     until("join", || joins() == 1).await;
     assert_eq!(
         actions(&fake).last(),
-        Some(&Action::Join {
+        Some(&Action::BurstJoin {
             session,
-            channel: "#rw".into()
+            channel: "#rw".into(),
+            ts: None,
+            modes: String::new(),
+            args: Vec::new(),
+            op: true,
+            voice: false,
         })
     );
 }
@@ -844,9 +850,14 @@ async fn pseudo_module_gets_new_session_introduce_my_pseudo_then_join_once_in_th
     until("join", || actions(&fake).len() >= 2).await;
     assert_eq!(
         actions(&fake)[1],
-        Action::Join {
+        Action::BurstJoin {
             session,
-            channel: "#rw".into()
+            channel: "#rw".into(),
+            ts: None,
+            modes: String::new(),
+            args: Vec::new(),
+            op: true,
+            voice: false,
         }
     );
 
@@ -868,7 +879,7 @@ async fn pseudo_module_gets_new_session_introduce_my_pseudo_then_join_once_in_th
     .await;
     let joins = actions(&fake)
         .into_iter()
-        .filter(|a| matches!(a, Action::Join { .. }))
+        .filter(|a| matches!(a, Action::BurstJoin { .. }))
         .count();
     assert_eq!(joins, 1, "the pseudo-user's channels are joined once");
 }

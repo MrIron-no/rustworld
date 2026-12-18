@@ -136,6 +136,47 @@ pub(crate) fn parse_channel_modes(
     Ok(out)
 }
 
+/// The channel modes a burst join adds, from a mode string and its arguments (`"+nstk"`, `["key"]`): `+` and the
+/// channel's flags, `k` with a key and `l` with a limit. A `-`, `o v b e` (status and lists, which a burst join does
+/// not carry this way) or any other error refuses the whole string.
+pub(crate) fn burst_modes(
+    modes: &str,
+    args: &[String],
+) -> Result<ircu3_core::state::ChannelModes, String> {
+    let mut out = ircu3_core::state::ChannelModes::default();
+    for ModeItem { on, letter, arg } in modes::parse_channel_modes(modes, args)? {
+        if !on {
+            return Err(format!("a burst join only adds modes: -{letter}"));
+        }
+        match letter {
+            'k' => out.key = Some(arg.ok_or("mode k needs an argument")?),
+            'l' => {
+                let text = arg.ok_or("mode l needs an argument")?;
+                out.limit = Some(
+                    text.parse::<u32>()
+                        .map_err(|_| format!("bad channel limit {text:?}"))?,
+                );
+            }
+            'i' => out.invite_only = true,
+            'm' => out.moderated = true,
+            'n' => out.no_external = true,
+            't' => out.topic_ops = true,
+            's' => out.secret = true,
+            'p' => out.private = true,
+            'r' => out.reg_only = true,
+            'D' => out.del_joins = true,
+            'R' => out.registered = true,
+            'c' => out.no_colour = true,
+            'C' => out.no_ctcp = true,
+            'u' => out.no_part_msgs = true,
+            'M' => out.moderate_noreg = true,
+            'Z' => out.tls_only = true,
+            other => return Err(format!("a burst join cannot set mode {other}")),
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -151,6 +192,19 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn burst_modes_add_flags_key_and_limit_and_refuse_the_rest() {
+        let m = burst_modes("+nstkl", &args(&["sekrit", "12"])).unwrap();
+        assert!(m.no_external && m.secret && m.topic_ops && !m.invite_only);
+        assert_eq!((m.key.as_deref(), m.limit), (Some("sekrit"), Some(12)));
+        assert_eq!(burst_modes("", &[]).unwrap(), Default::default());
+        assert!(burst_modes("-n", &[]).is_err());
+        assert!(burst_modes("+o", &args(&["alice"])).is_err());
+        assert!(burst_modes("+b", &args(&["*!*@h"])).is_err());
+        assert!(burst_modes("+l", &args(&["many"])).is_err());
+        assert!(burst_modes("+k", &[]).is_err());
     }
 
     #[test]

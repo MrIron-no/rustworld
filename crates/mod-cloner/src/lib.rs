@@ -333,6 +333,7 @@ impl Module for Cloner {
                 realname: self.cfg.realname.clone(),
                 umodes: self.cfg.umodes.clone(),
                 channels: Vec::new(),
+                join: Default::default(),
             },
             subscription: Subscription {
                 kinds: BTreeSet::from([

@@ -12,6 +12,7 @@ host = "uworld.undernet.org"            # its hostname; set your own
 realname = "Oper services"              # its real name
 umodes = "+iodkw"                       # its user modes (default "+iodkw", as GNUWorld); the network's grant must allow them
 channels = ["#opers", "#ccontrol-limits"]  # oper channels the pseudo-user joins
+oper_channel_modes = "+isn"             # it burst-joins them opped, adding these modes (GNUWorld's operchanmodes; default "+isn")
 msgchan = "#opers"                      # the log channel, one of `channels`: the module's log lines, posted by its pseudo-user (no [[logging.sink]] needed)
 limitschan = "#ccontrol-limits"         # connection-limit refusal reports (log target module::ccontrol::limits), one of `channels`; "" turns them off (default "")
 # `channels`, `msgchan` and `limitschan` are oper channels, for IRC operators only: once the pseudo-user is in one it

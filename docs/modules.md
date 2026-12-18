@@ -88,7 +88,7 @@ How the module appears on the network.
 
 | `Presence` | What the network sees | Typical use |
 |---|---|---|
-| `Pseudo { nick, ident, host, realname, umodes, channels }` | A real user, introduced by the core, that joins `channels` | A service people talk to or that sits in channels |
+| `Pseudo { nick, ident, host, realname, umodes, channels, join }` | A real user, introduced by the core, that joins `channels` as `join` says | A service people talk to or that sits in channels |
 | `Stealth { names }` | Nothing visible. Messages to `name@<member>` reach the module (ircu2's `nick@server` routing) | Commands that should not show up as a user |
 | `None` | Nothing | Pure background work (timers, database, API) |
 
@@ -96,6 +96,10 @@ Rules:
 
 - The **core** introduces the pseudo-user, not the module. It allocates the session, submits the `Introduce` and joins
   the channels. A module never picks a session id. While the link is down, `ctx.my_pseudo()` is `None`.
+- The channels are **burst-joined** (`Action::BurstJoin`), as GNUWorld's `xServer::JoinChannel` puts its bots in: the
+  channel's own TS, op if `join.op` (`ChannelJoin::default()`: opped, no modes) and `join.modes` added. That needs
+  `channel.burst` in the network grant, which `rustworld grant` asks for; without it the burst join is refused and the
+  core joins the channel plainly, without op.
 - `Pseudo` requires the `pseudo` scope in the grant, or the module is refused at load (`presence = pseudo requires
   scope pseudo`).
 - A module owns **at most one** pseudo-user in v1.
@@ -434,6 +438,8 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | `channel.kick` | `Kick` with `Source::Server` or `Source::PseudoAct` |
 | `channel.topic` | `Topic` with `Source::Server` or `Source::PseudoAct` |
 | `channel.invite` | `Invite` with `Source::PseudoAct` (an `Invite` with `Source::Server` is refused whatever the grant) |
+| `channel.burst` | `BurstJoin`: an own pseudo-user (or pool user) enters a channel as a `BURST` member, with op, voice and modes; the core uses it for the pseudo-users' configured channels |
+| `channel.burst.ts` | A `BurstJoin` that names a `ts` (an older one wipes the channel's modes and members' status) |
 | `channel.register` | Setting or clearing channel mode `R` (in addition to the scope of the action) |
 | `account.set` | `AccountSet`; also a pool user spawned with an `account` (logged in at introduce) |
 | `channel.join` | Reserved: no action requires it. In ircu3 a pseudo-user joining an existing channel under it skips the join checks (bans, `+i`, `+k`, `+l`, `+r`, `+Z`) |

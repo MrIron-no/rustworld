@@ -574,6 +574,7 @@ mod tests {
                 realname: "r".into(),
                 umodes: "+ik".into(),
                 channels: vec![],
+                join: Default::default(),
             },
         );
         shared.set_presence(

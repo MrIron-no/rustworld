@@ -701,6 +701,10 @@ msgchan = "#log"
                 realname: "Oper services".to_owned(),
                 umodes: "+iodkw".to_owned(),
                 channels: vec!["#opers".to_owned(), "#log".to_owned()],
+                join: rustworld_core::ChannelJoin {
+                    op: true,
+                    modes: "+isn".to_owned(),
+                },
             }
         );
     }

@@ -373,6 +373,7 @@ Each act comes from where GNUWorld's ccontrol makes it:
 
 | Act | From |
 |---|---|
+| joining the oper channels: opped, with `oper_channel_modes` | the pseudo-user's burst join (as GNUWorld's `BurstChannels`) |
 | INVITE | the pseudo-user only (an invite comes from a user; while the pseudo-user is off the network INVITE answers that it cannot invite) |
 | KICK on an oper channel | the pseudo-user |
 | KICK elsewhere | the member's server |
@@ -408,6 +409,7 @@ config with mod.ccontrol the only module enabled (its example file: `nick = "UWo
 member = "uworld.undernet.org"
 scopes = [
     "broadcast",          # ccontrol: ANNOUNCE's notice to every user
+    "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
     "channel.invite",     # ccontrol: INVITE
     "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks
@@ -442,7 +444,9 @@ on_unreachable = "accept"
 
 - `scopes`: each line names the commands that need it, whether the act comes from the member's server or the
   pseudo-user ([Who makes the change](#who-makes-the-change)); `channel.mode` and `channel.kick` also keep the oper
-  channels for IRC operators only.
+  channels for IRC operators only. `channel.burst` puts the pseudo-user into its oper channels opped with
+  `oper_channel_modes`, as GNUWorld's ccontrol bursts its bot in; without it the channels are joined plainly and the
+  pseudo-user is not opped.
 - `pseudo` and `nicks = ["A", "UWorld"]`: the pseudo-user (`nick`) and ANNOUNCE's temporary user (`announce_nick`).
   Without `A` in the grant, announcements come from the pseudo-user.
 - `max_pseudo_users = 2`: the pseudo-user and, while an announcement is sent, the temporary user.

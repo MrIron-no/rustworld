@@ -188,6 +188,7 @@ For the example config with mod.ccontrol enabled (mod.debug in stealth, mod.ccon
 member = "uworld.undernet.org"
 scopes = [
     "broadcast",          # ccontrol: ANNOUNCE's notice to every user
+    "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
     "channel.invite",     # ccontrol: INVITE
     "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks

@@ -281,6 +281,8 @@ fn scope_strings_round_trip_exactly() {
             "sline",
             "user.opmode",
             "channel.join",
+            "channel.burst",
+            "channel.burst.ts",
         ]
     );
     for scope in Scope::ALL {

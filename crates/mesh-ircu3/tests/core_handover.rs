@@ -71,6 +71,7 @@ impl Module for Svc {
                 realname: "Svc".into(),
                 umodes: "+i".into(),
                 channels: vec!["#svc".into()],
+                join: Default::default(),
             },
             subscription: Subscription::all(),
             scopes: [Scope::Pseudo].into_iter().collect(),

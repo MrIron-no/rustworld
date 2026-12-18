@@ -108,6 +108,7 @@ fn probe(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
             realname: "Probe".into(),
             umodes: "+ik".into(),
             channels: strings(raw, "channels"),
+            join: Default::default(),
         },
         other => return Err(ModuleError::Config(format!("presence {other}"))),
     };

@@ -61,6 +61,7 @@ fn probe(raw: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
             realname: "Probe".into(),
             umodes: "+ik".into(),
             channels: vec!["#rw-log".into()],
+            join: Default::default(),
         },
         None => Presence::Stealth {
             names: vec![raw.get("tag").and_then(|v| v.as_str()).unwrap_or("").into()],

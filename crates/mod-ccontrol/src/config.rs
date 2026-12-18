@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rustworld_core::{ModuleError, Presence};
+use rustworld_core::{ChannelJoin, ModuleError, Presence};
 use rustworld_util::irc::{
     casefold_eq, valid_account, valid_channel, valid_host, valid_ident, valid_nick,
 };
@@ -36,6 +36,8 @@ struct RawConfig {
     umodes: String,
     #[serde(default)]
     channels: Vec<String>,
+    #[serde(default = "default_oper_channel_modes")]
+    oper_channel_modes: String,
     msgchan: String,
     #[serde(default)]
     limitschan: String,
@@ -63,6 +65,10 @@ fn default_umodes() -> String {
     "+iodkw".to_owned()
 }
 
+fn default_oper_channel_modes() -> String {
+    "+isn".to_owned()
+}
+
 fn default_announce_nick() -> String {
     "A".to_owned()
 }
@@ -77,6 +83,14 @@ fn default_maintenance_interval() -> String {
 
 fn default_excess_report_interval() -> String {
     "8h".to_owned()
+}
+
+/// Whether `modes` is empty or `+` followed by channel flags a burst join can add without an argument.
+fn oper_channel_modes_valid(modes: &str) -> bool {
+    modes.is_empty()
+        || modes
+            .strip_prefix('+')
+            .is_some_and(|flags| flags.chars().all(|c| "imntspDRrcCuMZ".contains(c)))
 }
 
 /// The parsed and validated `modules/ccontrol.toml`.
@@ -95,6 +109,9 @@ pub struct Config {
     pub umodes: String,
     /// Oper channels the pseudo-user joins (GNUWorld's `operchan`).
     pub channels: Vec<String>,
+    /// Channel modes the pseudo-user burst-joins the oper channels with, opped (GNUWorld's `operchanmodes`, its
+    /// example's `+isn` by default): `+` and channel flags, no key or limit.
+    pub oper_channel_modes: String,
     /// The log channel; one of `channels`. The module declares it as a log channel for its records (`module::<instance>`
     /// and below, except the limits reports).
     pub msgchan: String,
@@ -214,6 +231,15 @@ impl Config {
         if let Some(bad) = raw.channels.iter().find(|c| !valid_channel(c)) {
             return Err(invalid("channels", format!("not a channel name: {bad:?}")));
         }
+        if !oper_channel_modes_valid(&raw.oper_channel_modes) {
+            return Err(invalid(
+                "oper_channel_modes",
+                format!(
+                    "{:?}: `+` and channel flags only (no key, limit or `-`)",
+                    raw.oper_channel_modes
+                ),
+            ));
+        }
         if !raw.channels.iter().any(|c| casefold_eq(c, &raw.msgchan)) {
             return Err(invalid(
                 "msgchan",
@@ -266,6 +292,7 @@ impl Config {
             realname: raw.realname,
             umodes: raw.umodes,
             channels: raw.channels,
+            oper_channel_modes: raw.oper_channel_modes,
             msgchan: raw.msgchan,
             limitschan: raw.limitschan,
             database: raw.database,
@@ -285,6 +312,10 @@ impl Config {
             realname: self.realname.clone(),
             umodes: self.umodes.clone(),
             channels: self.channels.clone(),
+            join: ChannelJoin {
+                op: true,
+                modes: self.oper_channel_modes.clone(),
+            },
         }
     }
 }
@@ -456,6 +487,28 @@ bootstrap_coder = "Alice"
     }
 
     #[test]
+    fn oper_channels_are_burst_joined_opped_with_the_oper_channel_modes() {
+        let cfg = parse(MINIMAL).unwrap();
+        assert_eq!(cfg.oper_channel_modes, "+isn");
+        let Presence::Pseudo { join, .. } = cfg.presence() else {
+            panic!("a pseudo-user");
+        };
+        assert_eq!(
+            join,
+            ChannelJoin {
+                op: true,
+                modes: "+isn".to_owned()
+            }
+        );
+        let cfg = parse(&format!("{MINIMAL}oper_channel_modes = \"+ns\"\n")).unwrap();
+        assert_eq!(cfg.oper_channel_modes, "+ns");
+        for bad in ["+k", "+l", "-n", "ns", "+o"] {
+            let err = config_error(&format!("{MINIMAL}oper_channel_modes = \"{bad}\"\n"));
+            assert!(err.contains("oper_channel_modes"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn channels_must_be_channel_names() {
         // The name rules themselves are tested in `rustworld_util::irc`.
         for bad in ["opers", "#a b", "&local"] {
@@ -577,6 +630,10 @@ bootstrap_coder = "Alice"
                 realname: "Oper services".to_owned(),
                 umodes: "+iko".to_owned(),
                 channels: vec!["#opers".to_owned()],
+                join: rustworld_core::ChannelJoin {
+                    op: true,
+                    modes: "+isn".to_owned(),
+                },
             }
         );
     }

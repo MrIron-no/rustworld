@@ -452,6 +452,7 @@ fn manifest_and_network_needs_follow_the_config() {
             realname: "I am the clone man!".to_owned(),
             umodes: "+idk".to_owned(),
             channels: Vec::new(),
+            join: Default::default(),
         }
     );
     assert_eq!(

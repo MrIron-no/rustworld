@@ -81,7 +81,7 @@ use rustworld_mesh::{
     Action, InboundMessage, InboundTarget, Outcome, PseudoSpec, ServerId, SessionId, State,
 };
 
-use crate::module::Presence;
+use crate::module::{ChannelJoin, Presence};
 
 const TARGET: &str = "rustworld::presence";
 
@@ -132,6 +132,9 @@ pub struct PseudoConfig {
     pub umodes: String,
     /// Channels joined after the introduction.
     pub channels: Vec<String>,
+    /// How they are joined. A spec handed over without it (an older RustWorld) reads as the default.
+    #[serde(default)]
+    pub join: ChannelJoin,
 }
 
 /// Presence state of one pseudo module.
@@ -181,6 +184,8 @@ pub struct Routed {
 pub enum PresenceAction {
     /// `Introduce` of this session.
     Introduce(SessionId),
+    /// `BurstJoin` of this channel; refused, the channel is joined plainly (`Join`).
+    BurstJoin(String),
     /// `Join` of this channel.
     Join(String),
 }
@@ -227,6 +232,30 @@ fn umodes_allowed(umodes: &str) -> bool {
     match umodes.strip_prefix('+') {
         Some(rest) => rest.chars().all(|c| ALLOWED_UMODES.contains(&c)),
         None => umodes.is_empty(),
+    }
+}
+
+/// The step that puts `session` into `channel` as configured: a burst join with the channel's own TS (`ts: None`),
+/// op as `join` asks and its modes. [`PresenceRouter::on_outcome`] falls back to a plain `Join` if it is refused (no
+/// `channel.burst` in the grant, or a network that predates burst joins).
+fn burst_join(
+    instance: &str,
+    session: SessionId,
+    channel: &str,
+    join: &ChannelJoin,
+) -> PresenceStep {
+    PresenceStep::Submit {
+        instance: instance.to_owned(),
+        kind: PresenceAction::BurstJoin(channel.to_owned()),
+        action: Action::BurstJoin {
+            session,
+            channel: channel.to_owned(),
+            ts: None,
+            modes: join.modes.clone(),
+            args: Vec::new(),
+            op: join.op,
+            voice: false,
+        },
     }
 }
 
@@ -280,6 +309,7 @@ impl PresenceRouter {
                 realname,
                 umodes,
                 channels,
+                join,
             } => {
                 if !umodes_allowed(umodes) {
                     return Err(PresenceError::InvalidUmodes {
@@ -294,6 +324,7 @@ impl PresenceRouter {
                     realname: realname.clone(),
                     umodes: umodes.clone(),
                     channels: channels.clone(),
+                    join: join.clone(),
                 };
                 let state = match self.restored.remove(instance) {
                     Some(old) => PseudoState { spec, ..old },
@@ -409,14 +440,7 @@ impl PresenceRouter {
                         .get(&casefold_rfc1459(channel))
                         .is_some_and(|c| c.members.contains_key(&session));
                     if !member {
-                        steps.push(PresenceStep::Submit {
-                            instance: instance.clone(),
-                            kind: PresenceAction::Join(channel.clone()),
-                            action: Action::Join {
-                                session,
-                                channel: channel.clone(),
-                            },
-                        });
+                        steps.push(burst_join(instance, session, channel, &p.spec.join));
                     }
                 }
                 steps.push(PresenceStep::SetPseudo(instance.clone(), Some(session)));
@@ -487,6 +511,27 @@ impl PresenceRouter {
             return Vec::new();
         };
         let session = match kind {
+            PresenceAction::BurstJoin(channel) => {
+                return match (outcome, p.session) {
+                    (Outcome::Refused(reason), Some(session)) => {
+                        tracing::info!(target: TARGET, instance, channel = %channel, %reason, "pseudo-user burst join refused; joining plainly");
+                        vec![PresenceStep::Submit {
+                            instance: instance.to_owned(),
+                            kind: PresenceAction::Join(channel.clone()),
+                            action: Action::Join {
+                                session,
+                                channel: channel.clone(),
+                            },
+                        }]
+                    }
+                    (Outcome::Refused(_), None) => Vec::new(),
+                    (Outcome::Confirmed, _) => Vec::new(),
+                    (Outcome::TimedOut, _) => {
+                        tracing::warn!(target: TARGET, instance, channel = %channel, "pseudo-user burst join not confirmed");
+                        Vec::new()
+                    }
+                };
+            }
             PresenceAction::Join(channel) => {
                 if !matches!(outcome, Outcome::Confirmed) {
                     tracing::warn!(target: TARGET, instance, channel = %channel, ?outcome, "pseudo-user join not confirmed");
@@ -583,14 +628,7 @@ impl PresenceRouter {
                     .get(&casefold_rfc1459(channel))
                     .is_some_and(|c| c.members.contains_key(&session));
                 if !member {
-                    steps.push(PresenceStep::Submit {
-                        instance: instance.clone(),
-                        kind: PresenceAction::Join(channel.clone()),
-                        action: Action::Join {
-                            session,
-                            channel: channel.clone(),
-                        },
-                    });
+                    steps.push(burst_join(instance, session, channel, &p.spec.join));
                 }
             }
         }
@@ -737,6 +775,7 @@ mod tests {
             realname: "Service".into(),
             umodes: umodes.into(),
             channels: channels.iter().map(|c| (*c).to_owned()).collect(),
+            join: Default::default(),
         }
     }
 
@@ -952,11 +991,8 @@ mod tests {
             p.on_state(&state),
             vec![PresenceStep::Submit {
                 instance: "x".into(),
-                kind: PresenceAction::Join("#b".into()),
-                action: Action::Join {
-                    session: sid(5),
-                    channel: "#b".into()
-                },
+                kind: PresenceAction::BurstJoin("#b".into()),
+                action: burst(sid(5), "#b"),
             }]
         );
         assert!(p.on_state(&state).is_empty());
@@ -1162,17 +1198,58 @@ mod tests {
         assert_eq!(r.pseudo_session("x"), Some(sid(42)));
     }
 
+    /// The burst join the router submits for a configured channel: the channel's own TS, opped, no modes.
+    fn burst(session: SessionId, channel: &str) -> Action {
+        Action::BurstJoin {
+            session,
+            channel: channel.into(),
+            ts: None,
+            modes: String::new(),
+            args: Vec::new(),
+            op: true,
+            voice: false,
+        }
+    }
+
     fn joins(steps: &[PresenceStep]) -> Vec<String> {
         steps
             .iter()
             .filter_map(|s| match s {
                 PresenceStep::Submit {
-                    action: Action::Join { channel, .. },
+                    action: Action::BurstJoin { channel, .. },
                     ..
                 } => Some(channel.clone()),
                 _ => None,
             })
             .collect()
+    }
+
+    /// A refused burst join (no `channel.burst` in the grant) falls back to a plain join; a confirmed one, or a
+    /// refusal once the pseudo-user is gone, adds nothing.
+    #[test]
+    fn a_refused_burst_join_falls_back_to_a_plain_join() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("x", &pseudo("X", "+ik", &["#a"])).unwrap();
+        p.on_ready(&empty());
+        p.session_assigned("x", sid(5));
+        let kind = PresenceAction::BurstJoin("#a".into());
+        assert!(p.on_outcome("x", &kind, &Outcome::Confirmed).is_empty());
+        assert_eq!(
+            p.on_outcome("x", &kind, &Outcome::Refused("scope".into())),
+            vec![PresenceStep::Submit {
+                instance: "x".into(),
+                kind: PresenceAction::Join("#a".into()),
+                action: Action::Join {
+                    session: sid(5),
+                    channel: "#a".into()
+                },
+            }]
+        );
+        p.on_quit("x");
+        assert!(
+            p.on_outcome("x", &kind, &Outcome::Refused("scope".into()))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1186,6 +1263,7 @@ mod tests {
                 realname: "Service".into(),
                 umodes: "+i".into(),
                 channels: vec![],
+                join: Default::default(),
             },
             introduced: true,
             collisions: 0,
@@ -1223,6 +1301,7 @@ mod tests {
                     realname: "Service".into(),
                     umodes: "+i".into(),
                     channels: vec![],
+                    join: Default::default(),
                 },
                 introduced: false,
                 collisions: 0,
@@ -1254,6 +1333,7 @@ mod tests {
                 realname: "Service".into(),
                 umodes: "+i".into(),
                 channels: vec![],
+                join: Default::default(),
             },
             introduced: true,
             collisions: 0,
@@ -1340,11 +1420,8 @@ mod tests {
         assert_eq!(joins(&steps), vec!["#B".to_owned()]);
         assert!(steps.contains(&PresenceStep::Submit {
             instance: "x".into(),
-            kind: PresenceAction::Join("#B".into()),
-            action: Action::Join {
-                session: sid(4),
-                channel: "#B".into()
-            },
+            kind: PresenceAction::BurstJoin("#B".into()),
+            action: burst(sid(4), "#B"),
         }));
         assert!(introduce_nick(&steps).is_empty());
     }

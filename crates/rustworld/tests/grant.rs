@@ -151,6 +151,7 @@ fn the_example_with_ccontrol_gets_the_union_of_both_modules() {
         strings(&service["scopes"]),
         [
             "broadcast",
+            "channel.burst",
             "channel.clearmode",
             "channel.invite",
             "channel.kick",

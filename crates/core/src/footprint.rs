@@ -153,6 +153,8 @@ impl Footprint {
                 | ServiceAct::OpMode { channel, .. }
                 | ServiceAct::ClearMode { channel, .. }
                 | ServiceAct::Topic { channel, .. } => self.channel(channel),
+                // A join, the channel's modes and (an older TS) every member's status.
+                ServiceAct::BurstJoin { channel, .. } => self.channel(channel),
                 ServiceAct::Gline { .. } => self.gline(),
                 ServiceAct::Jupe { .. } => self.all = true,
                 ServiceAct::Invite { .. } | ServiceAct::Sline { .. } => {}

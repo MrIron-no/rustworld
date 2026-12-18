@@ -124,6 +124,27 @@ impl LogChannel {
     }
 }
 
+/// How a pseudo-user enters its configured channels: a burst join (`Action::BurstJoin`), as GNUWorld's
+/// `xServer::JoinChannel` puts its bots in, with the channel's own TS, op as asked and `modes` added. Without the
+/// `channel.burst` scope in the network grant the burst join is refused and the core joins the channel plainly.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChannelJoin {
+    /// Whether the pseudo-user gets op (GNUWorld's `getOps`, on by default).
+    pub op: bool,
+    /// Channel modes to add, `+` and letters (`"+isn"`); arguments are not supported here. Empty: none.
+    pub modes: String,
+}
+
+impl Default for ChannelJoin {
+    /// Opped, no modes added: GNUWorld's default for a bot's channels, without its `+tn`.
+    fn default() -> Self {
+        ChannelJoin {
+            op: true,
+            modes: String::new(),
+        }
+    }
+}
+
 /// How a module appears on the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presence {
@@ -141,6 +162,8 @@ pub enum Presence {
         umodes: String,
         /// Channels to join.
         channels: Vec<String>,
+        /// How the pseudo-user enters `channels`.
+        join: ChannelJoin,
     },
     /// Stealth `name@member` names only.
     Stealth {

@@ -10,7 +10,7 @@ use ircu3_service::{ServiceCore, SubmitError};
 use rustworld_mesh::{Action, MessageId, MsgTarget, QueryId, SessionId, Source, UserOpMode};
 
 use crate::bounded::BoundedMap;
-use crate::mapping::{irc_kind, parse_channel_modes};
+use crate::mapping::{burst_modes, irc_kind, parse_channel_modes};
 use crate::workarounds::introduce;
 
 /// What a dispatched action is waiting for.
@@ -92,6 +92,18 @@ pub(crate) fn dispatch(
                 key: None,
             },
         )),
+        Action::BurstJoin {
+            session,
+            channel,
+            ts,
+            modes,
+            args,
+            op,
+            voice,
+        } => {
+            let modes = burst_modes(&modes, &args)?;
+            pending(core.burst_join(now, session, &channel, ts, modes, op, voice))
+        }
         Action::Part {
             session,
             channel,

@@ -171,6 +171,7 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `Message` from the server, broadcast | `send_as_server(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
 | `Message` from the server to a channel | `send_as_server(.., MsgTarget::Channel(casefold(c)), ..)` | `server.notice` | at once |
 | `Join`, `Part` | `submit(InjectOp::Join { .. })`, `submit(InjectOp::Part { .. })` | none (ordinary rules; no ban or key override) | `RequestId` |
+| `BurstJoin` | `burst_join(now, session, channel, ts, modes, op, voice)` (a `pseudo_act` of `ServiceAct::BurstJoin`; `modes` from `+` and channel flags, `k` and `l` with their arguments) | `channel.burst`; `channel.burst.ts` for a `ts` older than the channel's; `+R` also `channel.register` | `RequestId` |
 | `Mode` from a pseudo-user | `submit(InjectOp::Mode { session, channel, changes })` | none as channel op, else `channel.mode`. `+R` and `-R`: `channel.register` and `channel.mode` | `RequestId` |
 | `Mode` from the server | `server_act(ServiceAct::Mode { .. })` | `channel.mode`; `+R` also `channel.register` | `RequestId` |
 | `OpMode` from a pseudo-user | `submit(InjectOp::OperMode { .. })` | `channel.opmode`; `+R` also `channel.register` | `RequestId` |
@@ -448,6 +449,13 @@ What moved in the service API and the replicated state between the two pins, and
 | `server_act` refuses `ServiceAct::Invite` (`service: an invite needs a pseudo-user (by)`): an invite comes from a user, as ircu2's `ms_invite` has it, so a server's never reached P10 users. A pseudo-user's invite (`pseudo_act` or its own `INVITE`) reaches P10 users as that user's `I` | The core refuses `Invite` with `Source::Server` whatever the grant (`ScopeError::ServerInvite`); the adapter and the fake mesh refuse it too. mod.ccontrol's INVITE comes from its pseudo-user only, and answers that it cannot invite while that is off the network |
 | `RunnerHandle::shutdown()` and `Host::shutdown`: a member that leaves says goodbye on its links (`Frame::Bye`, 500 ms to carry it), so its neighbours split it off at once; `stop()` stays silent, for a hot upgrade | The adapter's `Member` forwards `Host::shutdown` to `ServiceCore::shutdown`; `MeshCommand::Shutdown`, the command channel closing and a refused grant shut the runner down with the goodbye, the freeze still stops it silently. The daemon waits up to 3 s for the backend to stop before it exits (`Ircu3Status::stopped`) |
 | A P10 border acknowledges a mesh kick of a mesh user with its `PART`; a stranded server rejoins through peers outside its branch's side | Nothing to map |
+
+## Changes from ircu3 `889ee330` to `bc4c412a`
+
+| ircu3 change | RustWorld |
+|---|---|
+| Service burst join: `ServiceCore::burst_join` (`ServiceAct::BurstJoin`, through `pseudo_act`), scopes `channel.burst` and `channel.burst.ts`. A pseudo-user enters a channel as a `BURST` member (ircu2 `m_burst` rules); P10 sees it in the member's burst before its `EB`, afterwards as `J` and a server `M +o`. Rules v1's encoding changes: every server runs this build | `Action::BurstJoin` and `Scope::ChannelBurst`/`ChannelBurstTs`. The core burst-joins every pseudo-user's configured channels (`Presence::Pseudo { join }`: opped by default; mod.ccontrol adds `oper_channel_modes`, GNUWorld's `operchanmodes`) and falls back to a plain `Join` when refused. `rustworld grant` asks for `channel.burst` for every pseudo-user with channels |
+| `Host::shutdown` has no default | The adapter's `Member` already implements it |
 
 ## Current limitations of `ircu3-service`
 

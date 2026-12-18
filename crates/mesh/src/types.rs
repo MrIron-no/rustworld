@@ -150,6 +150,28 @@ pub enum Action {
         /// Channel name.
         channel: String,
     },
+    /// A pseudo-user enters a channel as one member of an ircu2 `BURST` (ircu3's service burst join), as GNUWorld's
+    /// `xServer::JoinChannel` puts its bots in: with op and voice as asked and `modes` added. A missing channel is
+    /// created at `ts` (`None`: now) with exactly `modes`; an existing one keeps its TS when `ts` is `None` or not
+    /// older, and takes `ts` (wiping its modes and every member's op and voice) when older. Scope `channel.burst`;
+    /// with a `ts` also `channel.burst.ts`; `+R` in `modes` also `channel.register`. Clients see the `JOIN`, then a
+    /// `MODE` from the server.
+    BurstJoin {
+        /// The pseudo-user (its own, or a pool user).
+        session: SessionId,
+        /// Channel name.
+        channel: String,
+        /// The channel TS to burst with; `None`: the channel's own (now for a new channel).
+        ts: Option<u64>,
+        /// Channel modes to add, `+` and letters only, e.g. `"+nst"` or `"+k"` (no `-`, no `o v b e`).
+        modes: String,
+        /// The arguments of `modes`: the key of `k`, the limit of `l`, in order.
+        args: Vec<String>,
+        /// Whether the pseudo-user gets op.
+        op: bool,
+        /// Whether the pseudo-user gets voice.
+        voice: bool,
+    },
     /// A pseudo-user leaves a channel.
     Part {
         /// The pseudo-user.
@@ -440,6 +462,7 @@ impl Action {
             },
             other @ (Action::Introduce(_)
             | Action::Join { .. }
+            | Action::BurstJoin { .. }
             | Action::Mode { .. }
             | Action::OpMode { .. }
             | Action::ClearMode { .. }
@@ -462,6 +485,7 @@ impl Action {
             | Action::Quit { .. }
             | Action::Join { .. }
             | Action::Part { .. } => Some("pseudo"),
+            Action::BurstJoin { .. } => Some("channel.burst"),
             Action::Message { source, target, .. } => match (source, target) {
                 (_, MsgTarget::Broadcast) => Some("broadcast"),
                 (Source::Pseudo(_) | Source::PseudoAct(_), _) => Some("pseudo"),
@@ -505,6 +529,7 @@ impl Action {
             Action::Quit { .. } => "quit",
             Action::Message { .. } => "message",
             Action::Join { .. } => "join",
+            Action::BurstJoin { .. } => "burst_join",
             Action::Part { .. } => "part",
             Action::Mode { .. } => "mode",
             Action::OpMode { .. } => "opmode",
@@ -541,6 +566,16 @@ impl Action {
             } if modes.contains('R') => vec!["channel.register", "channel.mode"],
             Action::Mode { modes, .. } | Action::OpMode { modes, .. } if modes.contains('R') => {
                 vec!["channel.register"]
+            }
+            Action::BurstJoin { ts, modes, .. } => {
+                let mut extra = Vec::new();
+                if ts.is_some() {
+                    extra.push("channel.burst.ts");
+                }
+                if modes.contains('R') {
+                    extra.push("channel.register");
+                }
+                extra
             }
             _ => Vec::new(),
         }
