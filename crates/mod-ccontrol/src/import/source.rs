@@ -10,6 +10,8 @@ pub(super) struct SrcOper {
     pub(super) user_id: i32,
     pub(super) user_name: String,
     pub(super) account: Option<String>,
+    /// GNUWorld's stored account ID (`accountts`, ircu2's `acc_id`); 0 for none.
+    pub(super) accountts: i32,
     pub(super) access: i32,
     pub(super) saccess: i32,
     pub(super) server: String,
@@ -131,7 +133,7 @@ pub(super) async fn read_source(src: &PgPool) -> Result<Source, ImportError> {
         opers: fetch(
             &mut tx,
             "opers",
-            "SELECT user_id, user_name, account, access, saccess, server, issuspended, suspend_expires, \
+            "SELECT user_id, user_name, account, accountts, access, saccess, server, issuspended, suspend_expires, \
              suspend_level, suspended_by, suspend_reason, isuhs, isoper, isadmin, issmt, iscoder, getlogs, needop, \
              autoop, email, last_updated_by, last_updated, notice, is_deleted FROM opers ORDER BY user_id",
         )

@@ -422,7 +422,7 @@ accepted: it only went into G-lines of unidented clients, which are reported her
 | `excess_report_interval` | duration | `"8h"` | Shortest interval between two reports of the same excess (by limit group and mask) that is not G-lined: a `no_gline` group's excess, an unidented client, or a user that is not a new connection. A report also goes out when the count grew by 100 since the last one |
 | `show_changline_ips` | boolean | `false` | Whether the IPs a channel G-line hits are logged |
 | `url_excessive_conn` | string | `""` | Appended to the reason of automatic G-lines for excessive connections |
-| `bootstrap_coder` | string | unset | A services account (printable ASCII, no spaces, at most 64 characters). If the oper table is empty when the instance loads, this account is added as a CODER, so a fresh install has an oper to run ADDUSER. Once any oper exists it is ignored |
+| `bootstrap_coder` | table | unset | `{ account = "<services account>", id = <its account ID> }`: the account (printable ASCII, no spaces, at most 64 characters) and its ID above 0 (ircu2's `acc_id`). While no oper has an account ID when the instance loads, this account is made a CODER with that ID (or that ID is stored with the account's row), so a fresh install has an oper to run ADDUSER. Once an oper has an ID it is ignored. The account alone is refused |
 | `[oper_classes]` | table | empty | The IRC operator class remote oper (`auto_op`) gives each oper level: keys `uhs`, `oper`, `admin`, `smt`, `coder` (any case), values class names (one word, at most 32 characters). A level without an entry gets `oper`, ircu3's default class; `rustworld grant` lists the classes, `oper` first (the grant's default) whenever some level has no entry |
 
 Its database and the level and rate of its log channels go in the [`[core]` table](#the-core-table-of-a-module-file):
@@ -430,7 +430,7 @@ Its database and the level and rate of its log channels go in the [`[core]` tabl
 to load without one. Its tables live in the schema `ccontrol` of that database.
 
 Opers are added by opers, so a new install needs `bootstrap_coder` once: load the instance, check the WARN
-"created the first oper <account> from bootstrap_coder; remove the key", then remove the key. Left in place it does
+"made <account> (account ID <id>) the first CODER from bootstrap_coder; remove the key", then remove the key. Left in place it does
 nothing (an INFO line at each load says so), but removing it keeps a later empty table from silently getting a CODER.
 
 No key is applied live: `reload-config` accepts an unchanged file and refuses any change; reload the instance to apply

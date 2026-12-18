@@ -848,8 +848,8 @@ async fn a_demotion_to_a_class_the_grant_lacks_deopers() {
     assert!(h.modes().is_empty());
 }
 
-/// An account names an oper only with the oper's account ID: another ID (a re-registered account) or none is no
-/// oper, and auto_op leaves the user alone; an oper not bound yet is identified, but auto_op waits for the binding.
+/// An account names an oper only with the oper's account ID: another ID (a re-registered account), none, or an oper
+/// with no ID stored is no oper, and auto_op leaves the user alone.
 #[test]
 fn the_account_id_must_be_the_opers() {
     let mut tables = tables();
@@ -872,14 +872,9 @@ fn the_account_id_must_be_the_opers() {
     assert!(wanted(&config, &tables, user(1), 0).is_some());
     assert!(wanted(&config, &tables, user(2), 0).is_none());
     assert!(wanted(&config, &tables, user(3), 0).is_none());
+    // An oper with no ID stored is nobody's.
     tables.opers.get_mut("alice").unwrap().account_id = None;
-    assert!(
-        matches!(tables.identify(user(2)), Identity::Oper(_)),
-        "unbound: any ID binds"
-    );
+    assert!(matches!(tables.identify(user(1)), Identity::NotBound(_)));
     assert!(matches!(tables.identify(user(3)), Identity::NoAccountId(_)));
-    assert!(
-        wanted(&config, &tables, user(1), 0).is_none(),
-        "auto_op waits for the binding"
-    );
+    assert!(wanted(&config, &tables, user(1), 0).is_none());
 }

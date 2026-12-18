@@ -116,9 +116,6 @@ struct Opts {
     grant_pool: bool,
     /// The `[oper_classes]` table of the module config, as TOML lines.
     oper_classes: &'static str,
-    /// Bind the bootstrap oper to alice's account ID before the test (her first command does it), so the binding
-    /// notice is not part of the test's first reply.
-    bind_coder: bool,
 }
 
 impl Default for Opts {
@@ -128,7 +125,6 @@ impl Default for Opts {
             maintenance_interval: "60s",
             grant_pool: true,
             oper_classes: "",
-            bind_coder: true,
         }
     }
 }
@@ -141,7 +137,8 @@ fn write_config(db_url: &str, o: &Opts) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let bootstrap = o
         .bootstrap_coder
-        .map(|a| format!("bootstrap_coder = \"{a}\"\n"))
+        // alice's account ID on the test network (`with_alice`).
+        .map(|a| format!("bootstrap_coder = {{ account = \"{a}\", id = 1 }}\n"))
         .unwrap_or_default();
     let database = if o.grant_pool {
         format!("[core.database]\nurl = \"{db_url}\"\nmax_connections = 6\nmin_connections = 0\n")
@@ -296,15 +293,6 @@ impl Env {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(3)).await;
-            }
-            if o.bind_coder && o.bootstrap_coder == Some("alice") {
-                let first = env.alice("HELP").await;
-                assert!(
-                    first
-                        .iter()
-                        .any(|l| l.starts_with("Your account ID (1) is now stored")),
-                    "alice was not bound: {first:?}"
-                );
             }
         }
         Some(env)
@@ -536,11 +524,7 @@ async fn bootstrap_coder_is_created_and_only_opers_are_answered() {
         .account(5, "alice", 0, 0)
         .oper(5, "opers")
         .build();
-    let opts = Opts {
-        bind_coder: false,
-        ..Opts::default()
-    };
-    let Some(env) = Env::start("bootstrap", opts, initial).await else {
+    let Some(env) = Env::start("bootstrap", Opts::default(), initial).await else {
         return;
     };
 
@@ -562,31 +546,10 @@ async fn bootstrap_coder_is_created_and_only_opers_are_answered() {
         .unwrap();
     assert_eq!(
         row.get::<Option<i64>, _>("account_id"),
-        None,
-        "not bound yet"
+        Some(1),
+        "the key's ID"
     );
-
-    // Her first command binds the oper to her account's ID, and she is told so in GNUWorld's words; the second does
-    // not tell her again.
     let help = env.alice("HELP").await;
-    assert_eq!(
-        help[..2],
-        [
-            "Your account ID (1) is now stored in my database along with your account.",
-            "This ensures that if your username expires and gets re-registered, I will see the difference. \
-             You should never see this message again"
-        ]
-    );
-    let row = sqlx::query("SELECT account_id FROM ccontrol.opers")
-        .fetch_one(&env.pool)
-        .await
-        .unwrap();
-    assert_eq!(row.get::<Option<i64>, _>("account_id"), Some(1));
-    let help = env.alice("HELP").await;
-    assert!(
-        !help.iter().any(|l| l.starts_with("Your account ID")),
-        "{help:?}"
-    );
     // The oper's account name is not enough: with another ID, or none, an IRC operator is told they are no oper.
     for (session, nick) in [(4, "imposter"), (5, "noid")] {
         let reply = env.say(session, nick, Some("alice"), "HELP").await;

@@ -134,8 +134,8 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
             }
         }
     };
-    // Bound at once to the account's ID when a client is logged in to it; otherwise its first command binds it.
-    let account_id = cx
+    // The oper is the account with its ID (see `Snapshot::identify`), taken from a client logged in to it now.
+    let Some(account_id) = cx
         .net
         .users
         .values()
@@ -144,10 +144,15 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
                 .as_deref()
                 .is_some_and(|a| a.eq_ignore_ascii_case(account))
         })
-        .find_map(|u| i64::try_from(u.account_meta.id).ok().filter(|id| *id > 0));
+        .find_map(|u| i64::try_from(u.account_meta.id).ok().filter(|id| *id > 0))
+    else {
+        return Err(format!(
+            "{account} must be logged in to an account with an ID to be added"
+        ));
+    };
     let new = NewOper {
         account: account.clone(),
-        account_id,
+        account_id: Some(account_id),
         level: level.as_i16(),
         server,
         email: None,

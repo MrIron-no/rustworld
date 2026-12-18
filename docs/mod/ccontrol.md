@@ -79,10 +79,11 @@ Everything about the instance is in its own file, `modules/ccontrol.toml`; `rust
 7. **ANNOUNCE nick.** ANNOUNCE speaks from a temporary user named `announce_nick` (default `A`); the module declares
    it, and the grant's `nicks` must allow it. When the core or the network refuses it, announcements come from the
    module's pseudo-user instead.
-8. **The first oper.** Opers are added by opers. On a fresh install, set `bootstrap_coder = "<your account>"` in
-   `modules/ccontrol.toml`: on load, while the oper table is empty, that account becomes a CODER, who can then
-   ADDUSER the rest. The key does nothing once any oper exists; remove it after the first start. Importing from
-   GNUWorld (below) makes it unnecessary.
+8. **The first oper.** Opers are added by opers. On a fresh install, set
+   `bootstrap_coder = { account = "<your account>", id = <its account ID> }` in `modules/ccontrol.toml`: on load,
+   while no oper has an account ID, that account becomes a CODER with that ID, who can then ADDUSER the rest. The ID
+   is the account's ircu2 `acc_id`: X's user ID on a network whose accounts are X's. The key does nothing once an oper
+   has an ID; remove it after the first start. Importing from GNUWorld (below) makes it unnecessary.
 
 mod.ccontrol has core control: CODERs can stop the whole daemon with SHUTDOWN, and use REHASH and STATUS.
 
@@ -95,14 +96,14 @@ sender is the oper whose **services account** equals the sender's account (compa
 whose stored account ID equals the account's ID (ircu2's `acc_id`; X's user id on a network with GNUWorld's X), as
 GNUWorld's ccontrol checks it, so an account that expired and was registered again by someone else is no oper:
 
-- An account whose ID differs from the oper's is not that oper; the module logs the mismatch (WARN) and the sender is
-  treated as any user without an oper account.
-- An account with no ID (0) is not the oper either. This is stricter than GNUWorld, which let such a client through.
-- An oper with no ID stored yet (added by `bootstrap_coder` or by ADDUSER while the account was not online, or
-  imported) is bound to the ID of the account that sends their first command, and told so in GNUWorld's words: `Your
-  account ID (<id>) is now stored in my database along with your account.` ADDUSER binds at once when a client is
-  logged in to the account. auto_op waits for the binding. To move an oper to a re-registered account, REMUSER and
-  ADDUSER it.
+- An account whose ID differs from the oper's (a re-registered account) is not that oper; the module logs the mismatch
+  (WARN) and the sender is treated as any user without an oper account.
+- An account with no ID (0) is not the oper either, nor is anyone the oper of a row with no ID stored (one made before
+  IDs were kept). This is stricter than GNUWorld, which let both through.
+- An oper's ID is stored when the oper is made: ADDUSER takes it from a client logged in to the account (and refuses
+  `<account> must be logged in to an account with an ID to be added` while there is none), `bootstrap_coder` names
+  it, and the GNUWorld import carries GNUWorld's. Nothing binds an ID later. To move an oper to a re-registered
+  account, REMUSER and ADDUSER it.
 
 Every message then passes these checks, in GNUWorld's order:
 
@@ -287,7 +288,7 @@ logged to the msgchan unless an oper marked it `-nl`.
 
 | Command | Level | Does |
 |---|---|---|
-| `ADDUSER <account> <uhs\|oper\|admin\|smt\|coder> [server]` | ADMIN | Add an oper by services account, on your server unless an SMT or above names another; a new ADMIN needs a server |
+| `ADDUSER <account> <uhs\|oper\|admin\|smt\|coder> [server]` | ADMIN | Add an oper by services account and its account ID, taken from a client logged in to it, on your server unless an SMT or above names another; a new ADMIN needs a server |
 | `REMUSER <account>` | ADMIN | Remove an oper |
 | `MODUSER <account> <option> [value] [<option> [value]] ...` | OPER | Change an oper: `-s <server>`, `-gl on\|off` (receive logs), `-op on\|off` (must be an IRC operator), `-ua` (reset rights to the level's), `-uf <oper\|admin\|smt\|coder>`, `-e <email>`, `-mt m\|n` (message or notice), `-autoop on\|off` (made an IRC operator when recognised, see [Remote oper](#remote-oper-auto_op)); an unknown option is skipped |
 | `ADDCOMMAND [-fr] <account\|-allopers\|-alladmins\|-allsmts\|-allcoders> <command>` | ADMIN | Grant an oper one command beyond its level; an `-all` flag in place of the account grants it to every oper of that level and above; `-fr` adds it even below the command's minimum level (SMT and above) |
@@ -525,7 +526,7 @@ What is carried over:
 
 | GNUWorld | RustWorld | Notes |
 |---|---|---|
-| `opers` | `opers` | Keyed by `account`, lowercased; rows without a usable services account, deleted rows and rows with no level flag are skipped and listed. Level = the highest of `isUHS`..`isCODER`. `server`, `needOP`, `autoop`, `getLOGS`, `notice` (as `use_notice`) and `email` are kept, and a suspension still running with its level, setter and reason |
+| `opers` | `opers` | Keyed by `account`, lowercased, with its account ID from `accountts`; rows without a usable services account, without an account ID (`accountts` 0), deleted rows and rows with no level flag are skipped and listed (add those opers with ADDUSER). Level = the highest of `isUHS`..`isCODER`. `server`, `needOP`, `autoop`, `getLOGS`, `notice` (as `use_notice`) and `email` are kept, and a suspension still running with its level, setter and reason |
 | `opers.access`, `opers.saccess` | `oper_rights` | The command bits are compared with the defaults of the oper's level; only the differences become grant or deny overrides. Commands that share a bit in GNUWorld (GCHAN and REMGCHAN, SAY and DO, LIST and LISTUSERS) move together. With `--force`, the oper's other overrides are removed |
 | `glines` | `glines` | Only G-lines still in force; a channel G-line with expiry 0 is permanent. `TrackingId` is kept, or a new id is made |
 | `servers` | `servers` | `Name` (lowercased), `ReportMissing`, `LastConnected` as last linked, `SplitedOn` as last split |

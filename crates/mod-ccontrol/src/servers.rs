@@ -293,6 +293,11 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
             .user(2, "bob", "b", "b.example", "10.0.0.2")
             .account(2, "bob", 2, 0)
             .oper(2, "opers")
+            // The accounts the tests add, logged in (ADDUSER takes the account's ID from its client).
+            .user(5, "erin", "e", "e.example", "10.0.0.5")
+            .account(5, "erin", 5, 0)
+            .user(6, "frank", "f", "f.example", "10.0.0.6")
+            .account(6, "frank", 6, 0)
             .netconfig(toml::from_str(NETWORK).unwrap())
             .build();
         if leaf_split {

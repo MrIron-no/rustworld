@@ -21,9 +21,10 @@
 //!
 //! # The first oper
 //!
-//! Opers are added by opers, so a fresh install needs one to start from: when `bootstrap_coder` names a services
-//! account and the oper table is empty, `init` makes that account a CODER and warns that the key should now be
-//! removed. Once any oper exists the key does nothing.
+//! Opers are added by opers, so a fresh install needs one to start from: `bootstrap_coder` names a services account
+//! and its account ID; while no oper has an account ID, `init` makes that account a CODER with that ID (or stores the
+//! ID with that account's row, made before IDs were kept) and warns that the key should now be removed. Once an oper
+//! has an ID the key does nothing.
 //!
 //! # Announcements
 //!
@@ -108,12 +109,12 @@ use rustworld_db::migrate;
 use rustworld_util::irc::casefold;
 use sqlx::migrate::Migrator;
 
-use crate::access::{Gate, Level};
+use crate::access::Gate;
 use crate::checks::SharedChecks;
 use crate::commands::Handler;
 pub use crate::config::Config;
 use crate::gline::OperIps;
-use crate::store::{NewOper, Store};
+use crate::store::Store;
 
 /// Factory kind of this module.
 pub const KIND: &str = "ccontrol";
@@ -171,9 +172,6 @@ pub struct CControl {
     operchan: operchan::OperChannels,
     /// The remote opers this instance gave.
     auto_op: auto_op::AutoOp,
-    /// The bootstrap warning `init` logged, to log once more on the first `Ready` or `Resync`: during `init` the
-    /// pseudo-user may not be on the network yet, so the message channel never saw it.
-    bootstrap_warning: Option<String>,
 }
 
 impl CControl {
@@ -198,7 +196,6 @@ impl CControl {
             auto_glines: gline_ops::RecentMasks::default(),
             operchan: operchan::OperChannels::default(),
             auto_op,
-            bootstrap_warning: None,
         }
     }
 
@@ -265,41 +262,7 @@ impl CControl {
 }
 
 /// Who the oper made from `bootstrap_coder` is recorded as created by.
-const BOOTSTRAP: &str = "bootstrap";
-
-/// What `init` did with `bootstrap_coder`.
-#[derive(Debug, PartialEq, Eq)]
-enum Bootstrap {
-    /// The key is not set.
-    Unset,
-    /// The oper table was empty; this oper (its stored account) was added as a CODER.
-    Created(String),
-    /// The key is set but opers exist, so it was ignored.
-    OpersExist,
-}
-
-/// Adds `account` as a CODER if the oper table is empty (see the crate documentation).
-async fn bootstrap(store: &mut Store, account: Option<&str>) -> store::Result<Bootstrap> {
-    let Some(account) = account else {
-        return Ok(Bootstrap::Unset);
-    };
-    if store.opers().next().is_some() {
-        return Ok(Bootstrap::OpersExist);
-    }
-    // As an oper added with ADDUSER, it starts without copies of the log lines (the column default).
-    let oper = store
-        .add_oper(&NewOper {
-            account: account.to_owned(),
-            account_id: None,
-            level: Level::Coder.as_i16(),
-            server: None,
-            email: None,
-            created_by: Some(BOOTSTRAP.to_owned()),
-            at: now_ms(),
-        })
-        .await?;
-    Ok(Bootstrap::Created(oper.account))
-}
+pub(crate) const BOOTSTRAP: &str = "bootstrap";
 
 /// The current time in unix ms.
 fn now_ms() -> i64 {
@@ -427,26 +390,28 @@ impl Module for CControl {
             let mut store = Store::open(pool)
                 .await
                 .map_err(|e| ModuleError::Other(format!("loading the {SCHEMA} tables: {e}")))?;
-            let account = self.config.bootstrap_coder.as_deref();
-            match bootstrap(&mut store, account).await {
-                Ok(Bootstrap::Unset) => {}
-                Ok(Bootstrap::Created(account)) => {
+            if let Some(boot) = &self.config.bootstrap_coder {
+                if store.opers().any(|o| o.account_id.is_some()) {
+                    ctx.log_event(
+                        tracing::Level::INFO,
+                        None,
+                        "bootstrap_coder ignored: opers with account IDs exist",
+                    );
+                } else {
+                    let oper = store
+                        .bootstrap_coder(&boot.account, boot.id, BOOTSTRAP, now_ms())
+                        .await
+                        .map_err(|e| {
+                            ModuleError::Other(format!(
+                                "adding the bootstrap_coder oper {}: {e}",
+                                boot.account
+                            ))
+                        })?;
                     let text = format!(
-                        "created the first oper {account} from bootstrap_coder; remove the key"
+                        "made {} (account ID {}) the first CODER from bootstrap_coder; remove the key",
+                        oper.account, boot.id
                     );
                     ctx.log_event(tracing::Level::WARN, None, &text);
-                    self.bootstrap_warning = Some(text);
-                }
-                Ok(Bootstrap::OpersExist) => ctx.log_event(
-                    tracing::Level::INFO,
-                    None,
-                    "bootstrap_coder ignored: opers exist",
-                ),
-                Err(e) => {
-                    return Err(ModuleError::Other(format!(
-                        "adding the bootstrap_coder oper {}: {e}",
-                        account.unwrap_or_default()
-                    )));
                 }
             }
             tracing::info!(
@@ -516,11 +481,6 @@ impl Module for CControl {
                 {
                     if let Some(store) = self.store.as_ref() {
                         commands::copy_log(ctx, store, &d.snapshot, text, now_ms());
-                    }
-                }
-                NetEvent::Ready | NetEvent::Resync => {
-                    if let Some(text) = self.bootstrap_warning.take() {
-                        ctx.log_event(tracing::Level::WARN, None, &text);
                     }
                 }
                 // A request from this instance's own HTTP routes (see `routes`).
@@ -1146,45 +1106,52 @@ msgchan = "#log"
         pool.close().await;
     }
 
-    /// The config with `bootstrap_coder` set to `account`.
-    fn bootstrap_config(account: &str) -> Config {
+    /// The config with `bootstrap_coder` set to `account` and its account ID `id`.
+    fn bootstrap_config(account: &str, id: i64) -> Config {
         Config::parse(&table(&format!(
-            "{CONFIG}bootstrap_coder = \"{account}\"\n"
+            "{CONFIG}bootstrap_coder = {{ account = \"{account}\", id = {id} }}\n"
         )))
         .unwrap()
     }
 
-    /// With `bootstrap_coder` set, `init` on an empty oper table makes that account a CODER (needs
-    /// `RUSTWORLD_TEST_PG`).
+    /// `bootstrap_coder` makes its account a CODER with its account ID while no oper has an ID: on an empty table,
+    /// and on a table whose rows have no ID (the account's own row then takes it). Once an oper has an ID it is
+    /// ignored.
     #[tokio::test]
-    async fn init_bootstraps_the_first_coder() {
+    async fn init_bootstraps_the_first_coder_with_its_account_id() {
         let Ok(url) = std::env::var("RUSTWORLD_TEST_PG") else {
-            eprintln!("skipping init_bootstraps_the_first_coder: RUSTWORLD_TEST_PG is not set");
+            eprintln!(
+                "skipping init_bootstraps_the_first_coder_with_its_account_id: RUSTWORLD_TEST_PG is not set"
+            );
             return;
         };
         let (ctx, pool, _db) = fresh_db(&url).await;
-        let mut m = CControl::new(bootstrap_config("Root"));
-        m.init(&ctx).await.unwrap();
-        let store = m.store().unwrap();
-        assert_eq!(store.opers().count(), 1);
-        let root = store.oper_by_account("root").unwrap();
-        assert_eq!(root.level, access::Level::Coder.as_i16());
-        assert_eq!(root.updated_by.as_deref(), Some("bootstrap"));
-        // Like an oper added with ADDUSER, it starts without copies of the log lines.
-        assert!(!root.get_logs);
-        // The database has the row too, not just the cache.
+        let warned = warnings(async {
+            let mut m = CControl::new(bootstrap_config("Root", 42));
+            m.init(&ctx).await.unwrap();
+            let root = m.store().unwrap().oper_by_account("root").unwrap().clone();
+            assert_eq!((root.level, root.account_id), (5, Some(42)));
+            assert_eq!(root.updated_by.as_deref(), Some("bootstrap"));
+        })
+        .await;
         assert_eq!(
-            count(
-                &pool,
-                "SELECT count(*) FROM ccontrol.opers WHERE account = 'root' AND level = 5 AND NOT get_logs"
-            )
-            .await,
-            1
+            warned,
+            ["made root (account ID 42) the first CODER from bootstrap_coder; remove the key"]
         );
-        // A later init finds an oper and adds nobody, even under another name.
-        let mut again = CControl::new(bootstrap_config("other"));
+        // An oper with an ID exists now: another bootstrap account is ignored.
+        let mut again = CControl::new(bootstrap_config("other", 7));
         again.init(&ctx).await.unwrap();
-        assert_eq!(count(&pool, "SELECT count(*) FROM ccontrol.opers").await, 1);
+        assert!(again.store().unwrap().oper_by_account("other").is_none());
+
+        // A row from before IDs were kept takes the ID from the key.
+        sqlx::query("UPDATE ccontrol.opers SET account_id = NULL, level = 2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut m = CControl::new(bootstrap_config("ROOT", 43));
+        m.init(&ctx).await.unwrap();
+        let root = m.store().unwrap().oper_by_account("root").unwrap().clone();
+        assert_eq!((root.level, root.account_id), (5, Some(43)));
         pool.close().await;
     }
 
@@ -1222,64 +1189,7 @@ msgchan = "#log"
         seen.lock().unwrap().clone()
     }
 
-    /// The bootstrap WARN is logged during `init`, before the pseudo-user is on the network to carry it to the
-    /// message channel, so it is logged once more on the first `Ready` or `Resync` after `init`, and only then (needs
-    /// `RUSTWORLD_TEST_PG`).
-    #[tokio::test]
-    async fn the_bootstrap_warning_is_repeated_once_the_module_is_ready() {
-        let Ok(url) = std::env::var("RUSTWORLD_TEST_PG") else {
-            eprintln!(
-                "skipping the_bootstrap_warning_is_repeated_once_the_module_is_ready: RUSTWORLD_TEST_PG is not set"
-            );
-            return;
-        };
-        let (ctx, pool, _db) = fresh_db(&url).await;
-        let line = "created the first oper root from bootstrap_coder; remove the key";
-        let deliver = |event| Delivery {
-            event,
-            snapshot: std::sync::Arc::new(rustworld_mesh::State::new()),
-            seq: None,
-        };
-        for first in [NetEvent::Ready, NetEvent::Resync] {
-            let mut m = CControl::new(bootstrap_config("Root"));
-            assert_eq!(
-                warnings(async { m.init(&ctx).await.unwrap() }).await,
-                [line]
-            );
-            let again = warnings(async {
-                m.handle(&ctx, deliver(first.clone())).await.unwrap();
-            })
-            .await;
-            assert_eq!(again, [line], "{first:?}");
-            let later = warnings(async {
-                m.handle(&ctx, deliver(NetEvent::Ready)).await.unwrap();
-                m.handle(&ctx, deliver(NetEvent::Resync)).await.unwrap();
-            })
-            .await;
-            assert!(later.is_empty(), "{later:?}");
-            // An empty oper table again, for the next bootstrap.
-            sqlx::query("DELETE FROM ccontrol.opers")
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-
-        // Without a bootstrap there is nothing to repeat.
-        let mut m = module();
-        assert!(
-            warnings(async { m.init(&ctx).await.unwrap() })
-                .await
-                .is_empty()
-        );
-        let none = warnings(async {
-            m.handle(&ctx, deliver(NetEvent::Ready)).await.unwrap();
-        })
-        .await;
-        assert!(none.is_empty(), "{none:?}");
-        pool.close().await;
-    }
-
-    /// `bootstrap_coder` does nothing once any oper exists, and nothing happens without it (needs
+    /// `bootstrap_coder` does nothing once an oper with an account ID exists, and nothing happens without it (needs
     /// `RUSTWORLD_TEST_PG`).
     #[tokio::test]
     async fn init_ignores_bootstrap_coder_when_opers_exist() {
@@ -1294,11 +1204,11 @@ msgchan = "#log"
         let mut m = module();
         m.init(&ctx).await.unwrap();
         assert_eq!(count(&pool, "SELECT count(*) FROM ccontrol.opers").await, 0);
-        sqlx::query("INSERT INTO ccontrol.opers (account, level) VALUES ('uhs', 1)")
+        sqlx::query("INSERT INTO ccontrol.opers (account, level, account_id) VALUES ('uhs', 1, 3)")
             .execute(&pool)
             .await
             .unwrap();
-        let mut m = CControl::new(bootstrap_config("root"));
+        let mut m = CControl::new(bootstrap_config("root", 9));
         m.init(&ctx).await.unwrap();
         let store = m.store().unwrap();
         assert!(store.oper_by_account("root").is_none());
@@ -1309,9 +1219,11 @@ msgchan = "#log"
 
     #[test]
     fn factory_rejects_a_bad_bootstrap_coder() {
-        let err = factory(&table(&format!("{CONFIG}bootstrap_coder = \"a b\"\n")))
-            .err()
-            .unwrap();
+        let err = factory(&table(&format!(
+            "{CONFIG}bootstrap_coder = {{ account = \"a b\", id = 1 }}\n"
+        )))
+        .err()
+        .unwrap();
         assert!(err.to_string().contains("bootstrap_coder"), "{err}");
     }
 

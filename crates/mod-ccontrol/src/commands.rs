@@ -252,7 +252,6 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
             args,
             no_log,
         } => {
-            let oper = bind_account_id(ctx, gline_ops, store, net, msg, oper).await;
             // Logged like a command that runs, before the usage is answered, as GNUWorld does.
             if !no_log {
                 record(ctx, msg, net, &oper, command, &args);
@@ -268,7 +267,6 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
             args,
             no_log,
         } => {
-            let oper = bind_account_id(ctx, gline_ops, store, net, msg, oper).await;
             let Some(handler) = handler_of(handlers, command) else {
                 let text = format!("no handler is registered for {}", command.name);
                 ctx.log_event(Level::ERROR, None, &text);
@@ -330,60 +328,14 @@ fn warn_unidentified(ctx: &Ctx, store: &Store, net: &State, msg: &InboundMessage
             user.account_meta.id,
             oper.account_id.unwrap_or_default()
         ),
+        Identity::NotBound(oper) => format!(
+            "{} is logged in to oper account {}, which has no account ID stored; not treated as the oper (re-add \
+             it with ADDUSER)",
+            msg.from_nick, oper.account
+        ),
         Identity::Oper(_) | Identity::NoOper => return,
     };
     ctx.log_event(Level::WARN, None, &text);
-}
-
-/// Binds an oper not bound yet to the sender's account ID, as GNUWorld's ccontrol stores the ID the first time it sees
-/// the oper's account, and tells them so in GNUWorld's words. Returns the oper as stored. A failed write leaves the
-/// oper unbound (logged); the command still runs, as the account matched.
-async fn bind_account_id(
-    ctx: &Ctx,
-    gline_ops: &mut GlineOps,
-    store: &mut Store,
-    net: &State,
-    msg: &InboundMessage,
-    oper: Box<Oper>,
-) -> Box<Oper> {
-    if oper.account_id.is_some() {
-        return oper;
-    }
-    let Some(id) = net
-        .users
-        .get(&msg.from)
-        .and_then(|u| i64::try_from(u.account_meta.id).ok())
-        .filter(|id| *id > 0)
-    else {
-        return oper;
-    };
-    match store.bind_account_id(oper.id, id).await {
-        Ok(bound) => {
-            let text = format!("oper {} bound to account ID {id}", bound.account);
-            ctx.log_event(Level::INFO, None, &text);
-            send_ordered(
-                gline_ops,
-                ctx,
-                msg,
-                bound.use_notice,
-                vec![
-                    format!("Your account ID ({id}) is now stored in my database along with your account."),
-                    "This ensures that if your username expires and gets re-registered, I will see the difference. \
-                     You should never see this message again"
-                        .to_owned(),
-                ],
-            );
-            Box::new(bound)
-        }
-        Err(e) => {
-            let text = format!(
-                "binding oper {} to account ID {id} failed: {e}",
-                oper.account
-            );
-            ctx.log_event(Level::WARN, None, &text);
-            oper
-        }
-    }
 }
 
 /// The oper `user` is identified as by their services account, if any.
@@ -595,6 +547,31 @@ msgchan = "#opers"
             .user(4, "dave", "d", "d.example", "10.0.0.4")
             .account(4, "dave", 4, 0)
             .oper(4, "opers")
+            // Accounts the tests add with ADDUSER, each logged in (ADDUSER takes the account's ID from its client).
+            .user(100, "erin_", "u", "u.example", "10.9.0.1")
+            .account(100, "erin", 100, 0)
+            .user(101, "frank_", "u", "u.example", "10.9.0.2")
+            .account(101, "frank", 101, 0)
+            .user(102, "gina_", "u", "u.example", "10.9.0.3")
+            .account(102, "gina", 102, 0)
+            .user(103, "sam_", "u", "u.example", "10.9.0.4")
+            .account(103, "sam", 103, 0)
+            .user(104, "x_", "u", "u.example", "10.9.0.5")
+            .account(104, "x", 104, 0)
+            .user(105, "mal_", "u", "u.example", "10.9.0.6")
+            .account(105, "mal", 105, 0)
+            .user(106, "evil_", "u", "u.example", "10.9.0.7")
+            .account(106, "evil", 106, 0)
+            .user(107, "evila_", "u", "u.example", "10.9.0.8")
+            .account(107, "evila", 107, 0)
+            .user(108, "lawful_", "u", "u.example", "10.9.0.9")
+            .account(108, "lawful", 108, 0)
+            .user(109, "lowly_", "u", "u.example", "10.9.0.10")
+            .account(109, "lowly", 109, 0)
+            .user(110, "zed_", "u", "u.example", "10.9.0.11")
+            .account(110, "zed", 110, 0)
+            .user(111, "srv_", "u", "u.example", "10.9.0.12")
+            .account(111, "srv", 111, 0)
             .build()
     }
 

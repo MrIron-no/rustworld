@@ -28,9 +28,10 @@ excess_report_interval = "8h"           # shortest gap between two reports of th
 show_changline_ips = false              # log the IPs a channel G-line hits (default false)
 url_excessive_conn = ""                 # appended to the reason of automatic G-lines for excessive connections (default "")
 
-# The services account made a CODER on load when there are no opers yet, so a fresh install has someone to run
-# ADDUSER. Ignored once any oper exists; remove it after the first start.
-# bootstrap_coder = "<your services account>"
+# The services account and its account ID (ircu2's acc_id: X's user ID on a network whose accounts are X's) made a
+# CODER on load while no oper has an account ID, so a fresh install has someone to run ADDUSER. Ignored once an oper
+# has one; remove it after the first start.
+# bootstrap_coder = { account = "<your services account>", id = <its account ID> }
 
 # Remote oper (`MODUSER <account> -autoop on`): an oper with auto_op is made an IRC operator when one of its clients is
 # recognised, of the class named here for its level (keys uhs, oper, admin, smt, coder; a level without an entry gets

@@ -140,6 +140,11 @@ async fn src_oper(
         cols.push(c);
         vals.push((*v).to_owned());
     }
+    // An account ID unless the row names one: 1000 + the row's place.
+    if !extra.iter().any(|(c, _)| *c == "accountts") {
+        cols.push("accountts");
+        vals.push("(SELECT count(*) + 1000 FROM opers)".to_owned());
+    }
     // Column names and literals here are fixed test values; the data goes in as binds.
     let sql = format!(
         "INSERT INTO opers ({}) VALUES ({})",
@@ -225,6 +230,17 @@ async fn fill_source(db: &PgPool) {
     src_oper(db, "alice2", Some("ALICE"), "isadmin", ADMIN, SADMIN, &[]).await;
     // No level flag at all: `level` names a column that is false by default anyway.
     src_oper(db, "nolevel", Some("nolevel"), "getlag", 0, 0, &[]).await;
+    // No account ID: RustWorld cannot tell the account from a re-registered one.
+    src_oper(
+        db,
+        "noid",
+        Some("noid"),
+        "isoper",
+        OPER,
+        SOPER,
+        &[("accountts", "0")],
+    )
+    .await;
     exec(
         db,
         "INSERT INTO glines (host, addedby, addedon, expiresat, lastupdated, reason, trackingid) VALUES \
@@ -354,6 +370,7 @@ async fn import_maps_opers_and_rights() {
         ("gone", "marked deleted"),
         ("alice2", "account alice already imported"),
         ("nolevel", "no level flag set"),
+        ("noid", "account noid has no account ID"),
     ] {
         let got =
             skipped(&report, "opers", row).unwrap_or_else(|| panic!("{row} not skipped: {report}"));

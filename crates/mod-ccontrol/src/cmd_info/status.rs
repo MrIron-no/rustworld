@@ -633,7 +633,7 @@ mod tests {
         assert_eq!(
             f.notices(1, "MAXUSERS").await,
             [
-                "Current number of users is: 4",
+                "Current number of users is: 16",
                 "No maximum number of users has been recorded yet",
             ]
         );

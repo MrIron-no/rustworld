@@ -120,24 +120,38 @@ impl Store {
         Ok(oper)
     }
 
-    /// Binds the oper with row `id` to services account ID `account_id`, if they are not bound yet (GNUWorld stores
-    /// the ID the first time it sees the oper's account). Returns the oper as stored: bound to `account_id`, or to the
-    /// ID another binding stored first.
-    pub async fn bind_account_id(&mut self, id: i32, account_id: i64) -> Result<Oper> {
-        if account_id <= 0 {
+    /// Makes `account` a CODER with account ID `account_id` for `bootstrap_coder`: a new row, or the account's row
+    /// if it has no ID stored (an oper bootstrapped before IDs were kept). A row with an ID is left as it is.
+    pub async fn bootstrap_coder(
+        &mut self,
+        account: &str,
+        account_id: i64,
+        by: &str,
+        at: i64,
+    ) -> Result<Oper> {
+        if !rustworld_util::irc::valid_account(account) || account_id <= 0 {
             return Err(StoreError::Invalid(format!(
-                "not an account ID: {account_id}"
+                "not a services account with an ID: {account:?} ({account_id})"
             )));
         }
         let oper: Oper = sqlx::query_as(concat!(
-            "UPDATE ccontrol.opers SET account_id = COALESCE(account_id, $2) WHERE id = $1 RETURNING ",
+            "INSERT INTO ccontrol.opers (account, account_id, level, updated_by, created_at, updated_at) ",
+            "VALUES ($1, $2, 5, $3, ",
+            ts!(4),
+            ", ",
+            ts!(4),
+            ") ON CONFLICT (account) DO UPDATE SET account_id = EXCLUDED.account_id, level = 5, ",
+            "updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at WHERE opers.account_id IS NULL ",
+            "RETURNING ",
             oper_cols!()
         ))
-        .bind(id)
+        .bind(account_key(account))
         .bind(account_id)
+        .bind(by)
+        .bind(at)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or(StoreError::NotFound)?;
+        .ok_or_else(|| StoreError::Exists(format!("{account} has an account ID already")))?;
         Arc::make_mut(&mut self.cache)
             .opers
             .insert(oper.account.clone(), oper.clone());

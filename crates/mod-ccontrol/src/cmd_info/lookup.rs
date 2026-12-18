@@ -713,7 +713,7 @@ mod tests {
         Oper {
             id,
             account: account.to_owned(),
-            account_id: None,
+            account_id: Some(i64::from(id)),
             level,
             server: None,
             need_op: true,

@@ -762,7 +762,7 @@ mod tests {
         Oper {
             id,
             account: account.to_owned(),
-            account_id: None,
+            account_id: Some(i64::from(id)),
             level: level.as_i16(),
             server: server.map(str::to_owned),
             need_op: true,

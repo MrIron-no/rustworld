@@ -9,8 +9,9 @@
 //!
 //! What is carried over, and how:
 //!
-//! - **opers**: by services account (`opers.account`, lowercased); an oper without a usable account is skipped,
-//!   since RustWorld identifies opers by account only. The level is the highest of the `isUHS` to `isCODER` flags.
+//! - **opers**: by services account (`opers.account`, lowercased) and its account ID (`accountts`); an oper without a
+//!   usable account, or without an account ID (0), is skipped and listed, since RustWorld identifies opers by account
+//!   and ID only. The level is the highest of the `isUHS` to `isCODER` flags.
 //!   `server`, `needOP`, `autoop`, `getLOGS`, `notice` (as `use_notice`), `email` and a suspension still running
 //!   are kept. Passwords and host masks are not imported: there is no LOGIN.
 //! - **rights**: the `access` and `saccess` masks become per-oper overrides where they differ from the defaults of
@@ -300,6 +301,16 @@ async fn import_opers(
             );
             continue;
         }
+        let Some(account_id) = Some(i64::from(o.accountts)).filter(|id| *id > 0) else {
+            report.skip(
+                "opers",
+                row,
+                format!(
+                    "account {account} has no account ID (accountts 0); add the oper with ADDUSER"
+                ),
+            );
+            continue;
+        };
         if !seen.insert(account.clone()) {
             report.skip(
                 "opers",
@@ -330,12 +341,13 @@ async fn import_opers(
         };
         let id: i32 = sqlx::query_scalar(concat!(
             "INSERT INTO ccontrol.opers (account, level, server, need_op, auto_op, get_logs, use_notice, email, ",
-            "suspended_until, suspend_level, suspended_by, suspend_reason, updated_at, updated_by) VALUES ",
+            "suspended_until, suspend_level, suspended_by, suspend_reason, updated_at, updated_by, account_id) VALUES ",
             "($1, $2, $3, $4, $5, $6, $7, $8, ",
             secs!(9),
             ", $10, $11, $12, coalesce(",
             secs!(13),
-            ", now()), $14) ON CONFLICT (account) DO UPDATE SET level = EXCLUDED.level, server = EXCLUDED.server, ",
+            ", now()), $14, $15) ON CONFLICT (account) DO UPDATE SET level = EXCLUDED.level, server = EXCLUDED.server, ",
+            "account_id = EXCLUDED.account_id, ",
             "need_op = EXCLUDED.need_op, auto_op = EXCLUDED.auto_op, get_logs = EXCLUDED.get_logs, ",
             "use_notice = EXCLUDED.use_notice, email = EXCLUDED.email, suspended_until = EXCLUDED.suspended_until, ",
             "suspend_level = EXCLUDED.suspend_level, suspended_by = EXCLUDED.suspended_by, ",
@@ -356,6 +368,7 @@ async fn import_opers(
         .bind(suspend_reason)
         .bind(when(o.last_updated))
         .bind(non_empty(o.last_updated_by.clone()))
+        .bind(account_id)
         .fetch_one(&mut *conn)
         .await.context(|| format!("writing ccontrol.opers for {row}"))?;
         report.add("opers");

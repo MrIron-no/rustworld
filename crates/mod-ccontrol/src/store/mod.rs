@@ -113,10 +113,9 @@ impl Snapshot {
         self.opers.get(&account_key(account))
     }
 
-    /// Who `user` is to the oper table, by their services account and its ID (ircu2's `acc_id`). As in GNUWorld's
-    /// ccontrol, the ID tells the account from a re-registered one of the same name, but stricter: an account without
-    /// an ID (0) is no oper, nor is one whose ID differs from the one stored. An oper with no ID stored yet is
-    /// identified, to be bound to this one ([`Store::bind_account_id`]).
+    /// Who `user` is to the oper table, by their services account and its ID (ircu2's `acc_id`): the oper only when
+    /// the account's ID is non-zero and is the one stored with the oper, so a re-registered account of the same name
+    /// is no oper. An oper with no ID stored (imported, or from before IDs were kept) is nobody's until re-added.
     pub fn identify(&self, user: &User) -> Identity<'_> {
         let Some(oper) = user.account.as_deref().and_then(|a| self.oper(a)) else {
             return Identity::NoOper;
@@ -126,8 +125,9 @@ impl Snapshot {
         };
         match oper.account_id {
             _ if id == 0 => Identity::NoAccountId(oper),
+            None => Identity::NotBound(oper),
             Some(stored) if stored != id => Identity::OtherAccountId(oper),
-            _ => Identity::Oper(oper),
+            Some(_) => Identity::Oper(oper),
         }
     }
 
@@ -143,7 +143,7 @@ impl Snapshot {
 /// What [`Snapshot::identify`] makes of a user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Identity<'a> {
-    /// The user is this oper (bound to the account's ID, or not bound yet).
+    /// The user is this oper: the account's ID is the one stored.
     Oper(&'a Oper),
     /// No services account, or one that names no oper.
     NoOper,
@@ -151,6 +151,8 @@ pub enum Identity<'a> {
     NoAccountId(&'a Oper),
     /// The account names this oper, but its ID is not the one stored (a re-registered account): not the oper.
     OtherAccountId(&'a Oper),
+    /// The account names this oper, which has no account ID stored: not the oper (re-add them with ADDUSER).
+    NotBound(&'a Oper),
 }
 
 /// Orders netblocks longest prefix first, so the first block containing an address is its best match; blocks of the

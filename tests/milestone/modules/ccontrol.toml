@@ -10,7 +10,7 @@ channels = ["#rw-cc-opers", "#rw-cc-limits"]
 msgchan = "#rw-cc-opers"
 limitschan = "#rw-cc-limits"
 announce_nick = "A"
-bootstrap_coder = "alice"
+bootstrap_coder = { account = "alice", id = 1 }  # irc-up's policyd gives alice account ID 1
 
 # auto_op's class per level: alice, a CODER, gets `admin` (a class of irc-up's grant with
 # IRCU3_SERVICE_OPER_CLASS=oper,admin,helper).

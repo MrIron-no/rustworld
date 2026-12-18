@@ -17,6 +17,7 @@ pub(super) fn oper_json(o: &Oper, email: bool) -> Value {
     });
     let mut oper = json!({
         "account": o.account,
+        "account_id": o.account_id,
         "level": o.level,
         "level_name": Level::from_i16(o.level).map(Level::name),
         "server": o.server,

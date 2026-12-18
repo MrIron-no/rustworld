@@ -206,6 +206,10 @@ async fn opers_lists_accounts_levels_and_flags_with_email_only_for_write_tokens(
     let alice = opers.iter().find(|o| o["account"] == "alice").unwrap();
     assert_eq!(alice["level"], 5);
     assert_eq!(alice["level_name"], "CODER");
+    assert_eq!(
+        alice["account_id"], 1,
+        "the account ID the oper is identified by"
+    );
     assert_eq!(alice["flags"]["use_notice"], true);
     assert_eq!(alice["suspended"], Value::Null);
     let bob = opers.iter().find(|o| o["account"] == "bob").unwrap();

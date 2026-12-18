@@ -37,9 +37,10 @@ show_changline_ips = false
 # Appended to the reason of automatic G-lines for excessive connections.
 url_excessive_conn = ""
 
-# On a fresh install: the services account made a CODER on load while there are no opers, so someone can run ADDUSER.
-# Ignored once any oper exists; remove it after the first start.
-# bootstrap_coder = "<your services account>"
+# The services account and its account ID (ircu2's acc_id: X's user ID on a network whose accounts are X's) made a
+# CODER on load while no oper has an account ID, so a fresh install has someone to run ADDUSER. Ignored once an oper
+# has one; remove it after the first start.
+# bootstrap_coder = { account = "<your services account>", id = <its account ID> }
 
 # --- What the core handles for this instance (the reserved [core] table, docs/config.md) ---------------------------
 # Changes here take effect when the instance is reloaded (`rustworld ctl reload ccontrol`), not on rehash.

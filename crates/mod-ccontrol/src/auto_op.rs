@@ -146,8 +146,7 @@ fn inert_reason(ctx: &Ctx, view: &View<'_>) -> Option<String> {
 /// The class `user` should be an IRC operator of (`Some(None)`: the grant's default), or `None` when it should not be
 /// one by this module.
 fn wanted(config: &Config, tables: &Snapshot, user: &User, now: i64) -> Option<Option<String>> {
-    // Only an oper bound to the account's ID: an unbound one is bound by their first command.
-    let oper = tables.oper_of(user).filter(|o| o.account_id.is_some())?;
+    let oper = tables.oper_of(user)?;
     if !oper.auto_op || suspended(oper, now) {
         return None;
     }
@@ -166,8 +165,8 @@ fn why_not(tables: &Snapshot, user: &User, tracked: Option<&Tracked>, now: i64) 
     match tables.identify(user) {
         Identity::NoAccountId(_) => "account without an ID",
         Identity::OtherAccountId(_) => "another account ID",
+        Identity::NotBound(_) => "no account ID stored",
         Identity::Oper(o) if suspended(o, now) => "suspended",
-        Identity::Oper(o) if o.account_id.is_none() => "account ID not bound yet",
         Identity::Oper(_) => "auto_op off",
         Identity::NoOper => "no longer an oper",
     }

@@ -589,7 +589,7 @@ msgchan = "#opers"
         crate::store::Oper {
             id: 1,
             account: account.to_owned(),
-            account_id: None,
+            account_id: Some(1),
             level: 5,
             server: None,
             need_op: false,

@@ -202,10 +202,13 @@ fn base() -> StateBuilder {
 
 fn seed_sql() -> Vec<String> {
     let mut sql = Vec::new();
-    for (account, level, server) in OPERS {
+    // Each oper is bound to its account's ID on the test network: its place in OPERS, from 1 (see `base`).
+    for (i, (account, level, server)) in OPERS.iter().enumerate() {
         let server = server.map_or("NULL".to_owned(), |s| format!("'{s}'"));
+        let id = i + 1;
         sql.push(format!(
-            "INSERT INTO ccontrol.opers (account, level, server) VALUES ('{account}', {level}, {server})"
+            "INSERT INTO ccontrol.opers (account, level, server, account_id) \
+             VALUES ('{account}', {level}, {server}, {id})"
         ));
     }
     sql.push(
@@ -507,10 +510,11 @@ async fn spoofed_nick_equal_to_an_oper_account_gets_nothing() {
 async fn account_case_is_folded_but_lookalikes_are_not() {
     let net = base()
         .user(40, "up", "u", "u.example", "198.51.100.40")
-        .account(40, "CODER", 40, 0)
+        // The coder account's own ID (1), only the case of its name differs.
+        .account(40, "CODER", 1, 0)
         .oper(40, "opers")
         .user(41, "mixed", "u", "u2.example", "198.51.100.41")
-        .account(41, "CoDeR", 41, 0)
+        .account(41, "CoDeR", 1, 0)
         .oper(41, "opers")
         // Cyrillic es (U+0441) for the c; fullwidth c; zero-width space; trailing blank; Turkish dotless/dotted forms.
         .user(42, "cyr", "u", "u3.example", "198.51.100.42")
@@ -577,7 +581,22 @@ async fn ctcp_is_answered_for_logged_in_opers_only() {
 
 #[tokio::test]
 async fn an_oper_cannot_add_an_oper_or_admin() {
-    let mut h = harness!("oper_adduser", base().build());
+    // The accounts an ADDUSER could add are logged in, so only the level rules stand in the way.
+    let mut net = base();
+    let accounts = [
+        "eviloper",
+        "eviladmin",
+        "evilsmt",
+        "evilcoder",
+        "lowly",
+        "lawful",
+    ];
+    for (s, account) in (200u128..).zip(accounts) {
+        net = net
+            .user(s, &format!("u{s}"), "u", "u.example", "10.9.9.9")
+            .account(s, account, s as u64, 0);
+    }
+    let mut h = harness!("oper_adduser", net.build());
     // Without the right, and (powop, who was granted ADDUSER) with it: as in GNUWorld only ADMIN and up add opers.
     for from in [OP1, POW] {
         for level in ["oper", "admin", "smt", "coder", "OPER", "CoDeR"] {
@@ -1513,13 +1532,13 @@ fn big_net() -> State {
         .channel("#big")
         // A logged-in oper of the service that is not an IRC operator, an IRC operator, a service, and plain users.
         .user(70, "loggedin", "li", "li.example", "10.4.0.1")
-        .account(70, "oper1", 70, 0)
+        .account(70, "oper1", OP1 as u64, 0)
         .user(71, "ircop", "io", "io.example", "10.2.0.1")
         .oper(71, "opers")
         .user(72, "gone_svc", "sv", "sv.example", "10.3.0.2")
         .umodes(72, "+k")
         .user(73, "oper_account", "oa", "oa.example", "10.5.0.1")
-        .account(73, "coder", 73, 0)
+        .account(73, "coder", COD as u64, 0)
         .member("#big", 70, false, false)
         .member("#big", 71, false, false)
         .member("#big", 72, false, false)

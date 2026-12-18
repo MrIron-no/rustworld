@@ -56,9 +56,26 @@ struct RawConfig {
     #[serde(default)]
     url_excessive_conn: String,
     #[serde(default)]
-    bootstrap_coder: Option<String>,
+    bootstrap_coder: Option<RawBootstrap>,
     #[serde(default)]
     oper_classes: BTreeMap<String, String>,
+}
+
+/// `bootstrap_coder` as written: the account and its ID, or (refused, with a hint) the account alone.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawBootstrap {
+    Pair { account: String, id: i64 },
+    Name(String),
+}
+
+/// The first oper `bootstrap_coder` makes: a services account and its account ID (ircu2's `acc_id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootstrapCoder {
+    /// The services account.
+    pub account: String,
+    /// Its account ID, non-zero.
+    pub id: i64,
 }
 
 fn default_umodes() -> String {
@@ -134,9 +151,9 @@ pub struct Config {
     pub show_changline_ips: bool,
     /// Appended to the reason of automatic G-lines for excessive connections.
     pub url_excessive_conn: String,
-    /// Services account made a CODER when the oper table is empty, so a fresh install has someone to run ADDUSER.
-    /// Ignored once any oper exists.
-    pub bootstrap_coder: Option<String>,
+    /// The services account and its account ID made a CODER while no oper has an account ID, so a fresh install has
+    /// someone to run ADDUSER. Ignored once one has.
+    pub bootstrap_coder: Option<BootstrapCoder>,
     /// The IRC operator class `auto_op` gives an oper, by level; a level without an entry gets
     /// [`FALLBACK_OPER_CLASS`].
     pub oper_classes: BTreeMap<Level, String>,
@@ -269,14 +286,32 @@ impl Config {
                 format!("not a valid nick: {:?}", raw.announce_nick),
             ));
         }
-        if let Some(account) = &raw.bootstrap_coder
-            && !valid_account(account)
-        {
-            return Err(invalid(
-                "bootstrap_coder",
-                format!("not a services account name: {account:?}"),
-            ));
-        }
+        let bootstrap_coder = match raw.bootstrap_coder {
+            None => None,
+            Some(RawBootstrap::Name(account)) => {
+                return Err(invalid(
+                    "bootstrap_coder",
+                    format!(
+                        "needs the account's ID as well: bootstrap_coder = {{ account = {account:?}, id = <account ID> }}"
+                    ),
+                ));
+            }
+            Some(RawBootstrap::Pair { account, id }) => {
+                if !valid_account(&account) {
+                    return Err(invalid(
+                        "bootstrap_coder",
+                        format!("not a services account name: {account:?}"),
+                    ));
+                }
+                if id <= 0 {
+                    return Err(invalid(
+                        "bootstrap_coder",
+                        format!("the account ID must be above 0, not {id}"),
+                    ));
+                }
+                Some(BootstrapCoder { account, id })
+            }
+        };
         let classes = oper_classes(raw.oper_classes)?;
         Ok(Config {
             oper_classes: classes,
@@ -299,7 +334,7 @@ impl Config {
             announce_nick: raw.announce_nick,
             show_changline_ips: raw.show_changline_ips,
             url_excessive_conn: raw.url_excessive_conn,
-            bootstrap_coder: raw.bootstrap_coder,
+            bootstrap_coder,
         })
     }
 
@@ -410,7 +445,7 @@ maintenance_interval = "30s"
 excess_report_interval = "10m"
 show_changline_ips = true
 url_excessive_conn = " https://example.net/clones"
-bootstrap_coder = "Alice"
+bootstrap_coder = { account = "Alice", id = 42 }
 "##,
         )
         .unwrap();
@@ -425,19 +460,28 @@ bootstrap_coder = "Alice"
         assert_eq!(cfg.excess_report_interval, Duration::from_secs(600));
         assert!(cfg.show_changline_ips);
         assert_eq!(cfg.url_excessive_conn, " https://example.net/clones");
-        assert_eq!(cfg.bootstrap_coder.as_deref(), Some("Alice"));
+        assert_eq!(
+            cfg.bootstrap_coder,
+            Some(BootstrapCoder {
+                account: "Alice".to_owned(),
+                id: 42
+            })
+        );
     }
 
     #[test]
     fn bootstrap_coder_must_be_an_account() {
         // The account rules themselves are tested in `rustworld_util::irc`; here, that the key is checked.
-        for bad in ["", "a b", "\u{e9}r"] {
-            let msg = config_error(&with(&format!("bootstrap_coder = \"{bad}\"")));
+        for bad in ["", "a b", "\u{e9}r", &"a".repeat(65)] {
+            let line = format!("bootstrap_coder = {{ account = \"{bad}\", id = 1 }}");
+            let msg = config_error(&with(&line));
             assert!(msg.contains("bootstrap_coder"), "{bad:?}: {msg}");
         }
-        let long = "a".repeat(65);
-        let msg = config_error(&with(&format!("bootstrap_coder = \"{long}\"")));
-        assert!(msg.contains("bootstrap_coder"), "{msg}");
+        // The account alone is refused, saying what is missing; so is an ID that is not above 0.
+        let msg = config_error(&with("bootstrap_coder = \"alice\""));
+        assert!(msg.contains("needs the account's ID"), "{msg}");
+        let msg = config_error(&with("bootstrap_coder = { account = \"alice\", id = 0 }"));
+        assert!(msg.contains("above 0"), "{msg}");
     }
 
     #[test]
