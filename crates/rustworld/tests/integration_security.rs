@@ -219,14 +219,6 @@ fn server_actions(m: &str) -> Vec<(Action, Vec<&'static str>)> {
             vec!["jupe"],
         ),
         (
-            Action::Invite {
-                source: Source::Server,
-                channel: format!("#{m}"),
-                target: u,
-            },
-            vec!["channel.invite"],
-        ),
-        (
             Action::Wallops {
                 source: Source::Server,
                 text: m.into(),
@@ -342,6 +334,15 @@ async fn actions_without_the_scope_are_refused_locally_and_never_submitted() {
 
     // Positive control: with every scope the same actions are submitted.
     let full_ctx = ctx_of(&full_tag).unwrap();
+    // But never an invite from the server: an invite comes from a user, whatever the grant.
+    assert!(matches!(
+        full_ctx.submit(Action::Invite {
+            source: Source::Server,
+            channel: "#NEGMARK".into(),
+            target: SessionId(5),
+        }),
+        Err(SubmitError::Scope(ScopeError::ServerInvite))
+    ));
     let positives = server_actions("POSMARK");
     for (action, _) in &positives {
         full_ctx.submit(action.clone()).unwrap();

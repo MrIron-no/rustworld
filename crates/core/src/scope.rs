@@ -36,7 +36,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use rustworld_mesh::{Action, PseudoSpec, SessionId};
+use rustworld_mesh::{Action, PseudoSpec, SessionId, Source};
 
 /// A scope, named exactly as in ircu3 (`ircu3_core::service::Scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,9 +53,9 @@ pub enum Scope {
     ChannelKick,
     /// `channel.topic`
     ChannelTopic,
-    /// `channel.invite`: an `Invite` from the server or on the grant's authority (`Source::PseudoAct`); one from a
-    /// pseudo-user acting as a user needs only `pseudo` (with this scope ircu3 also lets it invite without being a
-    /// channel operator).
+    /// `channel.invite`: an `Invite` on the grant's authority (`Source::PseudoAct`); one from a pseudo-user acting as
+    /// a user needs only `pseudo` (with this scope ircu3 also lets it invite without being a channel operator). An
+    /// invite from the server is refused whatever the grant ([`ScopeError::ServerInvite`]).
     ChannelInvite,
     /// `channel.register`
     ChannelRegister,
@@ -188,6 +188,10 @@ pub enum ScopeError {
     /// The action (named here) is submitted by the core only: `introduce` or `directed reply`.
     #[error("action: {0} is core-only")]
     CoreOnly(&'static str),
+    /// An `Invite` with `Source::Server`: an invite comes from a user (ircu2 refuses one from a server, and ircu3 a
+    /// service member's), so a module invites as its pseudo-user (`Source::PseudoAct` or `Source::Pseudo`).
+    #[error("source: an invite needs a pseudo-user, not the server")]
+    ServerInvite,
     /// The action requires a scope this build does not know (a bug); refused, fail closed.
     #[error("scope: action requires unknown scope `{0}`")]
     UnknownScope(String),
@@ -254,6 +258,10 @@ pub fn check(
     match action {
         Action::Introduce(_) => return Err(ScopeError::CoreOnly("introduce")),
         Action::DirectedReply { .. } => return Err(ScopeError::CoreOnly("directed reply")),
+        Action::Invite {
+            source: Source::Server,
+            ..
+        } => return Err(ScopeError::ServerInvite),
         _ => {}
     }
     if let Some(session) = actor(action)

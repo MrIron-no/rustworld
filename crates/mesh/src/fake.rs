@@ -568,6 +568,11 @@ fn apply(
     let member = shared.member_name.as_str();
     let mut next = state.clone();
     match action {
+        // As the ircu3 backend does: an invite comes from a user.
+        Action::Invite {
+            source: Source::Server,
+            ..
+        } => return Err("an invite needs a pseudo-user, not the server".to_owned()),
         Action::Introduce(_) if !inner.land_pseudo => return Ok(None),
         Action::Introduce(spec) => {
             // As the ircu3 backend does, a nick held by another user is refused.
@@ -1287,8 +1292,15 @@ mod tests {
             channel: "#c".into(),
             target: sid(2),
         };
-        assert_eq!(
+        // An invite comes from a user, as the ircu3 backend has it: never recorded from the server.
+        assert!(matches!(
             act(&mut handle, 1, invite(Source::Server)).await.0,
+            Outcome::Refused(_)
+        ));
+        assert_eq!(
+            act(&mut handle, 2, invite(Source::PseudoAct(sid(9))))
+                .await
+                .0,
             Outcome::Confirmed
         );
         let refused = OutcomePolicy::RefuseScope {
@@ -1296,11 +1308,11 @@ mod tests {
             reason: "no".into(),
         };
         ctl.set_policy(refused);
-        act(&mut handle, 2, invite(Source::Pseudo(sid(9)))).await;
+        act(&mut handle, 3, invite(Source::Pseudo(sid(9)))).await;
         assert_eq!(
             ctl.invites(),
             vec![FakeInvite {
-                source: Source::Server,
+                source: Source::PseudoAct(sid(9)),
                 channel: "#c".into(),
                 target: sid(2),
             }]

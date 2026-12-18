@@ -127,7 +127,7 @@ impl Driver {
                     Some(command) => self.deferred.push_back(command),
                     None => {
                         stopping = true;
-                        self.stop_runner();
+                        self.shut_down_runner();
                     }
                 },
                 request = control.recv(), if !stopping && control_open => match request {
@@ -152,7 +152,7 @@ impl Driver {
                 }
                 () = stop.notified(), if !stopping => {
                     stopping = true;
-                    self.stop_runner();
+                    self.shut_down_runner();
                 }
                 () = outbox.wake.notified() => {}
             }
@@ -176,7 +176,7 @@ impl Driver {
         if let MeshCommand::Shutdown { reason } = &command {
             tracing::info!(target: TARGET, %reason, "ircu3 mesh backend shutting down");
             // Submissions still pending get no outcome, on purpose: the core is shutting down.
-            self.stop_runner();
+            self.shut_down_runner();
             return true;
         }
         self.with_runner(|r| {
@@ -186,8 +186,11 @@ impl Driver {
         false
     }
 
-    fn stop_runner(&self) {
-        self.with_runner(|r| r.handle.stop());
+    /// The member leaves the network: the runner says goodbye on its links (`Frame::Bye`), so its neighbours split it
+    /// off at once instead of after their stage 2 timer, then stops. A hot upgrade stops it silently instead
+    /// ([`Self::freeze`]): the member goes on in its successor.
+    fn shut_down_runner(&self) {
+        self.with_runner(|r| r.handle.shutdown());
     }
 
     /// Stops the runner and freezes the member (see [`crate::Ircu3Status::freeze`]). A failure once the runner has

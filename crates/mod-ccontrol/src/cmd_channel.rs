@@ -138,7 +138,6 @@ impl<'a> Env<'a> {
     }
 }
 
-/// Whether `name` is one of `oper_channels`.
 /// The source of an act GNUWorld's ccontrol makes as its bot: the pseudo-user on the grant's authority, shown under
 /// its nick, or the server while the pseudo-user is not on the network (before it is introduced, or after a nick
 /// collision took it off).
@@ -146,6 +145,11 @@ pub(crate) fn bot_source(ctx: &Ctx) -> Source {
     ctx.my_pseudo().map_or(Source::Server, Source::PseudoAct)
 }
 
+/// INVITE's answer while the pseudo-user is not on the network: an invite cannot come from the server.
+pub(crate) const NO_PSEUDO_INVITE: &str =
+    "I am not on the network right now, so I cannot invite; try again shortly";
+
+/// Whether `name` is one of `oper_channels`.
 fn is_oper_channel(oper_channels: &[String], name: &str) -> bool {
     oper_channels.iter().any(|c| casefold_eq(c, name))
 }
@@ -403,8 +407,12 @@ async fn invite(env: &Env<'_>, args: &[String]) -> Reply {
     let Some(chan) = env.net.channels.get(&casefold(&name)) else {
         return vec![format!("Channel '{name}' does not exist!")];
     };
+    // An invite comes from a user: with the pseudo-user off the network there is no one to send it.
+    let Some(me) = env.ctx.my_pseudo() else {
+        return vec![NO_PSEUDO_INVITE.to_owned()];
+    };
     let action = Action::Invite {
-        source: bot_source(env.ctx),
+        source: Source::PseudoAct(me),
         channel: chan.name.clone(),
         target,
     };

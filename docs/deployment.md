@@ -60,8 +60,8 @@ A patch replaces the git source, so the pin no longer holds by itself. The build
 at the pinned commit and stops with an error if it is not:
 
 ```
-error: the ircu3 context is at 74f3d6f... (--build-arg IRCU3_REV), but Cargo.toml pins 64cf5513.... Check out the
-pinned commit (git -C <ircu3> checkout 64cf5513...), or pass --build-arg IRCU3_ALLOW_REV_MISMATCH=1 for a development build
+error: the ircu3 context is at 74f3d6f... (--build-arg IRCU3_REV), but Cargo.toml pins 889ee330.... Check out the
+pinned commit (git -C <ircu3> checkout 889ee330...), or pass --build-arg IRCU3_ALLOW_REV_MISMATCH=1 for a development build
 ```
 
 How the build learns the commit of the context, first match wins:

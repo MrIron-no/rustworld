@@ -873,7 +873,7 @@ async fn server_sourced_acts_reach_the_live_state() {
             .is_some_and(|t| t.text == "server topic")
     })
     .await;
-    // KICK carol, then INVITE her back past nothing but the invite list.
+    // KICK carol; an INVITE back from the server is refused (an invite comes from a user).
     assert_eq!(
         act(
             &handle,
@@ -907,14 +907,8 @@ async fn server_sourced_acts_reach_the_live_state() {
             }
         )
         .await,
-        Outcome::Confirmed
+        Outcome::Refused("an invite needs a pseudo-user, not the server".into())
     );
-    live_where(&updates, "carol invited", move |s| {
-        s.channels
-            .get("#rw")
-            .is_some_and(|c| c.invites.contains(&carol))
-    })
-    .await;
     // A server notice to a channel.
     assert_eq!(
         act(

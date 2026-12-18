@@ -197,7 +197,7 @@ fn table() -> Vec<(Action, Scope)> {
         (unjupe(p()), Scope::Jupe),
         (unjupe(Source::Server), Scope::Jupe),
         (invite(p()), Scope::Pseudo),
-        (invite(Source::Server), Scope::ChannelInvite),
+        (invite(Source::PseudoAct(OWN)), Scope::ChannelInvite),
         (
             Action::Wallops {
                 source: Source::Server,
@@ -724,4 +724,18 @@ fn mode_r_needs_channel_register() {
         let all: BTreeSet<Scope> = required.iter().copied().collect();
         assert_eq!(check("m", &all, &own(), &action), Ok(()), "{action:?}");
     }
+}
+
+/// An invite comes from a user: one from the server is refused whatever the grant holds, as ircu3 and ircu2 do.
+#[test]
+fn a_server_invite_is_refused_with_every_scope() {
+    let everything: BTreeSet<Scope> = Scope::ALL.iter().copied().collect();
+    assert_eq!(
+        check("m", &everything, &own(), &invite(Source::Server)),
+        Err(ScopeError::ServerInvite)
+    );
+    assert_eq!(
+        check("m", &everything, &own(), &invite(Source::PseudoAct(OWN))),
+        Ok(())
+    );
 }

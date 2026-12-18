@@ -47,6 +47,9 @@ impl From<String> for Undispatched {
     }
 }
 
+/// Why an `Invite` with `Source::Server` is refused (the core refuses it before it gets here).
+pub(crate) const SERVER_INVITE: &str = "an invite needs a pseudo-user, not the server";
+
 /// One `Action` → its ircu3 call (`docs/ircu3-interface-contract.md`, "Actions", "Mapping"). `queries` and `directed`
 /// are the member's open registration checks and stealth messages; a `DirectedReply` takes its message out of
 /// `directed`.
@@ -284,7 +287,8 @@ pub(crate) fn dispatch(
             Source::PseudoAct(by) => {
                 core.pseudo_act(now, by, ServiceAct::Invite { channel, target })
             }
-            Source::Server => core.server_act(now, ServiceAct::Invite { channel, target }),
+            // An invite comes from a user: ircu3 refuses a service member's server invite, as ircu2 does.
+            Source::Server => return Err(Undispatched::Refused(SERVER_INVITE.to_owned())),
         }),
         Action::Wallops { source, text } => now_done(match source {
             Source::Pseudo(s) | Source::PseudoAct(s) => {
@@ -809,6 +813,17 @@ mod tests {
         }
     }
 
+    /// An invite from the server is refused before ircu3 (which refuses it too): an invite comes from a user.
+    #[test]
+    fn a_server_invite_is_refused() {
+        let got = run(Action::Invite {
+            source: Source::Server,
+            channel: "#c".into(),
+            target: S,
+        });
+        assert!(matches!(got, Err(Undispatched::Refused(r)) if r == SERVER_INVITE));
+    }
+
     /// Every server-sourced act reaches ircu3: an unlinked core answers `NotReady`, never a local refusal.
     #[test]
     fn server_sourced_acts_reach_ircu3() {
@@ -841,11 +856,6 @@ mod tests {
                 source: server.clone(),
                 channel: "#c".into(),
                 text: "t".into(),
-            },
-            Action::Invite {
-                source: server.clone(),
-                channel: "#c".into(),
-                target: S,
             },
             Action::Jupe {
                 source: server.clone(),

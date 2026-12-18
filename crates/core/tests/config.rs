@@ -71,10 +71,8 @@ fn examples_load() {
         core.logging.get("default").and_then(|v| v.as_str()),
         Some("info")
     );
-    let db = &core.database["cservice"];
-    assert_eq!(db.max_connections, 8);
-    assert_eq!(db.min_connections, 1);
-    assert_eq!(db.connect_timeout_secs, 5);
+    // No shared database pool: ccontrol has its own in its module config.
+    assert!(core.database.is_empty());
     assert_eq!(core.api.bind, "127.0.0.1:8095");
     assert_eq!(core.api.token.len(), 1);
     assert_eq!(core.api.token[0].access, Access::Write);

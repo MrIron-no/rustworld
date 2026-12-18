@@ -433,7 +433,7 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | `channel.clearmode` | `ClearMode` |
 | `channel.kick` | `Kick` with `Source::Server` or `Source::PseudoAct` |
 | `channel.topic` | `Topic` with `Source::Server` or `Source::PseudoAct` |
-| `channel.invite` | `Invite` with `Source::Server` or `Source::PseudoAct` |
+| `channel.invite` | `Invite` with `Source::PseudoAct` (an `Invite` with `Source::Server` is refused whatever the grant) |
 | `channel.register` | Setting or clearing channel mode `R` (in addition to the scope of the action) |
 | `account.set` | `AccountSet`; also a pool user spawned with an `account` (logged in at introduce) |
 | `channel.join` | Reserved: no action requires it. In ircu3 a pseudo-user joining an existing channel under it skips the join checks (bans, `+i`, `+k`, `+l`, `+r`, `+Z`) |
@@ -472,13 +472,15 @@ A network act (`Mode`, `OpMode`, `ClearMode`, `Kick`, `Topic`, `Kill`, `Gline`, 
 `PseudoAct` is how a GNUWorld module's bot acts: shown under its nick, needing neither a seat on the channel nor
 channel operator status, and P10 servers (a GNUWorld behind a gateway) see the bot's numeric as the source, as from
 GNUWorld itself. Use it where the GNUWorld module acts as its bot and `Server` where it acts as its server (for
-example `ModeAsServer`, `setGline`); a port keeps GNUWorld's choice for each act. An `Invite` is best a `PseudoAct`:
-IRC has no server `INVITE`, so a server's reaches only ircu3 clients. `Pseudo` is a user acting for itself, as a
+example `ModeAsServer`, `setGline`); a port keeps GNUWorld's choice for each act. An `Invite` is never from the server:
+an invite comes from a user (ircu2 refuses one from a server, and so does ircu3 for a service member), so RustWorld
+refuses `Invite` with `Source::Server` (`ScopeError::ServerInvite`); use `PseudoAct` or `Pseudo`. `Pseudo` is a user acting for itself, as a
 clone of mod.cloner does: it may kick only where it holds ops. For `Message` and `Wallops`, which carry no authority,
 `PseudoAct` is the same as `Pseudo`. `UserOpMode` comes from the server only.
 
 A `PseudoAct` needs the pseudo-user on the network: while `ctx.my_pseudo()` is `None` (before it is introduced, after
-a nick collision took it off), use `Source::Server` instead, as mod.ccontrol does:
+a nick collision took it off), use `Source::Server` instead, as mod.ccontrol does (except for an `Invite`, which has
+no server fallback: mod.ccontrol's INVITE answers that it cannot invite right now):
 
 ```rust
 let source = ctx.my_pseudo().map_or(Source::Server, Source::PseudoAct);

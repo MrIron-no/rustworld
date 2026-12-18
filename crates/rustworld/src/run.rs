@@ -80,6 +80,10 @@ const UPGRADE_TARGET: &str = "rustworld::upgrade";
 /// How long `run` waits for the API server to finish its requests in flight once it was told to stop.
 const SERVER_STOP_WAIT: Duration = Duration::from_secs(5);
 
+/// How long `run` waits at exit for the mesh backend to say goodbye on its links and stop (ircu3 gives the links
+/// 500 ms to carry it).
+const MESH_STOP_WAIT: Duration = Duration::from_secs(3);
+
 /// How long `run` lets the audit writer store what is still queued at exit.
 const AUDIT_FLUSH_WAIT: Duration = Duration::from_secs(5);
 
@@ -392,6 +396,11 @@ impl Daemon {
         let (result, stopped) = match ended {
             Ended::Stopped(result) => {
                 stop_server(&mut self.stop, &mut self.server, SERVER_STOP_WAIT).await;
+                // The member says goodbye on its links, so the network splits it off at once rather than minutes
+                // later; the core has sent the mesh its shutdown by now.
+                if !self.backend.stopped(MESH_STOP_WAIT).await {
+                    tracing::warn!(target: TARGET, "the mesh backend did not stop within {} ms", MESH_STOP_WAIT.as_millis());
+                }
                 (result, true)
             }
             Ended::Upgraded(committed) => {

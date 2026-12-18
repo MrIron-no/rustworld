@@ -222,6 +222,11 @@ impl Host for Member {
     fn network_chain(&self) -> &[ChainEntry] {
         &self.core.state().network_chain
     }
+    /// The member leaves the network ([`ircu3_service::RunnerHandle::shutdown`]): it says goodbye on its links, so
+    /// its neighbours split it off at once.
+    fn shutdown(&mut self, now: Time) {
+        self.core.shutdown(now);
+    }
 }
 
 impl Member {

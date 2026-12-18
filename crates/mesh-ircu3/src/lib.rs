@@ -52,6 +52,7 @@ mod workarounds;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use ircu3_node::config::NodeConfig;
 use ircu3_service::runner::Clock;
@@ -60,7 +61,7 @@ use ircu3_service::types::Incarnation;
 use ircu3_service::{Connector, Frozen, NetworkCache, ServiceConfig, ServiceCore};
 use rustworld_core::config::MemberConfig;
 use rustworld_mesh::{MESH_CHANNEL_CAPACITY, MeshHandle, ServerId};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 pub use crate::driver::FREEZE_FAILED;
 use crate::driver::{Control, Driver, Running};
@@ -108,12 +109,25 @@ impl Default for StartOptions {
 pub struct Ircu3Status {
     grant: GrantCell,
     control: mpsc::Sender<Control>,
+    /// Turns true once the backend has stopped: the runner returned, its goodbye sent if it left the network.
+    done: watch::Receiver<bool>,
 }
 
 impl Ircu3Status {
     /// The scope names of the member's grant in the applied network config, once known (at `Ready`).
     pub fn grant_scopes(&self) -> Option<BTreeSet<String>> {
         self.grant.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Waits until the backend has stopped, at most `limit`; true if it did. After the core's shutdown the member
+    /// says goodbye on its links before it stops ([`ircu3_service::runner::SHUTDOWN_FLUSH`]): a daemon that exits waits here
+    /// first, so its neighbours split it off at once instead of after their stage 2 timer.
+    pub async fn stopped(&self, limit: Duration) -> bool {
+        let mut done = self.done.clone();
+        // A closed channel (the driver task ended without a word) counts as stopped too.
+        tokio::time::timeout(limit, done.wait_for(|d| *d))
+            .await
+            .is_ok()
     }
 
     /// Freezes the member for a hot upgrade (see the crate docs): the commands the core queued are handed to ircu3
@@ -321,7 +335,11 @@ impl Prepared {
             clock,
             running,
         );
-        tokio::spawn(driver.run(control_rx, update_tx, stop));
+        let (done_tx, done) = watch::channel(false);
+        tokio::spawn(async move {
+            driver.run(control_rx, update_tx, stop).await;
+            let _ = done_tx.send(true);
+        });
         tracing::info!(target: TARGET, member = %self.name, id = self.id, "ircu3 mesh backend started");
         (
             MeshHandle {
@@ -333,6 +351,7 @@ impl Prepared {
             Ircu3Status {
                 grant,
                 control: control_tx,
+                done,
             },
         )
     }

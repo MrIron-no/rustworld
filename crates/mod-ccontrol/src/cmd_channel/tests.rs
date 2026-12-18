@@ -371,6 +371,17 @@ async fn invite_refusals() {
     );
 }
 
+/// An invite comes from a user: with the pseudo-user off the network, INVITE says so and sends nothing (no fallback to
+/// the server, which the network refuses).
+#[tokio::test]
+async fn invite_without_the_pseudo_user_is_refused() {
+    let ctx =
+        Ctx::new_for_test_answering("ccontrol", channel_scopes(), None, Arc::new(net()), confirm);
+    let (reply, actions, _) = run_with(&net(), ctx, "INVITE #chan").await;
+    assert!(actions.is_empty(), "{actions:?}");
+    assert_eq!(reply, [NO_PSEUDO_INVITE]);
+}
+
 #[tokio::test]
 async fn kick_kicks_with_the_reason() {
     let (reply, actions, _) = run(confirm, "KICK chan CAROL go  away").await;

@@ -67,7 +67,8 @@ callback and every `RunnerHandle::call` closure then receive `&mut Member`, so t
 | `Runner::handle()` | Taken before `run`. The only way in from other tasks |
 | `Runner::run(on_event)` | `on_event` runs synchronously inside the runner loop for every service event |
 | `RunnerHandle::call(f)` | Runs `f(&mut Member, Time)` inside the runner. Each `MeshCommand` becomes one `call` |
-| `RunnerHandle::stop()` | `MeshCommand::Shutdown`, and the first step of a hot upgrade's freeze. `run` returns the host |
+| `RunnerHandle::shutdown()` | `MeshCommand::Shutdown` (and the core's command channel closing): the member says goodbye on its links (`Frame::Bye`, through `Host::shutdown`, which `Member` forwards to `ServiceCore::shutdown`), so its neighbours split it off at once instead of after their stage 2 timer. `run` returns the host. The daemon waits for it before it exits (`Ircu3Status::stopped`) |
+| `RunnerHandle::stop()` | The first step of a hot upgrade's freeze: silent, as the member goes on in its successor. `run` returns the host |
 
 The driver task (`lib.rs`) reads `MeshHandle.commands` and turns each command into a `call`. `NewSession` becomes
 `ServiceCore::new_session()` and answers its `oneshot` inside the closure. The runner has no service-level timers, so
@@ -181,7 +182,8 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `Topic` from a pseudo-user | `submit(InjectOp::Topic { .. })` | none as op or member, else `channel.topic` | `RequestId` |
 | `Topic` from the server | `server_act(ServiceAct::Topic { channel, text })` | `channel.topic` | `RequestId` |
 | `Invite` from a pseudo-user | `submit(InjectOp::Invite { session, channel, target })` | none (own pseudo-user, ordinary rules); with `channel.invite` the pseudo-user need not be a channel operator | `RequestId` |
-| `Invite` from the server | `server_act(ServiceAct::Invite { channel, target })` | `channel.invite` | `RequestId` |
+| `Invite` on the grant's authority | `pseudo_act(by, ServiceAct::Invite { channel, target })` | `channel.invite` | `RequestId` |
+| `Invite` from the server | refused before ircu3 (`server_act` refuses it too: an invite needs a pseudo-user) | | |
 | `Kill` from a pseudo-user | `submit(InjectOp::Kill { session, target, reason })` | `user.kill`. The actor must be an own pseudo-user. A `+k` user or another service's pseudo-user cannot be killed | `RequestId` |
 | `Gline` from a pseudo-user | `submit(InjectOp::Gline { session, mask, reason, expire_ms, lifetime_ms, active })`. `lifetime_ms` is the action's, or `expire_ms` when it has none; `active` is passed as given | `gline`. The actor must be an own pseudo-user. `expire_ms` may not exceed the event time plus the grant's `gline_max_ms` | `RequestId` |
 | `GlineRemove` from a pseudo-user | `submit(InjectOp::Gline { session, mask, reason: "", expire_ms: 0, lifetime_ms: 0, active: Some(false) })`: a deactivation | `gline`. The actor must be an own pseudo-user | `RequestId` |
@@ -276,7 +278,7 @@ once more on apply. RustWorld's local check is deliberately coarser where ircu3'
 | `Message` from the server | `server.notice` (to a user or a channel) or `broadcast` | same |
 | `Wallops` | `wallops` | same |
 | `Invite` from a pseudo-user | `pseudo` | none (own pseudo-user only) |
-| `Kick`, `Topic`, `Invite` from the server | `channel.kick`, `channel.topic`, `channel.invite` | same (a `+k` user is never kicked) |
+| `Kick`, `Topic` from the server; `Kick`, `Topic`, `Invite` on the grant's authority | `channel.kick`, `channel.topic`, `channel.invite` | same (a `+k` user is never kicked) |
 | `Kill` | `user.kill` | plus own actor (from a pseudo-user) and protected targets |
 | `Gline`, `GlineRemove` | `gline` | plus own actor (from a pseudo-user) and the `gline_max_ms` cap |
 | `Jupe`, `Unjupe` | `jupe` | plus own actor (from a pseudo-user) |
@@ -438,6 +440,14 @@ What moved in the service API and the replicated state between the two pins, and
 | A pseudo-user that creates a channel by joining it gets ops | Nothing to map |
 | The encoding of `UserModes` (one more byte) and of `ServiceAct` changed | Hot upgrade and handover across this pin are not supported: restart RustWorld cold when moving to it |
 | Unchanged: the service events, `ServiceCore::freeze(now)`, `Frozen` and its codec, and mesh protocol 4 | Nothing to do |
+
+## Changes from ircu3 `64cf5513` to `889ee330`
+
+| ircu3 change | RustWorld |
+|---|---|
+| `server_act` refuses `ServiceAct::Invite` (`service: an invite needs a pseudo-user (by)`): an invite comes from a user, as ircu2's `ms_invite` has it, so a server's never reached P10 users. A pseudo-user's invite (`pseudo_act` or its own `INVITE`) reaches P10 users as that user's `I` | The core refuses `Invite` with `Source::Server` whatever the grant (`ScopeError::ServerInvite`); the adapter and the fake mesh refuse it too. mod.ccontrol's INVITE comes from its pseudo-user only, and answers that it cannot invite while that is off the network |
+| `RunnerHandle::shutdown()` and `Host::shutdown`: a member that leaves says goodbye on its links (`Frame::Bye`, 500 ms to carry it), so its neighbours split it off at once; `stop()` stays silent, for a hot upgrade | The adapter's `Member` forwards `Host::shutdown` to `ServiceCore::shutdown`; `MeshCommand::Shutdown`, the command channel closing and a refused grant shut the runner down with the goodbye, the freeze still stops it silently. The daemon waits up to 3 s for the backend to stop before it exits (`Ircu3Status::stopped`) |
+| A P10 border acknowledges a mesh kick of a mesh user with its `PART`; a stranded server rejoins through peers outside its branch's side | Nothing to map |
 
 ## Current limitations of `ircu3-service`
 

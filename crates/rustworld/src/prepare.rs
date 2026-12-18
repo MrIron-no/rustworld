@@ -387,6 +387,17 @@ pub enum BackendGuard {
     Ircu3(Ircu3Status),
 }
 
+impl BackendGuard {
+    /// Waits, at most `limit`, for the backend to stop after the core's shutdown; true if it did. The ircu3 member
+    /// says goodbye on its links first ([`Ircu3Status::stopped`]); the fake has nothing to wait for.
+    pub async fn stopped(&self, limit: std::time::Duration) -> bool {
+        match self {
+            BackendGuard::Fake(_) => true,
+            BackendGuard::Ircu3(status) => status.stopped(limit).await,
+        }
+    }
+}
+
 /// The mesh backend, prepared and not started yet.
 pub enum MeshPrep {
     /// The fake backend for this member name and id.

@@ -373,7 +373,7 @@ Each act comes from where GNUWorld's ccontrol makes it:
 
 | Act | From |
 |---|---|
-| INVITE | the pseudo-user |
+| INVITE | the pseudo-user only (an invite comes from a user; while the pseudo-user is off the network INVITE answers that it cannot invite) |
 | KICK on an oper channel | the pseudo-user |
 | KICK elsewhere | the member's server |
 | CLEARCHAN `-d`: the kicks | the pseudo-user |
