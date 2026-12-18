@@ -164,3 +164,29 @@ pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
         out
     })
 }
+
+/// INVITE: invites the sender to the console channel, from the pseudo-user (GNUWorld's `Invite`, which says nothing
+/// more). An invite comes from a user, so while the pseudo-user is off the network there is none.
+pub(super) fn invite_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
+    let reply = match cx.ctx.my_pseudo() {
+        None => vec![
+            "I am not on the network right now, so I cannot invite; try again shortly".to_owned(),
+        ],
+        Some(me) => {
+            let action = rustworld_mesh::Action::Invite {
+                source: rustworld_mesh::Source::PseudoAct(me),
+                channel: cx.config.console_channel.clone(),
+                target: cx.msg.from,
+            };
+            match cx.ctx.submit(action) {
+                Ok(_) => Vec::new(),
+                Err(e) => {
+                    let text = format!("INVITE of {} failed: {e}", cx.msg.from_nick);
+                    cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                    vec!["The invite could not be sent.".to_owned()]
+                }
+            }
+        }
+    };
+    Box::pin(async move { reply })
+}

@@ -125,8 +125,6 @@ async fn set_changes_a_setting_and_checks_every_channel_again() {
     let Some(mut f) = running("set_changes_a_setting_and_checks_every_channel_again").await else {
         return;
     };
-    // Read-level users cannot.
-    assert!(f.send(3, "SET CM 0.5").await.is_empty());
     assert_eq!(
         f.send(2, "SET CM").await,
         ["SYNTAX: SET <CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"]
@@ -210,7 +208,6 @@ async fn reset_scores_again_and_checks_every_channel() {
     let Some(mut f) = running("reset_scores_again_and_checks_every_channel").await else {
         return;
     };
-    assert!(f.send(3, "RESET").await.is_empty(), "750");
     assert_eq!(
         f.send(2, "RESET").await,
         ["Scored every user again and checked every channel."]

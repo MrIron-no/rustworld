@@ -282,6 +282,8 @@ fn pretty_time_is_gnuworlds() {
     assert_eq!(pretty_time(-1), "1970-01-01 00:00:00");
 }
 
+/// GNUWorld's levels, and none where GNUWorld checks none (CHECK, LIST and its unlisted INFO, INVITE, RESET, SET,
+/// STATS).
 #[test]
 fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
     assert_eq!(lookup("access").map(|c| c.name), Some("ACCESS"));
@@ -293,18 +295,19 @@ fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
             ("ACCESS", 300),
             ("ADDEXCEPTIONALCHANNEL", 750),
             ("ADDUSER", 750),
-            ("CHECK", 300),
+            ("CHECK", 0),
             ("HELP", 0),
-            ("INFO", 300),
+            ("INFO", 0),
+            ("INVITE", 0),
             ("LASTCOM", 300),
-            ("LIST", 300),
+            ("LIST", 0),
             ("MODUSER", 750),
             ("REHASH", 750),
             ("REMEXCEPTIONALCHANNEL", 750),
             ("REMUSER", 750),
-            ("RESET", 750),
-            ("SET", 750),
-            ("STATS", 300),
+            ("RESET", 0),
+            ("SET", 0),
+            ("STATS", 0),
             ("STATUS", 300),
         ])
     );

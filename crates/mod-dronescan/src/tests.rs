@@ -169,6 +169,7 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
             Scope::Pseudo,
             Scope::ChannelMode,
             Scope::ChannelTopic,
+            Scope::ChannelInvite,
             Scope::Gline
         ]
         .into_iter()

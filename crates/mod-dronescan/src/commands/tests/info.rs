@@ -304,3 +304,22 @@ async fn rehash_reloads_the_caches() {
     );
     assert!(f.module_mut().store.as_ref().unwrap().is_exceptional("#x"));
 }
+
+/// INVITE, at no level as in GNUWorld: the sender is invited to the console channel by the pseudo-user, on the grant's
+/// authority, with no reply.
+#[tokio::test]
+async fn invite_invites_the_sender_to_the_console() {
+    let Some(mut f) = Fixture::new("invite_invites_the_sender_to_the_console").await else {
+        return;
+    };
+    f.sent();
+    assert!(f.send(3, "INVITE").await.is_empty());
+    assert_eq!(
+        f.sent(),
+        [rustworld_mesh::Action::Invite {
+            source: rustworld_mesh::Source::PseudoAct(super::ME),
+            channel: "#ds.console".to_owned(),
+            target: rustworld_mesh::SessionId(3),
+        }]
+    );
+}

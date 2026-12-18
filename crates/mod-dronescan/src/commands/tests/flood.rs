@@ -105,9 +105,6 @@ async fn set_gl_turns_glines_off_and_on() {
     // No check of every channel, no topic.
     assert!(f.sent().is_empty());
     assert!(f.console().await.is_empty());
-    // 750 needed.
-    assert!(f.send(3, "SET GL OFF").await.is_empty());
-    assert!(f.module_mut().floods.gline_enable);
 }
 
 #[tokio::test]

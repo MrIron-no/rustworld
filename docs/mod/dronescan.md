@@ -73,17 +73,18 @@ config with mod.dronescan the only module enabled
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "channel.burst",  # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
-    "channel.mode",   # dronescan: +o for IRC operators joining the console channel
-    "channel.topic",  # dronescan: the console channel's topic
-    "gline",          # dronescan: G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)
-    "pseudo",         # dronescan: its pseudo-user: the console channel's log lines and the command replies
+    "channel.burst",   # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
+    "channel.invite",  # dronescan: INVITE to the console channel
+    "channel.mode",    # dronescan: +o for IRC operators joining the console channel
+    "channel.topic",   # dronescan: the console channel's topic
+    "gline",           # dronescan: G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)
+    "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies
 ]
 nicks = [
-    "E",              # dronescan: its pseudo-user
+    "E",               # dronescan: its pseudo-user
 ]
-max_pseudo_users = 1  # dronescan: 1 pseudo-user
-umodes = "idk"        # dronescan: +idk on its pseudo-user
+max_pseudo_users = 1   # dronescan: 1 pseudo-user
+umodes = "idk"         # dronescan: +idk on its pseudo-user
 ```
 
 The `gline` scope serves the join-flood G-lines. They are set by the member (server-sourced), as GNUWorld's
@@ -98,8 +99,9 @@ without an ID, or the same account name under another ID (a re-registered accoun
 logged (`Oper <nick> is not authenticated for using command <word>`). There is no login, no password and no
 access for IRC operators without an account.
 
-Levels are GNUWorld's: 300 for reads (ACCESS, CHECK, INFO, LIST, LASTCOM, STATS, STATUS), 750 for writes (ADDUSER,
-MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH, SET, RESET), 1000 for admins. HELP needs no level.
+Levels are GNUWorld's: 300 for ACCESS, LASTCOM and STATUS, 750 for ADDUSER, MODUSER, REMUSER,
+ADD/REMEXCEPTIONALCHANNEL and REHASH, 1000 for admins. As in GNUWorld, HELP, CHECK, LIST, INFO, INVITE, RESET, SET
+and STATS check no level: any user may run them.
 
 **The first user.** Users are added by users, so a fresh install needs one: set
 `bootstrap_user = { account = "<your services account>", id = <its account ID> }`. The ID is the account's ircu2
@@ -124,15 +126,16 @@ audit log, and marks the user seen. A user below the command's level is refused 
 | `REMUSER <account>` | 750 | Removes a user whose level is below yours |
 | `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from drone detection, join floods and nick floods |
 | `REMEXCEPTIONALCHANNEL <#channel>` | 750 | Takes the exemption away |
-| `CHECK <#channel\|nick>` | 300 | A channel's users with their state and score, its score range and each test's result; or a user's score and state ([below](#check)) |
-| `INFO <nick>` | 300 | `Status of <nick>: Normal` or `Abnormal` |
-| `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | 300 | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels |
+| `CHECK <#channel\|nick>` | any | A channel's users with their state and score, its score range and each test's result; or a user's score and state ([below](#check)) |
+| `INFO <nick>` | any | `Status of <nick>: Normal` or `Abnormal` |
+| `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | any | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels |
 | `LASTCOM [count] [days]` | 300 | The instance's latest audited commands, newest first: `count` of them (20 by default, at most 100 from the audit log), within the last `days` days (at most 365) when given. Needs the `[audit]` log |
 | `STATUS` | 300 | Uptime, the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-lines waiting in the queue (`GLINEQUEUE : 2`) and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
 | `REHASH` | 750 | Reloads the users and exceptional channels from the database |
-| `RESET` | 750 | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel |
-| `SET <option> <value>` | 750 | Changes a drone detection setting until the instance is reloaded, then does what RESET does; `SET GL ON\|OFF` turns join-flood G-lines on or off ([below](#set)) |
-| `STATS` | 300 | The scored clients, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
+| `RESET` | any | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel |
+| `SET <option> <value>` | any | Changes a drone detection setting until the instance is reloaded, then does what RESET does; `SET GL ON\|OFF` turns join-flood G-lines on or off ([below](#set)) |
+| `INVITE` | any | Invites you to the console channel, from the pseudo-user (no reply) |
+| `STATS` | any | The scored clients, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
 | `HELP [command]` | any | Every command with its syntax, or one command's help |
 
 Levels are compared as GNUWorld does: ADDUSER and MODUSER want a level from 1 to below yours, REMUSER a target below
@@ -418,8 +421,7 @@ GNUWorld bugs that are fixed:
 - Access is by account and account ID only: no HELLO, no `fakeOperLevel` record for IRC operators without an account,
   and the first user comes from `bootstrap_user`.
 - QUOTE, RELOAD, FAKE and ANALYSE are gone; LIST FAKECLIENTS with the fake clients.
-- LIST is held to level 300 (GNUWorld's `levels.h` has the level but LIST never checked it). LIST without a known
-  subcommand answers with its syntax, where GNUWorld said nothing.
+- LIST without a known subcommand answers with its syntax, where GNUWorld said nothing.
 - LASTCOM reads the shared audit log, so it lists what the audit log recorded (the command and its arguments, by
   account) rather than GNUWorld's raw lines.
 - ACCESS shows `Never` for a user who has not run a command, where GNUWorld showed the epoch.
@@ -427,8 +429,8 @@ GNUWorld bugs that are fixed:
 - Drone detection: the periodic recalibration (`recalibrate_interval`) is new. Exceptional channels are skipped by
   every check, where GNUWorld skipped them only on a join. A periodic calibration does not report channels that are
   already active.
-- GNUWorld's hidden commands SET, INFO, STATS and RESET are documented commands with levels (SET and RESET 750, INFO
-  and STATS 300) and HELP entries. INVITE is not ported. CHECK, which GNUWorld never held to its level, needs 300.
+- GNUWorld's unlisted commands INVITE, INFO, RESET, SET and STATS are listed in HELP, with GNUWorld's access: none
+  beyond being a user.
 - SET answers each change and refuses bad values with a reason, where GNUWorld said nothing or took `atoi`'s 0. INFO
   and CHECK answer for an unknown nick (`Unable to find user <nick>.`); GNUWorld's INFO said nothing. RESET answers.
 - STATS's first line counts the scored clients (`Scored clients:`), where GNUWorld counted its allocations.

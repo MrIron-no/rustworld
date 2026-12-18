@@ -46,9 +46,12 @@ pub type Handler = for<'a, 'c> fn(&'a mut CommandCtx<'c>) -> BoxFuture<'a, Reply
 
 /// GNUWorld's access levels (`levels.h`).
 pub mod level {
-    /// ACCESS, CHECK, INFO, LIST, STATS, STATUS, LASTCOM (and the SPAM reads of later phases).
+    /// Any user: GNUWorld checks no level for CHECK and LIST, nor for its unlisted INVITE, INFO, RESET, SET and STATS
+    /// (only that the sender is an IRC operator who is a user).
+    pub const ANY: i32 = 0;
+    /// ACCESS, STATUS, LASTCOM (and the SPAM reads of later phases).
     pub const READ: i32 = 300;
-    /// ADDUSER, MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH (GNUWorld's `reload`), SET and RESET.
+    /// ADDUSER, MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH (GNUWorld's `reload`).
     pub const WRITE: i32 = 750;
     /// The level `bootstrap_user` is added at.
     pub const ADMIN: i32 = 1000;
@@ -107,7 +110,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "CHECK",
-        level: level::READ,
+        level: level::ANY,
         denied: None,
         syntax: || "(<#channel>) (<user>)".to_owned(),
         description: "Check a channel or user against active tests",
@@ -123,11 +126,19 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "INFO",
-        level: level::READ,
+        level: level::ANY,
         denied: None,
         syntax: || "<user>".to_owned(),
         description: "Show whether a user is normal or abnormal",
         handler: drone::info_command,
+    },
+    CommandInfo {
+        name: "INVITE",
+        level: level::ANY,
+        denied: None,
+        syntax: String::new,
+        description: "Invite yourself to the console channel",
+        handler: info::invite_command,
     },
     CommandInfo {
         name: "LASTCOM",
@@ -139,7 +150,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "LIST",
-        level: level::READ,
+        level: level::ANY,
         denied: None,
         syntax: list::syntax,
         description: list::DESCRIPTION,
@@ -179,7 +190,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "RESET",
-        level: level::WRITE,
+        level: level::ANY,
         denied: None,
         syntax: String::new,
         description: "Score every user again and check every channel",
@@ -187,7 +198,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "SET",
-        level: level::WRITE,
+        level: level::ANY,
         denied: None,
         syntax: || "<CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>".to_owned(),
         description: "Change a drone detection setting, or turn join-flood G-lines on or off",
@@ -195,7 +206,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "STATS",
-        level: level::READ,
+        level: level::ANY,
         denied: None,
         syntax: String::new,
         description: "Show the drone detection settings and counters",
