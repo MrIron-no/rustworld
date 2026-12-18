@@ -173,7 +173,15 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
         assert!(m.network.scope_notes.contains_key(scope), "{scope}");
     }
     assert_eq!(m.network.scope_notes.len(), m.scopes.len());
-    for kind in [EventKind::Message, EventKind::Join] {
+    for kind in [
+        EventKind::Message,
+        EventKind::Join,
+        EventKind::UserConnected,
+        EventKind::UserQuit,
+        EventKind::UserKilled,
+        EventKind::NickChange,
+        EventKind::Timer,
+    ] {
         assert!(m.subscription.kinds.contains(&kind), "{kind:?}");
     }
     assert!(!m.control);
@@ -196,4 +204,32 @@ async fn init_needs_a_database() {
     let mut m = Dronescan::new(Config::parse(&table("")).unwrap());
     let (ctx, _rx) = rustworld_core::Ctx::new_for_test("dronescan", Default::default(), None);
     assert!(matches!(m.init(&ctx).await, Err(ModuleError::Other(_))));
+}
+
+/// Adds drone channels to `net`: `#drones`, ten clients `qqqqq0` … `qqqqq9` (sessions 101 to 110, real name `bot`,
+/// unopped, only there), and `#fine` and `#lobby`, ten clients `fine0` … `fine9` (sessions 111 to 120, distinct real
+/// names, `fine0` opped in both). Calibrated with the default settings, `#drones` fails five tests (50) and is
+/// reported; `#fine` and `#lobby` fail at most ABNORMALS and RANGE (the scores differ only by a digit) and are not.
+pub(crate) fn with_drones(mut net: rustworld_mesh::State) -> rustworld_mesh::State {
+    use rustworld_mesh::SessionId;
+    use rustworld_mesh::testkit::StateBuilder;
+    let mut b = StateBuilder::new();
+    for i in 0..10u128 {
+        b = b
+            .user(101 + i, &format!("qqqqq{i}"), "d", "d.example", "10.1.0.1")
+            .member("#drones", 101 + i, false, false);
+        b = b
+            .user(111 + i, &format!("fine{i}"), "f", "f.example", "10.2.0.1")
+            .member("#fine", 111 + i, i == 0, false)
+            .member("#lobby", 111 + i, i == 0, false);
+    }
+    let mut extra = b.build();
+    for i in 0..10u128 {
+        extra.users.get_mut(&SessionId(101 + i)).unwrap().realname = "bot".to_owned();
+        extra.users.get_mut(&SessionId(111 + i)).unwrap().realname = format!("Fine {i}");
+    }
+    net.users.append(&mut extra.users);
+    net.nicks.append(&mut extra.nicks);
+    net.channels.append(&mut extra.channels);
+    net
 }

@@ -72,17 +72,18 @@ async fn list_users_and_the_syntax_for_anything_else() {
             "Username: dave       Access:  300",
         ]
     );
-    let syntax = ["SYNTAX: LIST (users|exceptionalchannels)"];
+    let syntax = ["SYNTAX: LIST (active|users|exceptionalchannels)"];
     assert_eq!(f.send(3, "LIST").await, syntax);
     assert_eq!(f.send(3, "LIST fakeclients").await, syntax);
 }
 
 #[test]
 fn list_follows_its_subcommand_table() {
-    assert_eq!(list::syntax(), "(users|exceptionalchannels)");
+    assert_eq!(list::syntax(), "(active|users|exceptionalchannels)");
     assert_eq!(
         list::help_lines(),
         [
+            "  LIST active       - Show channels currently flagged as active",
             "  LIST users        - Show all users in the system",
             "  LIST exceptionalchannels - Show the channels exempt from join-flood G-lines",
         ]
@@ -229,16 +230,22 @@ fn seconds_are_shown_as_gnuworlds_convert() {
 #[test]
 fn status_lines_show_uptime_queue_and_state() {
     assert_eq!(
-        status_lines(1_000_000, RunState::Burst, 1_000_000 + 3_605_000),
+        status_lines(
+            1_000_000,
+            RunState::Burst,
+            1_000_000 + 3_605_000,
+            vec![" RANGE     : channelRange: 0.2".to_owned()]
+        ),
         [
             "Uptime: 3605 (1h0m5s)",
             "Tests:",
+            " RANGE     : channelRange: 0.2",
             "GLINEQUEUE : 0",
             "Current State: BURSTING",
         ]
     );
     assert_eq!(
-        status_lines(0, RunState::Run, 0)[3],
+        status_lines(0, RunState::Run, 0, Vec::new())[3],
         "Current State: RUNNING"
     );
 }

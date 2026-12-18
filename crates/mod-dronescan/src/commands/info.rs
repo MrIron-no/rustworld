@@ -105,13 +105,16 @@ pub(super) fn seconds_string(secs: u64) -> String {
     format!("{d}d{h}h{m}m{s}s")
 }
 
-/// The STATUS lines at `now` (unix ms) for a module started at `started_ms` in `state`. The drone tests and the
-/// G-line queue come with later phases: no test lines yet, and an empty queue.
-pub(super) fn status_lines(started_ms: u64, state: RunState, now: u64) -> Reply {
+/// The STATUS lines at `now` (unix ms) for a module started at `started_ms` in `state`, with the drone tests' lines
+/// `tests`. The G-line queue comes with a later phase: it is empty.
+pub(super) fn status_lines(started_ms: u64, state: RunState, now: u64, tests: Reply) -> Reply {
     let uptime = now.saturating_sub(started_ms) / 1000;
-    vec![
+    let mut out = vec![
         format!("Uptime: {uptime} ({})", seconds_string(uptime)),
         "Tests:".to_owned(),
+    ];
+    out.extend(tests);
+    out.extend([
         "GLINEQUEUE : 0".to_owned(),
         format!(
             "Current State: {}",
@@ -120,13 +123,19 @@ pub(super) fn status_lines(started_ms: u64, state: RunState, now: u64) -> Reply 
                 RunState::Run => "RUNNING",
             }
         ),
-    ]
+    ]);
+    out
 }
 
 /// STATUS: uptime, tests, G-line queue and state; any argument gets the syntax, as in GNUWorld.
 pub(super) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let lines = if cx.args.is_empty() {
-        status_lines(cx.started_ms, cx.state, now_unix_ms())
+        status_lines(
+            cx.started_ms,
+            cx.state,
+            now_unix_ms(),
+            super::drone::status_test_lines(cx),
+        )
     } else {
         cx.usage()
     };

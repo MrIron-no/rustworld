@@ -159,6 +159,9 @@ Modules (`instance` and `kind` from the config; counts read from the host are si
 | Family | Type | Labels | Meaning |
 |---|---|---|---|
 | `rustworld_module_dronescan_commands_total` | counter | `instance`, `command`, `outcome` | Commands from users by name (lower case; `unknown` for an unknown word): `ok` ran, `refused` the user's level is too low |
+| `rustworld_module_dronescan_calibrations_total` | counter | `instance` | Calibrations of the nick scores (at `Ready`, `Resync` and every `recalibrate_interval`) |
+| `rustworld_module_dronescan_drone_reports_total` | counter | `instance`, `trigger` | Drone channels reported, by what checked them: `calibration`, `recalibration`, `recheck` (SET, RESET), `join`, `nick` |
+| `rustworld_module_dronescan_drone_channels_active` | gauge | `instance` | Channels on the drone scanner's active list |
 
 API, database, audit log and logging:
 

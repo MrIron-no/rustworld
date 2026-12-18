@@ -40,6 +40,7 @@ fn defaults_are_gnuworlds_example() {
     assert!((cfg.nick_margin - 0.1).abs() < f64::EPSILON);
     assert_eq!((cfg.channel_cutoff, cfg.vote_cutoff), (10, 30));
     assert_eq!(cfg.dc_interval, Duration::from_secs(600));
+    assert_eq!(cfg.recalibrate_interval, Duration::from_secs(1800));
     assert_eq!(cfg.jc_interval, Duration::from_secs(10));
     assert_eq!(cfg.jc_cutoff, 10);
     assert_eq!(cfg.jc_min_join_to_gline, 1);
@@ -88,6 +89,7 @@ nick_margin = 0.25
 channel_cutoff = 5
 vote_cutoff = 20
 dc_interval = "1m"
+recalibrate_interval = "0"
 jc_interval = "5s"
 jc_cutoff = 7
 jc_min_join_to_gline = 3
@@ -125,6 +127,7 @@ channel_range = 0.5
     assert_eq!(cfg.spy_clients_channel.as_deref(), Some("#spies"));
     assert!(cfg.spy_clients_join_console);
     assert_eq!(cfg.second_spy_join_interval, Duration::ZERO);
+    assert_eq!(cfg.recalibrate_interval, Duration::ZERO);
     assert!(cfg.jc_gline_enable);
     assert_eq!(cfg.jc_gline_reason, "No flooding");
     assert_eq!(cfg.gb_count, 5);
@@ -165,6 +168,7 @@ fn bad_values_are_refused() {
         ("jc_gline_reason = \" \"", "jc_gline_reason"),
         ("gb_count = 0", "gb_count"),
         ("dc_interval = \"0\"", "dc_interval"),
+        ("recalibrate_interval = \"x\"", "recalibrate_interval"),
         ("gb_interval = \"x\"", "gb_interval"),
         ("spy_client_quit_min = \"9h\"", "spy_client_quit_min"),
         ("rand_rejoin_min = \"1h\"", "rand_rejoin_min"),

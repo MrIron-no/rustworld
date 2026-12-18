@@ -3,7 +3,8 @@
 //! GNUWorld's keys under snake_case names, with the values of its example config as defaults. Unknown keys are errors,
 //! so a typo fails `check-config` instead of being ignored. Durations are strings in the
 //! [`rustworld_util::time::parse_duration`] format (`"90"`, `"5m"`, `"1h30m"`) and must be longer than zero, except
-//! `second_spy_join_interval`, where zero turns the second spy off.
+//! `second_spy_join_interval`, where zero turns the second spy off, and `recalibrate_interval`, where zero turns the
+//! periodic recalibration off.
 //!
 //! Dropped from GNUWorld's file: the SQL keys (the database is the `[core]` table's), `enableHello` and
 //! `fakeOperLevel` (access is by account and account ID only), and `jcIgnoreJoinFloodLag`/`jcIgnoreJoinFloodLagTS`
@@ -62,6 +63,8 @@ struct RawConfig {
     vote_cutoff: u32,
     #[serde(default = "d_dc_interval")]
     dc_interval: String,
+    #[serde(default = "d_recalibrate_interval")]
+    recalibrate_interval: String,
     #[serde(default = "d_jc_interval")]
     jc_interval: String,
     #[serde(default = "d_jc_cutoff")]
@@ -194,6 +197,9 @@ fn d_vote_cutoff() -> u32 {
 fn d_dc_interval() -> String {
     s("10m")
 }
+fn d_recalibrate_interval() -> String {
+    s("30m")
+}
 fn d_jc_interval() -> String {
     s("10s")
 }
@@ -308,6 +314,9 @@ pub struct Config {
     pub vote_cutoff: u32,
     /// How long a reported channel is not reported again (`dcInterval`).
     pub dc_interval: Duration,
+    /// How often the nick scores are calibrated again while the network is up; zero: only at `Ready` and `Resync`
+    /// (GNUWorld recalibrates only at a burst's end). Not a GNUWorld key.
+    pub recalibrate_interval: Duration,
     /// The join counter's window (`jcInterval`).
     pub jc_interval: Duration,
     /// Joins per window above which a channel is join flooded (`jcCutoff`).
@@ -537,6 +546,11 @@ impl Config {
             channel_margin: fraction("channel_margin", raw.channel_margin)?,
             nick_margin: fraction("nick_margin", raw.nick_margin)?,
             dc_interval: duration("dc_interval", &raw.dc_interval, false)?,
+            recalibrate_interval: duration(
+                "recalibrate_interval",
+                &raw.recalibrate_interval,
+                true,
+            )?,
             jc_interval: duration("jc_interval", &raw.jc_interval, false)?,
             jc_joins_per_ip_time: duration(
                 "jc_joins_per_ip_time",

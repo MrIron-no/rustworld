@@ -1,6 +1,7 @@
 //! The command tests: a module on a fresh database (`RUSTWORLD_TEST_PG`) and a test network, driven by private
 //! messages. Dispatch and access here; the commands in the submodules.
 
+mod drone;
 mod info;
 mod users;
 
@@ -114,7 +115,12 @@ pub(crate) struct Fixture {
 impl Fixture {
     /// The fixture with its four users; `None` without `RUSTWORLD_TEST_PG`.
     pub(crate) async fn new(test: &str) -> Option<Fixture> {
-        let mut f = Fixture::empty(test, "").await?;
+        Fixture::new_on(test, "", net()).await
+    }
+
+    /// [`Fixture::new`] with the config `config` on the network `net` (which should hold [`net`]'s users).
+    pub(crate) async fn new_on(test: &str, config: &str, net: State) -> Option<Fixture> {
+        let mut f = Fixture::empty_on(test, config, net).await?;
         let store = f.module.store.as_mut().unwrap();
         for (account, id, access) in [
             ("alice", 1, 1000),
@@ -138,6 +144,11 @@ impl Fixture {
 
     /// The fixture with no users and the config `config`; `None` without `RUSTWORLD_TEST_PG`.
     pub(crate) async fn empty(test: &str, config: &str) -> Option<Fixture> {
+        Fixture::empty_on(test, config, net()).await
+    }
+
+    /// [`Fixture::empty`] on the network `net`.
+    async fn empty_on(test: &str, config: &str, net: State) -> Option<Fixture> {
         let db = crate::tests::test_database(test).await?;
         let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
         rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
@@ -146,7 +157,7 @@ impl Fixture {
         let config = Config::parse(&toml::from_str(config).unwrap()).unwrap();
         let mut module = Dronescan::new(config);
         module.store = Some(Store::open(pool.clone()).await.unwrap());
-        let net = Arc::new(net());
+        let net = Arc::new(net);
         let (ctx, log) = Ctx::new_for_test_answering(
             "dronescan",
             module.manifest().scopes,
@@ -208,6 +219,26 @@ impl Fixture {
         out
     }
 
+    /// The console lines sent since the last call, from what [`Fixture::send`] kept and what the host has now; the
+    /// rest stays for [`Fixture::sent`].
+    pub(crate) async fn console(&mut self) -> Vec<String> {
+        let (actions, _) = self.log.take().await;
+        self.others.extend(actions);
+        let mut out = Vec::new();
+        self.others.retain(|a| match a {
+            Action::Message {
+                target: MsgTarget::Channel(c),
+                text,
+                ..
+            } if c == "#ds.console" => {
+                out.push(text.clone());
+                false
+            }
+            _ => true,
+        });
+        out
+    }
+
     /// The actions the host was sent other than replies, since the last call.
     pub(crate) fn sent(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.others)
@@ -261,13 +292,18 @@ fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
             ("ACCESS", 300),
             ("ADDEXCEPTIONALCHANNEL", 750),
             ("ADDUSER", 750),
+            ("CHECK", 300),
             ("HELP", 0),
+            ("INFO", 300),
             ("LASTCOM", 300),
             ("LIST", 300),
             ("MODUSER", 750),
             ("REHASH", 750),
             ("REMEXCEPTIONALCHANNEL", 750),
             ("REMUSER", 750),
+            ("RESET", 750),
+            ("SET", 750),
+            ("STATS", 300),
             ("STATUS", 300),
         ])
     );

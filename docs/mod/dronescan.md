@@ -4,9 +4,9 @@ The drone scanner, ported from GNUWorld's `mod.dronescan`. How modules work in g
 [modules.md](../modules.md).
 
 The port comes in phases (`specs/2026-12-18-mod-dronescan-plan.md`). This page describes what is there now: the
-pseudo-user and its console channel, the database, and the commands that manage users and exceptional channels. Drone
-detection, join and nick floods, the spam engine and spy clients come in later phases; their config keys are already
-read and checked, and their tables already exist.
+pseudo-user and its console channel, the database, the commands that manage users and exceptional channels, and drone
+detection (report only). Join and nick floods, the spam engine and spy clients come in later phases; their config keys
+are already read and checked, and their tables already exist.
 
 ## Setup
 
@@ -33,10 +33,11 @@ one; reload the instance to apply it.
 | `console_channel_modes` | `+ntsim` | Modes the pseudo-user burst-joins it with, opped (`consoleChannelModes`): `+` and channel flags, no key or limit |
 | `console_level` | 1 | The lowest level logged to the console: 0 debug, 1 info, 2 warnings, 3 errors (`consoleLevel`) |
 | `bootstrap_user` | none | `{ account = "<services account>", id = <its account ID> }`: the first user (see [Access](#access)) |
-| `channel_margin`, `nick_margin`, `channel_cutoff`, `vote_cutoff`, `dc_interval` | 0.8, 0.1, 10, 30, `10m` | Drone detection (phase 2) |
+| `channel_margin`, `nick_margin`, `channel_cutoff`, `vote_cutoff`, `dc_interval` | 0.8, 0.1, 10, 30, `10m` | [Drone detection](#drone-detection): ABNORMALS' threshold, the margin around the average score, the fewest users a channel needs to be checked, the failed weight that makes a drone channel, how long a reported channel stays on the active list after its last join |
+| `recalibrate_interval` | `30m` | How often the nick scores are calibrated again while the network is up; `"0"` only at link (not a GNUWorld key) |
 | `jc_*`, `nc_interval`, `nc_cutoff`, `gb_count`, `gb_interval` | as GNUWorld | Join and nick floods and the G-line queue (phase 3); `gb_count` at least 1 |
 | `spy_clients_channel`, `spy_clients_join_console`, `spy_client_quit_min`/`max`, `rand_rejoin_min`/`max`, `second_spy_join_interval` | none, false, `2h`/`8h`, `10s`/`5m`, `1h` | Spy clients (phase 6); each `min` no longer than its `max`; `second_spy_join_interval = "0"` turns the second spy off |
-| `[tests]` `real_cutoff`, `max_chans`, `channel_range` | 4, 2, 0.2 | The drone tests' variables (phase 2) |
+| `[tests]` `real_cutoff`, `max_chans`, `channel_range` | 4, 2, 0.2 | The drone tests' variables (GNUWorld's `realCutoff`, `maxChans`, `channelRange`) |
 
 The margins and `channel_range` are fractions from 0 to 1. Not taken from GNUWorld's file: the SQL keys (the database
 is the `[core]` table's), `enableHello` and `fakeOperLevel` (see [Access](#access)), and `jcIgnoreJoinFloodLag` and
@@ -85,8 +86,8 @@ without an ID, or the same account name under another ID (a re-registered accoun
 logged (`Oper <nick> is not authenticated for using command <word>`). There is no login, no password and no
 access for IRC operators without an account.
 
-Levels are GNUWorld's: 300 for reads (ACCESS, LIST, LASTCOM, STATUS), 750 for writes (ADDUSER, MODUSER, REMUSER,
-ADD/REMEXCEPTIONALCHANNEL, REHASH), 1000 for admins. HELP needs no level.
+Levels are GNUWorld's: 300 for reads (ACCESS, CHECK, INFO, LIST, LASTCOM, STATS, STATUS), 750 for writes (ADDUSER,
+MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH, SET, RESET), 1000 for admins. HELP needs no level.
 
 **The first user.** Users are added by users, so a fresh install needs one: set
 `bootstrap_user = { account = "<your services account>", id = <its account ID> }`. The ID is the account's ircu2
@@ -109,12 +110,17 @@ audit log, and marks the user seen. A user below the command's level is refused 
 | `ADDUSER <account> <level>` | 750 | Adds a user below your level. The account must be online: a client logged in to it with a non-zero account ID gives the ID the user is bound to; otherwise `<account> must be logged in to an account with an ID to be added` |
 | `MODUSER ACCESS <account> <level>` | 750 | Sets the level of a user below you, to a level below yours |
 | `REMUSER <account>` | 750 | Removes a user whose level is below yours |
-| `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from join-flood G-lines |
+| `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from drone detection (and, with phase 3, from join-flood G-lines) |
 | `REMEXCEPTIONALCHANNEL <#channel>` | 750 | Takes the exemption away |
-| `LIST USERS\|EXCEPTIONALCHANNELS` | 300 | The users with their levels, or the exceptional channels |
+| `CHECK <#channel\|nick>` | 300 | A channel's users with their state and score, its score range and each test's result; or a user's score and state ([below](#check)) |
+| `INFO <nick>` | 300 | `Status of <nick>: Normal` or `Abnormal` |
+| `LIST ACTIVE\|USERS\|EXCEPTIONALCHANNELS` | 300 | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the users with their levels, or the exceptional channels |
 | `LASTCOM [count] [days]` | 300 | The instance's latest audited commands, newest first: `count` of them (20 by default, at most 100 from the audit log), within the last `days` days (at most 365) when given. Needs the `[audit]` log |
-| `STATUS` | 300 | Uptime, the drone tests, the G-line queue and the state (`BURSTING` until the network is first seen whole, then `RUNNING`) |
+| `STATUS` | 300 | Uptime, the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-line queue and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
 | `REHASH` | 750 | Reloads the users and exceptional channels from the database |
+| `RESET` | 750 | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel |
+| `SET <option> <value>` | 750 | Changes a drone detection setting until the instance is reloaded, then does what RESET does ([below](#set)) |
+| `STATS` | 300 | The scored clients, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
 | `HELP [command]` | any | Every command with its syntax, or one command's help |
 
 Levels are compared as GNUWorld does: ADDUSER and MODUSER want a level from 1 to below yours, REMUSER a target below
@@ -128,9 +134,152 @@ The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`
   Every such line also goes to the module's log target;
 - sets the topic once it has landed, to GNUWorld's summary
   (`  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  ncInterval: 10  ncCutoff: 10`),
-  on the grant's authority (`channel.topic`);
+  on the grant's authority (`channel.topic`); SET and RESET set it again with the values SET left;
+- reports [drone channels](#drone-detection) at WARN;
 - gives `+o` to an IRC operator who joins it without ops, on the grant's authority (`channel.mode`), from the member
   while the pseudo-user is away.
+
+## Drone detection
+
+The module finds channels that look like drone (botnet) channels and **reports** them to the console channel. It takes
+no action against them.
+
+### Scores
+
+Every client gets a score from its nick. GNUWorld calls it "entropy", but it is the **mean frequency of the nick's
+characters across the network**:
+
+1. **Calibration** counts every byte of every nick on the network (services included) and divides each count by the
+   number of nicks: `freq[c]` is how often `c` appears per nick.
+2. A nick's **score** is the mean of `freq[c]` over its bytes.
+3. The **average** is the sum of the scores of the clients without `+k`, divided by the number of **all** clients
+   ([Parity decisions](#parity-decisions)).
+
+A client is **abnormal** when the first 8 bytes of its nick equal the first 8 bytes of its real name, or when its score
+lies outside `average × (1 ± nick_margin)`. A client with `+k` (a service) is always normal. Each client is scored
+once: at a calibration, or when it connects later (against the table of the last calibration). A nick change keeps the
+score.
+
+**When it calibrates.** GNUWorld calibrates when a burst ends. RustWorld calibrates at the equivalent points:
+
+- at `Ready`, when the network is first seen whole (STATUS goes from `BURSTING` to `RUNNING`);
+- at each later `Resync`, when the snapshot is rebuilt;
+- every `recalibrate_interval` (default `30m`, `"0"` turns it off). GNUWorld recalibrates only after a burst, so on a
+  long-running network its table ages.
+
+A lost link (`LinkLost`) goes back to `BURSTING` until the next `Ready`. While `BURSTING` nothing is scored and joins
+and nick changes are not checked, as in GNUWorld.
+
+### Tests and the vote
+
+Six tests look at a channel. Each has weight 10:
+
+| Test | Fails when | Variable (SET) |
+|---|---|---|
+| ABNORMALS | the share of abnormal users is above `channel_margin` | `channel_margin` (CM) |
+| COMMONREAL | `real_cutoff` or more users share one real name (exact match) | `real_cutoff` (REALCUTOFF) |
+| HASALLOP | every user is opped | |
+| HASOP | no user is opped | |
+| MAXCHANS | fewer than 3 users are in `max_chans` or more channels | `max_chans` (MAXCHANS) |
+| RANGE | the users' scores span `channel_range` or less | `channel_range` (CHANNELRANGE) |
+
+The failed weights add up. A channel at or above `vote_cutoff` (30: three failed tests) is a **drone channel**. It is
+reported to the console at WARN in GNUWorld's format, padded to 40 characters before the channel's age:
+
+```
+[W] [50] (  12) #drones +ik sekrit 50           (2d3h12m)
+```
+
+That is the failed weight, the user count, the channel, its `i`, `r`, `k` and `l` modes with the key and limit, and
+how long ago the channel was created. The channel then goes on the **active list** (LIST ACTIVE).
+
+### When channels are checked
+
+Channels with fewer than `channel_cutoff` users, and exceptional channels, are never checked.
+
+- **Every channel** after each calibration. GNUWorld's checks log `[I] Checking channels for drones:` and
+  `[I] Finished checking <n> channels. <drone channels>/<their users> total possible channels/clients. Duration: <ms> ms`.
+  The periodic calibration leaves out the channels already on the active list, so they are not reported every
+  interval. A calibration at `Ready` or `Resync`, SET and RESET check them all, as GNUWorld's do.
+- **A channel someone joins.** A channel already on the active list is not checked again: its last join time is
+  refreshed instead.
+- **The channels of a user who changes nick**, the same way. A channel already on the active list gets its last nick
+  change time set, which does not keep it on the list.
+
+A timer runs every `dc_interval`. It drops from the active list each channel nobody has joined for `dc_interval`
+(`[D] Removing <channel>.`). A dropped channel can be reported again.
+
+### CHECK
+
+`CHECK #channel` lists the channel's users, then the score range and each test's result:
+
+```
+Checking channel #drones:
+[A] (00000000000000000000000000000065) 1.400 qqqqq0!d@d.example (bot)
+…
+min/avg/max channel entropy : 1.400 / 1.400 / 1.400
+Range above/below/total     : 0.000 / 0.000 / 0.000
+           ABNORMALS: FAILED
+          COMMONREAL: FAILED
+            HASALLOP: PASSED
+               HASOP: FAILED
+            MAXCHANS: FAILED
+               RANGE: FAILED
+```
+
+Each user line has `N` (normal) or `A` (abnormal), the session ID (where GNUWorld showed the numeric), the score,
+`nick!ident@host` and the real name. As in GNUWorld, the scores are those of the current nicks, while `N`/`A` is the
+state stored when the client was scored. `CHECK nick` shows `  User entropy: 1.400 (Abnormal)`. CHECK reports nothing to
+the console and does not touch the active list. Before the first calibration CHECK, INFO and RESET answer
+`The network has not been calibrated yet.`
+
+### SET
+
+`SET <option> <value>` changes a setting in memory. A reload of the instance restores the config's values.
+
+| Option | Setting | Value |
+|---|---|---|
+| `CC` | `channel_cutoff` | a whole number from 0 |
+| `CM` | `channel_margin` | from 0 to 1 |
+| `NM` | `nick_margin` | from 0 to 1 |
+| `REALCUTOFF` | `[tests] real_cutoff` | a whole number from 0 |
+| `MAXCHANS` | `[tests] max_chans` | a whole number from 0 |
+| `CHANNELRANGE` | `[tests] channel_range` | from 0 to 1 |
+
+After a change, SET:
+
+1. logs `[I] <nick> set <OPTION> to <value>` (with ` in <TEST>` for a test variable);
+2. answers `<OPTION> set to <value>.`;
+3. does what RESET does: it sets the topic, scores every client again against the current calibration (so a new
+   `NM` applies at once) and checks every channel.
+
+A value out of range is refused (`Invalid value 2 for CM: a number from 0 to 1`). So is an unknown option
+(`No test accepted the variable <OPTION>`). `SET GL` (join-flood G-lines) comes with phase 3.
+
+## Parity decisions
+
+What GNUWorld does that may look wrong, kept on purpose:
+
+- **The score is no entropy.** It is the mean per-nick frequency of the nick's bytes, compared byte for byte (case
+  matters).
+- **The average's denominator.** The sum leaves out the `+k` clients, but the division counts them, so every service
+  lowers the average a little.
+- **The real-name rule** compares the first 8 bytes, as `strncmp(nick, realname, 8)` does: a nick shorter than 8 bytes
+  must equal the whole real name.
+- **Each client is scored once**, from the nick it had then; a nick change keeps the score.
+- **RANGE's lowest score:** a score of 0 (a client never scored) resets it, as in GNUWorld's loop. MAXCHANS's "3 users"
+  is GNUWorld's constant.
+- **The report line** keeps GNUWorld's format, its 40-character padding and GNUWorld's `Duration` for the age
+  (`1d2h`, `0s`). LIST ACTIVE shows the last join as unix seconds, as GNUWorld did.
+
+GNUWorld bugs that are fixed:
+
+- **RANGE's variable** was read with `atoi`, so `channelRange = 0.2` (and any SET) became 0. Here it is a number with a
+  fraction.
+- **`activeChannel::setLastNick`** wrote the last join time. Here it sets the last nick change time, and only the last
+  join keeps a channel on the active list.
+- **The nick-change check** (`handleNickChange`) was never called, and it stopped at the user's first channel below
+  `channelCutoff`. Here it runs on each nick change and visits all the user's channels.
 
 ## Differences from GNUWorld
 
@@ -143,9 +292,22 @@ The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`
   account) rather than GNUWorld's raw lines.
 - ACCESS shows `Never` for a user who has not run a command, where GNUWorld showed the epoch.
 - STATUS's uptime is the instance's, not the server's.
+- Drone detection: the periodic recalibration (`recalibrate_interval`) is new. Exceptional channels are skipped by
+  every check, where GNUWorld skipped them only on a join. A periodic calibration does not report channels that are
+  already active.
+- GNUWorld's hidden commands SET, INFO, STATS and RESET are documented commands with levels (SET and RESET 750, INFO
+  and STATS 300) and HELP entries. INVITE is not ported. CHECK, which GNUWorld never held to its level, needs 300.
+- SET answers each change and refuses bad values with a reason, where GNUWorld said nothing or took `atoi`'s 0. INFO
+  and CHECK answer for an unknown nick (`Unable to find user <nick>.`); GNUWorld's INFO said nothing. RESET answers.
+- STATS's first line counts the scored clients (`Scored clients:`), where GNUWorld counted its allocations.
 
 ## Metrics
 
-`rustworld_module_dronescan_commands_total` (labels `instance`, `command`, `outcome`) counts the commands of users:
-`ok` ran, `refused` the user's level is too low; an unknown word counts as `unknown`. See
-[metrics.md](../metrics.md).
+- `rustworld_module_dronescan_commands_total` (labels `instance`, `command`, `outcome`) counts the commands of users:
+  `ok` ran, `refused` the user's level is too low; an unknown word counts as `unknown`.
+- `rustworld_module_dronescan_calibrations_total` counts the calibrations.
+- `rustworld_module_dronescan_drone_reports_total` (label `trigger`: `calibration`, `recalibration`, `recheck`, `join`,
+  `nick`) counts the drone channels reported.
+- `rustworld_module_dronescan_drone_channels_active` is the size of the active list.
+
+No family is labelled by channel or nick. See [metrics.md](../metrics.md).

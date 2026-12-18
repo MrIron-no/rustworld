@@ -16,6 +16,7 @@
 //! denied."). Replies are PRIVMSGs from the pseudo-user (GNUWorld's `Reply` sends `Message`), split to fit.
 
 mod channels;
+mod drone;
 mod help;
 mod info;
 mod list;
@@ -30,6 +31,7 @@ use rustworld_util::time::{format_time, now_unix_ms};
 use tracing::Level;
 
 use crate::config::Config;
+use crate::drone::Detector;
 use crate::store::{Store, UserRecord};
 use crate::{Dronescan, RunState};
 
@@ -43,9 +45,9 @@ pub type Handler = for<'a, 'c> fn(&'a mut CommandCtx<'c>) -> BoxFuture<'a, Reply
 
 /// GNUWorld's access levels (`levels.h`).
 pub mod level {
-    /// ACCESS, LIST, STATUS, LASTCOM (and the SPAM reads of later phases).
+    /// ACCESS, CHECK, INFO, LIST, STATS, STATUS, LASTCOM (and the SPAM reads of later phases).
     pub const READ: i32 = 300;
-    /// ADDUSER, MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH (GNUWorld's `reload`).
+    /// ADDUSER, MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH (GNUWorld's `reload`), SET and RESET.
     pub const WRITE: i32 = 750;
     /// The level `bootstrap_user` is added at.
     pub const ADMIN: i32 = 1000;
@@ -103,12 +105,28 @@ pub static COMMANDS: &[CommandInfo] = &[
         handler: users::adduser_command,
     },
     CommandInfo {
+        name: "CHECK",
+        level: level::READ,
+        denied: None,
+        syntax: || "(<#channel>) (<user>)".to_owned(),
+        description: "Check a channel or user against active tests",
+        handler: drone::check_command,
+    },
+    CommandInfo {
         name: "HELP",
         level: 0,
         denied: None,
         syntax: || "(<command>)".to_owned(),
         description: "Show help for all or a specific command",
         handler: help::help_command,
+    },
+    CommandInfo {
+        name: "INFO",
+        level: level::READ,
+        denied: None,
+        syntax: || "<user>".to_owned(),
+        description: "Show whether a user is normal or abnormal",
+        handler: drone::info_command,
     },
     CommandInfo {
         name: "LASTCOM",
@@ -159,6 +177,30 @@ pub static COMMANDS: &[CommandInfo] = &[
         handler: users::remuser_command,
     },
     CommandInfo {
+        name: "RESET",
+        level: level::WRITE,
+        denied: None,
+        syntax: String::new,
+        description: "Score every user again and check every channel",
+        handler: drone::reset_command,
+    },
+    CommandInfo {
+        name: "SET",
+        level: level::WRITE,
+        denied: None,
+        syntax: || "<CC|CM|NM|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>".to_owned(),
+        description: "Change a drone detection setting and check every channel",
+        handler: drone::set_command,
+    },
+    CommandInfo {
+        name: "STATS",
+        level: level::READ,
+        denied: None,
+        syntax: String::new,
+        description: "Show the drone detection settings and counters",
+        handler: drone::stats_command,
+    },
+    CommandInfo {
         name: "STATUS",
         level: level::READ,
         denied: None,
@@ -195,6 +237,8 @@ pub struct CommandCtx<'c> {
     pub started_ms: u64,
     /// The network state the module is in.
     pub state: RunState,
+    /// Drone detection.
+    pub drone: &'c mut Detector,
 }
 
 impl CommandCtx<'_> {
@@ -251,6 +295,8 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         store,
         started_ms,
         state,
+        drone,
+        ..
     } = module;
     let Some(store) = store.as_mut() else {
         return;
@@ -318,6 +364,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         args: &args,
         started_ms: *started_ms,
         state: *state,
+        drone,
     };
     let lines = (command.handler)(&mut cx).await;
     crate::metrics::command(ctx, command.name, "ok");

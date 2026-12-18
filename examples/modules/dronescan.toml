@@ -21,12 +21,14 @@ console_level = 1                       # lowest level logged there: 0 debug, 1 
 # instance loads (the ID is ircu2's acc_id: X's user ID on a network whose accounts are X's). Remove it afterwards.
 # bootstrap_user = { account = "<your services account>", id = <its account ID> }
 
-# Drone channels (phase 2).
+# Drone channels: reported to the console, no action taken. SET changes the first three and the [tests] variables
+# until the instance is reloaded.
 channel_margin = 0.8                    # share of abnormal users that makes a channel fail ABNORMALS (0 to 1)
 nick_margin = 0.1                       # margin around the average nick score within which a nick is normal (0 to 1)
 channel_cutoff = 10                     # fewest members a channel needs to be checked
-vote_cutoff = 30                        # failed test weight that makes a channel a drone channel
-dc_interval = "10m"                     # a reported channel is not reported again for this long
+vote_cutoff = 30                        # failed test weight (10 per test) that makes a channel a drone channel
+dc_interval = "10m"                     # a reported channel stays on the active list this long after its last join
+recalibrate_interval = "30m"            # how often the nick scores are calibrated again; "0" only at link
 
 # Join and nick floods, and their G-lines (phase 3).
 jc_interval = "10s"                     # the join counter's window
@@ -55,7 +57,7 @@ rand_rejoin_min = "10s"                 # a spy client that left a channel may r
 rand_rejoin_max = "5m"
 second_spy_join_interval = "1h"         # how often a second spy may join a covered channel; "0" never
 
-# The drone tests' variables (phase 2).
+# The drone tests' variables.
 [tests]
 real_cutoff = 4                         # COMMONREAL: users sharing a real name
 max_chans = 2                           # MAXCHANS: channel membership below which a client is abnormal

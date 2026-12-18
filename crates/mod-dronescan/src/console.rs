@@ -4,7 +4,8 @@
 //! - [`log`] posts a line as GNUWorld's `log()`: `[D] `, `[I] `, `[W] ` or `[E] ` and the text, a PRIVMSG from the
 //!   pseudo-user, when its level is at least `console_level`. Every line also goes to the module's log target.
 //! - When the pseudo-user lands in the console channel the topic is set to GNUWorld's summary of the settings
-//!   ([`topic_text`]), on the grant's authority (`channel.topic`).
+//!   ([`topic_text`]), on the grant's authority (`channel.topic`); SET and RESET set it again ([`set_topic`]), as
+//!   GNUWorld's `resetAndCheck` does.
 //! - An IRC operator who joins the console channel without ops is opped by the pseudo-user on the grant's authority
 //!   (`channel.mode`; from the member while the pseudo-user is away), GNUWorld's `opInConsole`.
 
@@ -13,6 +14,7 @@ use rustworld_mesh::{Action, MsgTarget, SessionId, Source, State};
 use rustworld_util::irc::{casefold, casefold_eq};
 
 use crate::config::Config;
+use crate::drone::Settings;
 
 /// The level of a console line (GNUWorld's `LOG_TYPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,14 +71,14 @@ pub fn log(ctx: &Ctx, config: &Config, level: ConsoleLevel, text: &str) {
     let _ = ctx.privmsg(Source::Pseudo(me), target, &line);
 }
 
-/// The console topic: GNUWorld's summary of the margins and counters.
-pub fn topic_text(config: &Config) -> String {
+/// The console topic: GNUWorld's summary of the margins and counters, the margins and cutoff as SET left them.
+pub fn topic_text(config: &Config, settings: &Settings) -> String {
     format!(
         "  ||  channelMargin: {}  nickMargin: {}  channelCutoff: {}  ||  jcInterval: {}  jcCutoff: {}  \
          ncInterval: {}  ncCutoff: {}",
-        config.channel_margin,
-        config.nick_margin,
-        config.channel_cutoff,
+        settings.channel_margin,
+        settings.nick_margin,
+        settings.channel_cutoff,
         config.jc_interval.as_secs(),
         config.jc_cutoff,
         config.nc_interval.as_secs(),
@@ -90,9 +92,32 @@ fn bot_source(ctx: &Ctx) -> Source {
     ctx.my_pseudo().map_or(Source::Server, Source::PseudoAct)
 }
 
+/// Sets the console topic ([`topic_text`]) when the console channel exists in `net`.
+pub fn set_topic(ctx: &Ctx, net: &State, config: &Config, settings: &Settings) {
+    let Some(channel) = net.channels.get(&casefold(&config.console_channel)) else {
+        return;
+    };
+    let action = Action::Topic {
+        source: bot_source(ctx),
+        channel: channel.name.clone(),
+        text: topic_text(config, settings),
+    };
+    if let Err(e) = ctx.submit(action) {
+        let text = format!("console channel {}: {e}", channel.name);
+        ctx.log_event(tracing::Level::WARN, None, &text);
+    }
+}
+
 /// Handles `session` joining `channel` in `net`: the pseudo-user landing in the console channel sets its topic; an
 /// IRC operator joining it without ops is opped.
-pub fn on_join(ctx: &Ctx, net: &State, config: &Config, channel: &str, session: SessionId) {
+pub fn on_join(
+    ctx: &Ctx,
+    net: &State,
+    config: &Config,
+    settings: &Settings,
+    channel: &str,
+    session: SessionId,
+) {
     if !casefold_eq(channel, &config.console_channel) {
         return;
     }
@@ -100,7 +125,7 @@ pub fn on_join(ctx: &Ctx, net: &State, config: &Config, channel: &str, session: 
         Action::Topic {
             source: bot_source(ctx),
             channel: channel.to_owned(),
-            text: topic_text(config),
+            text: topic_text(config, settings),
         }
     } else {
         let Some(nick) = op_on_join(net, channel, session) else {
@@ -173,7 +198,7 @@ mod tests {
     #[test]
     fn the_topic_is_gnuworlds() {
         assert_eq!(
-            topic_text(&config("")),
+            topic_text(&config(""), &Settings::from_config(&config(""))),
             "  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  \
              ncInterval: 10  ncCutoff: 10"
         );
@@ -211,14 +236,47 @@ mod tests {
         log.take().await.0
     }
 
+    /// The margins and cutoff come from the settings SET changes.
+    #[test]
+    fn the_topic_shows_the_live_settings() {
+        let cfg = config("");
+        let mut settings = Settings::from_config(&cfg);
+        settings.channel_margin = 0.5;
+        settings.nick_margin = 0.25;
+        settings.channel_cutoff = 4;
+        assert!(
+            topic_text(&cfg, &settings)
+                .starts_with("  ||  channelMargin: 0.5  nickMargin: 0.25  channelCutoff: 4  ||")
+        );
+    }
+
+    #[tokio::test]
+    async fn set_topic_needs_the_console_channel() {
+        let cfg = config("");
+        let settings = Settings::from_config(&cfg);
+        let actions = sent(Some(ME), |ctx, net| set_topic(ctx, net, &cfg, &settings)).await;
+        assert_eq!(
+            actions,
+            [Action::Topic {
+                source: Source::PseudoAct(ME),
+                channel: "#ds.console".to_owned(),
+                text: topic_text(&cfg, &settings),
+            }]
+        );
+        let other = config("console_channel = \"#gone\"");
+        let actions = sent(Some(ME), |ctx, net| set_topic(ctx, net, &other, &settings)).await;
+        assert!(actions.is_empty());
+    }
+
     #[tokio::test]
     async fn an_irc_operator_joining_the_console_is_opped() {
         let cfg = config("");
+        let st = Settings::from_config(&cfg);
         let actions = sent(Some(ME), |ctx, net| {
-            on_join(ctx, net, &cfg, "#DS.Console", SessionId(1));
-            on_join(ctx, net, &cfg, "#ds.console", SessionId(2));
-            on_join(ctx, net, &cfg, "#ds.console", SessionId(3));
-            on_join(ctx, net, &cfg, "#other", SessionId(1));
+            on_join(ctx, net, &cfg, &st, "#DS.Console", SessionId(1));
+            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(2));
+            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(3));
+            on_join(ctx, net, &cfg, &st, "#other", SessionId(1));
         })
         .await;
         assert_eq!(
@@ -232,7 +290,7 @@ mod tests {
         );
         // From the member while the pseudo-user is away.
         let actions = sent(None, |ctx, net| {
-            on_join(ctx, net, &cfg, "#ds.console", SessionId(1));
+            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(1));
         })
         .await;
         assert!(matches!(
@@ -247,9 +305,10 @@ mod tests {
     #[tokio::test]
     async fn the_pseudo_user_landing_sets_the_topic() {
         let cfg = config("");
+        let st = Settings::from_config(&cfg);
         let actions = sent(Some(ME), |ctx, net| {
-            on_join(ctx, net, &cfg, "#ds.console", ME);
-            on_join(ctx, net, &cfg, "#other", ME);
+            on_join(ctx, net, &cfg, &st, "#ds.console", ME);
+            on_join(ctx, net, &cfg, &st, "#other", ME);
         })
         .await;
         assert_eq!(
@@ -257,7 +316,7 @@ mod tests {
             [Action::Topic {
                 source: Source::PseudoAct(ME),
                 channel: "#ds.console".to_owned(),
-                text: topic_text(&cfg),
+                text: topic_text(&cfg, &st),
             }]
         );
     }

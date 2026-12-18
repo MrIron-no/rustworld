@@ -1,13 +1,13 @@
-//! `LIST <what>`: the lists GNUWorld's LIST shows, one [`ListSubcommand`] each. Later phases add theirs (ACTIVE,
-//! JOINFLOOD) to [`LIST_SUBCOMMANDS`]; LIST's syntax and HELP LIST follow the table. GNUWorld's FAKECLIENTS is gone
-//! with the fake clients.
+//! `LIST <what>`: the lists GNUWorld's LIST shows, one [`ListSubcommand`] each. Later phases add theirs (JOINFLOOD)
+//! to [`LIST_SUBCOMMANDS`]; LIST's syntax and HELP LIST follow the table. GNUWorld's FAKECLIENTS is gone with the fake
+//! clients.
 
 use rustworld_core::BoxFuture;
 
 use super::{CommandCtx, Reply};
 
 /// LIST's description in HELP.
-pub(super) const DESCRIPTION: &str = "List users or exceptional channels";
+pub(super) const DESCRIPTION: &str = "List active channels, users or exceptional channels";
 
 /// One thing LIST shows.
 pub struct ListSubcommand {
@@ -21,6 +21,11 @@ pub struct ListSubcommand {
 
 /// Every LIST subcommand, in the order HELP shows them.
 pub static LIST_SUBCOMMANDS: &[ListSubcommand] = &[
+    ListSubcommand {
+        name: "ACTIVE",
+        help: "Show channels currently flagged as active",
+        run: super::drone::active_lines,
+    },
     ListSubcommand {
         name: "USERS",
         help: "Show all users in the system",

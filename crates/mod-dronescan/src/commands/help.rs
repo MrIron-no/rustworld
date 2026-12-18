@@ -35,6 +35,27 @@ pub(super) fn help_lines(args: &[String]) -> Reply {
                 ]
                 .map(str::to_owned),
             ),
+            "CHECK" => out.extend(
+                [" ", "Examples:", "  CHECK #drones", "  CHECK SomeNick"].map(str::to_owned),
+            ),
+            "SET" => out.extend(
+                [
+                    " ",
+                    "Options:",
+                    "  CC           - channelCutoff: the fewest users a channel needs to be checked",
+                    "  CM           - channelMargin: the share of abnormal users that fails ABNORMALS (0 to 1)",
+                    "  NM           - nickMargin: how far from the average score a nick stays normal (0 to 1)",
+                    "  REALCUTOFF   - COMMONREAL: how many users sharing a real name fail a channel",
+                    "  MAXCHANS     - MAXCHANS: the channel count from which a user counts as normal",
+                    "  CHANNELRANGE - RANGE: the score range a channel must exceed (0 to 1)",
+                    "Every channel is checked again afterwards; a reload restores the config's values.",
+                    " ",
+                    "Examples:",
+                    "  SET CM 0.75",
+                    "  SET CHANNELRANGE 0.25",
+                ]
+                .map(str::to_owned),
+            ),
             "MODUSER" => {
                 out.extend([" ", "Examples:", "  MODUSER ACCESS SomeUser 200"].map(str::to_owned))
             }
