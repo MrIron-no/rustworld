@@ -28,9 +28,13 @@ Everything about the instance is in its own file, `modules/ccontrol.toml`; `rust
 
    ```toml
    [core.database]
-   url = "postgres://rustworld@localhost/ccontrol"
+   url = "postgres://rustworld@localhost/ccontrol?host=/var/run/postgresql"
    max_connections = 4
    ```
+
+   `host=/var/run/postgresql` connects over the local socket, where PostgreSQL's usual `local ... peer` rule logs the
+   daemon's OS user in as the role of the same name with no password. Over TCP the role needs a password in the URL
+   (`postgres://rustworld:<password>@<host>/ccontrol`); see [INSTALL.md](../../INSTALL.md#modccontrol-and-its-database).
 
    It is a pool of the module's own, named `ccontrol` after the instance (in `DBSTATUS` and the metrics). On load the
    module creates the schema `ccontrol` and applies its migrations; the load fails without a database or when the

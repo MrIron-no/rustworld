@@ -50,7 +50,9 @@ url_excessive_conn = ""                 # appended to the reason of automatic G-
 # in the schema `ccontrol`, created on load. Created lazily: a database that is down never prevents startup. To use a
 # shared [database.<name>] pool of rustworld.toml instead, drop this table and set `database = "<name>"` under [core].
 [core.database]
-url = "postgres://rustworld@localhost/ccontrol"
+# Over the local socket as the OS user the daemon runs as (peer authentication, no password). Over TCP or to another
+# host the role needs a password: postgres://rustworld:<password>@<host>/ccontrol, and this file mode 0640 or tighter.
+url = "postgres://rustworld@localhost/ccontrol?host=/var/run/postgresql"
 max_connections = 4                     # pool maximum (default 8)
 # min_connections = 1                   # pool minimum (default 1)
 # connect_timeout_secs = 5              # (default 5)

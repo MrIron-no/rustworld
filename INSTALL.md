@@ -186,7 +186,9 @@ you need: the grant (step 5) is computed from the enabled modules.
 
 ### mod.ccontrol and its database
 
-Create a PostgreSQL role and database for it:
+Create a PostgreSQL role and database for it. The role has the daemon's user name (step 4's `rustworld`), so with
+PostgreSQL on the same host the daemon logs in over the local socket with no password (peer authentication, the
+default `local ... peer` line in Debian's and most distributions' `pg_hba.conf`):
 
 ```sh
 sudo -u postgres createuser rustworld
@@ -198,9 +200,16 @@ Uncomment the `[[module]]` entry in `rustworld.toml`, then in `modules/ccontrol.
 
 ```toml
 [core.database]
-url = "postgres://rustworld:<password>@localhost/ccontrol"
+url = "postgres://rustworld@localhost/ccontrol?host=/var/run/postgresql"   # the socket directory: peer authentication
 max_connections = 4
 ```
+
+Peer authentication checks the OS user, so it works for the daemon and for `sudo -u rustworld rustworld ...`, not for
+`root`. With PostgreSQL on another host, or over TCP, the role needs a password instead: create it with
+`createuser --pwprompt rustworld` (or `ALTER ROLE rustworld PASSWORD '...'` in `psql`) and use
+`postgres://rustworld:<password>@<host>/ccontrol`, percent-encoding any `@`, `:`, `/` or `%` in the password. The file
+then holds a password: keep it unreadable by others (step 4). `password authentication failed for user "rustworld"`
+at start means the role has no password, or another one, for a TCP login.
 
 The module creates its schema and runs its migrations on load; the load fails if the database is unreachable.
 
