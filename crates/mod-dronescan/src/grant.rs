@@ -1,0 +1,29 @@
+//! What an instance needs in the network's grant beyond its presence and scopes: why it needs each scope
+//! ([`NetworkNeeds`], shown by `rustworld grant`).
+
+use rustworld_core::Scope;
+use rustworld_core::grant::NetworkNeeds;
+
+/// Why the module needs each scope it asks for.
+pub(crate) const SCOPE_NOTES: [(Scope, &str); 3] = [
+    (
+        Scope::Pseudo,
+        "its pseudo-user: the console channel's log lines and the command replies",
+    ),
+    (
+        Scope::ChannelMode,
+        "+o for IRC operators joining the console channel",
+    ),
+    (Scope::ChannelTopic, "the console channel's topic"),
+];
+
+/// The network needs of an instance.
+pub fn network_needs() -> NetworkNeeds {
+    NetworkNeeds {
+        scope_notes: SCOPE_NOTES
+            .iter()
+            .map(|(scope, note)| (*scope, (*note).to_owned()))
+            .collect(),
+        ..NetworkNeeds::default()
+    }
+}

@@ -154,6 +154,12 @@ Modules (`instance` and `kind` from the config; counts read from the host are si
 | `rustworld_module_ccontrol_ignored_messages_total` | counter | `instance` | Messages dropped because their sender is ignored |
 | `rustworld_module_ccontrol_audit_records_total` | counter | `instance` | Audit records written (commands, automatic G-lines, API writes) |
 
+`mod.dronescan`:
+
+| Family | Type | Labels | Meaning |
+|---|---|---|---|
+| `rustworld_module_dronescan_commands_total` | counter | `instance`, `command`, `outcome` | Commands from users by name (lower case; `unknown` for an unknown word): `ok` ran, `refused` the user's level is too low |
+
 API, database, audit log and logging:
 
 | Family | Type | Labels | Meaning |

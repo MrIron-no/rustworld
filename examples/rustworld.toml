@@ -113,6 +113,14 @@ kind = "cloner"
 config = "modules/cloner.toml"
 enabled = false
 
+# mod.dronescan, GNUWorld's drone scanner (docs/mod/dronescan.md). Being ported: so far its console channel, its users
+# and its exceptional channels. It needs a database: set one in the [core] table of modules/dronescan.toml.
+[[module]]
+instance = "dronescan"
+kind = "dronescan"
+config = "modules/dronescan.toml"
+enabled = false
+
 # mod.ccontrol, the oper services ported from GNUWorld (docs/mod/ccontrol.md). To enable it, uncomment this entry and
 # edit modules/ccontrol.toml (its nick, channels and database). The signed network config must grant the member the
 # scopes it uses, and `pseudo` with a `nicks` pattern that allows both the module's nick and its `announce_nick`.

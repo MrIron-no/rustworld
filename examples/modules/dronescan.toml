@@ -1,0 +1,71 @@
+# mod.dronescan instance config (kind = "dronescan"): GNUWorld's drone scanner (docs/mod/dronescan.md). GNUWorld's
+# keys under snake_case names; every value below is the default, GNUWorld's example. Unknown keys are errors. No
+# setting is applied live: a changed file needs a reload of the instance.
+# Durations are strings: "90" (seconds), "5m", "1h30m", "2d"; each must be longer than zero (except where noted).
+
+# The pseudo-user. The network's grant must give the member the `pseudo` scope and allow this nick.
+nick = "E"                              # nickname
+ident = "dronescan"                     # ident
+host = "undernet.org"                   # hostname; set your own
+realname = "Drone Scanner"              # real name
+umodes = "+idk"                         # user modes: empty, or + followed by letters from i k d w g I o
+
+# The console channel: the pseudo-user burst-joins it opped, adding these modes (`+` and flags, no key or limit), logs
+# there, sets its topic and ops IRC operators who join it.
+console_channel = "#ds.console"
+console_channel_modes = "+ntsim"
+console_level = 1                       # lowest level logged there: 0 debug, 1 info, 2 warnings, 3 errors
+
+# The first user. Only IRC operators who are users get answers: their services account names a user and carries the
+# account ID stored with it. While there are no users, this account is added with this ID at level 1000 when the
+# instance loads (the ID is ircu2's acc_id: X's user ID on a network whose accounts are X's). Remove it afterwards.
+# bootstrap_user = { account = "<your services account>", id = <its account ID> }
+
+# Drone channels (phase 2).
+channel_margin = 0.8                    # share of abnormal users that makes a channel fail ABNORMALS (0 to 1)
+nick_margin = 0.1                       # margin around the average nick score within which a nick is normal (0 to 1)
+channel_cutoff = 10                     # fewest members a channel needs to be checked
+vote_cutoff = 30                        # failed test weight that makes a channel a drone channel
+dc_interval = "10m"                     # a reported channel is not reported again for this long
+
+# Join and nick floods, and their G-lines (phase 3).
+jc_interval = "10s"                     # the join counter's window
+jc_cutoff = 10                          # joins per window above which a channel is join flooded
+jc_min_join_to_gline = 1                # joins (with parts) a client needs within a flood to be G-lined
+jc_gline_enable = false                 # whether join floods are G-lined at all
+jc_min_joins_per_ip_to_gline = 4        # joins without parts from one IP, across floods, to be G-lined
+jc_joins_per_ip_time = "4h"             # the window of those joins
+jc_min_join_to_gline_jonly = 2          # clients per IP in one flood without parts to be G-lined
+jc_min_jf_jonly_size_to_gline = 25      # flood size needed for G-lines without parts
+jc_min_jf_size_to_gline = 20            # flood size needed for G-lines
+jc_grace_period_burst_or_split = "6s"   # no G-lines this long after a link or a split
+jc_gline_reason = "Flooding is not tolerated on this network"
+jc_gline_length = "1h"
+nc_interval = "10s"                     # the nick counter's window
+nc_cutoff = 10                          # nick changes per window above which a channel is reported
+gb_count = 2                            # G-lines sent from the queue per gb_interval (at least 1)
+gb_interval = "1s"
+
+# Spy clients (phase 6).
+# spy_clients_channel = "#ds.spies"     # the channel spy clients join when introduced (default: none)
+spy_clients_join_console = false        # whether spy clients also join the console channel
+spy_client_quit_min = "2h"              # a spy client quits and comes back after a random time in this range
+spy_client_quit_max = "8h"
+rand_rejoin_min = "10s"                 # a spy client that left a channel may rejoin it after a random time in this range
+rand_rejoin_max = "5m"
+second_spy_join_interval = "1h"         # how often a second spy may join a covered channel; "0" never
+
+# The drone tests' variables (phase 2).
+[tests]
+real_cutoff = 4                         # COMMONREAL: users sharing a real name
+max_chans = 2                           # MAXCHANS: channel membership below which a client is abnormal
+channel_range = 0.2                     # RANGE: score range of a channel (0 to 1)
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
+# file"). The module needs a database: its tables live in the schema `dronescan`, created on load.
+# [core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)
+#
+# [core.database]                       # the module's own PostgreSQL pool; or `database = "<name>"` under [core]
+# url = "postgres://rustworld@localhost/dronescan?host=/var/run/postgresql"
+# max_connections = 4                   # pool maximum (default 8)

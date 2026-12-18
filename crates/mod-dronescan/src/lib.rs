@@ -1,0 +1,216 @@
+//! mod.dronescan: GNUWorld's drone scanner (`mod.dronescan`) ported to RustWorld.
+//!
+//! This is phase 1 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
+//! config, the database and the commands that manage users and exceptional channels. Drone detection, join and nick
+//! floods, the spam engine and spy clients come in later phases.
+//!
+//! # Presence
+//!
+//! The module appears as a pseudo-user (GNUWorld's `E`) that burst-joins `console_channel`, opped, with
+//! `console_channel_modes`. It logs there, sets the topic and ops IRC operators who join (see [`console`]).
+//!
+//! # Database
+//!
+//! The tables live in the PostgreSQL schema `dronescan` of the module's database: the `[core.database]` pool of its
+//! file (or the shared pool its `[core] database` names). `init` applies the migrations compiled into the module
+//! (`migrations/`) and fails the instance if there is no database or the migration fails. The users and exceptional
+//! channels are cached in memory ([`store`]); REHASH reloads them.
+//!
+//! # Access
+//!
+//! Only IRC operators are answered, and only those who are users: their services account names a row of the users
+//! table and its account ID is non-zero and the one stored with the row. There is no login, no password and no
+//! access without an account (see [`commands`]). The first user comes from `bootstrap_user`, a services account and its
+//! account ID: while the users table is empty, `init` adds that account at level 1000 with that ID and warns that the
+//! key should now be removed. Once any user exists it does nothing. Nothing else stores an account ID but ADDUSER.
+//!
+//! # Config reload
+//!
+//! No setting is applied live: `reload_config` accepts an unchanged file and refuses any change with an error asking
+//! for a reload (unload and load) of the instance.
+
+#![warn(missing_docs)]
+
+pub mod commands;
+pub mod config;
+pub mod console;
+pub mod grant;
+mod metrics;
+pub mod store;
+
+use rustworld_core::{
+    BoxFuture, Ctx, Delivery, EventKind, Manifest, Module, ModuleError, NetEvent, Subscription,
+};
+use rustworld_db::migrate;
+use sqlx::migrate::Migrator;
+
+pub use crate::config::Config;
+use crate::store::Store;
+
+/// Factory kind of this module.
+pub const KIND: &str = "dronescan";
+
+/// The PostgreSQL schema the module's tables live in.
+pub const SCHEMA: &str = "dronescan";
+
+/// The module's migrations, compiled into the binary.
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+
+/// Whether the network has been seen whole yet (GNUWorld's `BURST` and `RUN` states): `Run` from the first `Ready`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// Before the first `Ready`.
+    Burst,
+    /// After it.
+    Run,
+}
+
+/// The dronescan module.
+pub struct Dronescan {
+    config: Config,
+    /// The tables and their cache; set by `init`.
+    store: Option<Store>,
+    /// When `init` ran (unix ms): STATUS's uptime.
+    started_ms: u64,
+    /// The network state the module is in.
+    state: RunState,
+}
+
+impl Dronescan {
+    /// The module from its parsed config.
+    pub fn new(config: Config) -> Dronescan {
+        Dronescan {
+            config,
+            store: None,
+            started_ms: rustworld_util::time::now_unix_ms(),
+            state: RunState::Burst,
+        }
+    }
+}
+
+/// Factory, registered under [`KIND`].
+pub fn factory(table: &toml::Table) -> Result<Box<dyn Module>, ModuleError> {
+    Ok(Box::new(Dronescan::new(Config::parse(table)?)))
+}
+
+/// The manifest of an instance with `config`.
+fn manifest(config: &Config) -> Manifest {
+    Manifest {
+        presence: config.presence(),
+        subscription: Subscription::kinds([EventKind::Message, EventKind::Join]),
+        scopes: grant::SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
+        network: grant::network_needs(),
+        ..Manifest::default()
+    }
+}
+
+/// Accepts `raw` only when it parses to `current` (see the crate documentation).
+fn reload_config(current: &Config, raw: &toml::Table) -> Result<(), ModuleError> {
+    if Config::parse(raw)? == *current {
+        return Ok(());
+    }
+    Err(ModuleError::Config(
+        "dronescan applies no setting live; reload the instance to use the changed file".to_owned(),
+    ))
+}
+
+impl Module for Dronescan {
+    fn manifest(&self) -> Manifest {
+        manifest(&self.config)
+    }
+
+    fn init<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ModuleError>> {
+        Box::pin(async move {
+            let pool = ctx.database().ok_or_else(|| {
+                ModuleError::Other(
+                    "no database: set [core.database] (with `url`) or `database` in the [core] table of the \
+                     module's file"
+                        .to_owned(),
+                )
+            })?;
+            migrate::run_embedded(&pool, &MIGRATOR, SCHEMA)
+                .await
+                .map_err(|e| ModuleError::Other(format!("migrating schema {SCHEMA}: {e}")))?;
+            let mut store = Store::open(pool)
+                .await
+                .map_err(|e| ModuleError::Other(format!("loading the {SCHEMA} tables: {e}")))?;
+            bootstrap(ctx, &self.config, &mut store).await?;
+            tracing::info!(
+                instance = %ctx.instance(),
+                database = %ctx.database_name().unwrap_or_default(),
+                schema = SCHEMA,
+                users = store.users().count(),
+                exceptional_channels = store.exceptional_channels().count(),
+                "dronescan database ready"
+            );
+            metrics::register(ctx);
+            self.store = Some(store);
+            self.started_ms = rustworld_util::time::now_unix_ms();
+            Ok(())
+        })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        d: Delivery,
+    ) -> BoxFuture<'a, Result<(), ModuleError>> {
+        Box::pin(async move {
+            match &d.event {
+                NetEvent::Message(msg) => commands::dispatch(self, ctx, msg, &d.snapshot).await,
+                NetEvent::Join { channel, session } => {
+                    console::on_join(ctx, &d.snapshot, &self.config, channel, *session);
+                }
+                NetEvent::Ready => self.state = RunState::Run,
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+
+    /// Validates the new file; nothing is applied live (see the crate documentation).
+    fn reload_config(&mut self, _ctx: &Ctx, raw: &toml::Table) -> Result<(), ModuleError> {
+        reload_config(&self.config, raw)
+    }
+}
+
+/// Adds `bootstrap_user` (its account and ID) at level 1000 while the users table is empty (see the crate docs).
+pub(crate) async fn bootstrap(
+    ctx: &Ctx,
+    config: &config::Config,
+    store: &mut Store,
+) -> Result<(), ModuleError> {
+    let Some(boot) = &config.bootstrap_user else {
+        return Ok(());
+    };
+    if store.users().next().is_some() {
+        ctx.log_event(
+            tracing::Level::INFO,
+            None,
+            "bootstrap_user ignored: users exist",
+        );
+        return Ok(());
+    }
+    let new = store::NewUser {
+        account: boot.account.clone(),
+        account_id: boot.id,
+        access: commands::level::ADMIN,
+        by: "bootstrap".to_owned(),
+        at: i64::try_from(rustworld_util::time::now_unix_ms()).unwrap_or(i64::MAX),
+    };
+    let user = store.add_user(&new).await.map_err(|e| {
+        ModuleError::Other(format!("adding the bootstrap_user {}: {e}", boot.account))
+    })?;
+    let text = format!(
+        "made {} (account ID {}) the first user (level {}) from bootstrap_user; remove the key",
+        user.account,
+        boot.id,
+        commands::level::ADMIN
+    );
+    ctx.log_event(tracing::Level::WARN, None, &text);
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

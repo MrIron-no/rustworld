@@ -1,0 +1,441 @@
+//! The command tests: a module on a fresh database (`RUSTWORLD_TEST_PG`) and a test network, driven by private
+//! messages. Dispatch and access here; the commands in the submodules.
+
+mod info;
+mod users;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use rustworld_core::ctx::HostLog;
+use rustworld_core::{Delivery, Module, NetEvent};
+use rustworld_mesh::testkit::StateBuilder;
+use rustworld_mesh::{Action, MessageId, Outcome, SessionId};
+use tracing::Event;
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, Registry};
+
+use super::*;
+use crate::store::NewUser;
+use crate::tests::TestDb;
+
+/// Every event's target and fields.
+type Seen = Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>;
+
+struct Capture(Seen);
+
+struct Fields(BTreeMap<String, String>);
+
+impl Visit for Fields {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Capture {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut fields = Fields(BTreeMap::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.metadata().target().to_owned(), fields.0));
+    }
+}
+
+/// The pseudo-user's session.
+pub(crate) const ME: SessionId = SessionId(99);
+
+/// The test network. IRC operators: 1 `alice` (account `alice`, ID 1), 2 `bob` (`bob`, 2), 3 `carol` (`carol`, 3),
+/// 5 `erin` (account `alice` without an ID), 6 `frank` (account `alice` with ID 9), 7 `gina` (no account), 8 `hank`
+/// (`hank`, 8, no user). Not IRC operators: 4 `dave` (`dave`, 4, a user), 9 `ivan` (`ivan`, 10, no user).
+pub(crate) fn net() -> State {
+    StateBuilder::new()
+        .user(1, "alice", "a", "a.example", "10.0.0.1")
+        .account(1, "alice", 1, 0)
+        .oper(1, "opers")
+        .user(2, "bob", "b", "b.example", "10.0.0.2")
+        .account(2, "bob", 2, 0)
+        .oper(2, "opers")
+        .user(3, "carol", "c", "c.example", "10.0.0.3")
+        .account(3, "carol", 3, 0)
+        .oper(3, "opers")
+        .user(4, "dave", "d", "d.example", "10.0.0.4")
+        .account(4, "dave", 4, 0)
+        .user(5, "erin", "e", "e.example", "10.0.0.5")
+        .account(5, "alice", 0, 0)
+        .oper(5, "opers")
+        .user(6, "frank", "f", "f.example", "10.0.0.6")
+        .account(6, "alice", 9, 0)
+        .oper(6, "opers")
+        .user(7, "gina", "g", "g.example", "10.0.0.7")
+        .oper(7, "opers")
+        .user(8, "hank", "h", "h.example", "10.0.0.8")
+        .account(8, "Hank", 8, 0)
+        .oper(8, "opers")
+        .user(9, "ivan", "i", "i.example", "10.0.0.9")
+        .account(9, "ivan", 10, 0)
+        .build()
+}
+
+fn msg(from: u128, text: &str) -> InboundMessage {
+    InboundMessage {
+        id: MessageId(1),
+        from: SessionId(from),
+        from_nick: "x".to_owned(),
+        from_account: None,
+        secure: false,
+        target: InboundTarget::Pseudo(ME),
+        kind: MsgKind::Privmsg,
+        text: text.to_owned(),
+        seen_by: Vec::new(),
+    }
+}
+
+/// A module on a fresh database with the users alice (1000), bob (750), carol (300) and dave (300), bound to their
+/// IDs on [`net`], unless [`Fixture::empty`].
+pub(crate) struct Fixture {
+    module: Dronescan,
+    ctx: Ctx,
+    log: HostLog,
+    net: Arc<State>,
+    seen: Seen,
+    /// What the host was sent that was no reply to the sender, since the last [`Fixture::sent`].
+    others: Vec<Action>,
+    pub(crate) pool: sqlx::PgPool,
+    /// The test database, dropped last.
+    _db: TestDb,
+}
+
+impl Fixture {
+    /// The fixture with its four users; `None` without `RUSTWORLD_TEST_PG`.
+    pub(crate) async fn new(test: &str) -> Option<Fixture> {
+        let mut f = Fixture::empty(test, "").await?;
+        let store = f.module.store.as_mut().unwrap();
+        for (account, id, access) in [
+            ("alice", 1, 1000),
+            ("bob", 2, 750),
+            ("carol", 3, 300),
+            ("dave", 4, 300),
+        ] {
+            store
+                .add_user(&NewUser {
+                    account: account.to_owned(),
+                    account_id: id,
+                    access,
+                    by: "test".to_owned(),
+                    at: 1_700_000_000_000,
+                })
+                .await
+                .unwrap();
+        }
+        Some(f)
+    }
+
+    /// The fixture with no users and the config `config`; `None` without `RUSTWORLD_TEST_PG`.
+    pub(crate) async fn empty(test: &str, config: &str) -> Option<Fixture> {
+        let db = crate::tests::test_database(test).await?;
+        let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
+        rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
+            .await
+            .unwrap();
+        let config = Config::parse(&toml::from_str(config).unwrap()).unwrap();
+        let mut module = Dronescan::new(config);
+        module.store = Some(Store::open(pool.clone()).await.unwrap());
+        let net = Arc::new(net());
+        let (ctx, log) = Ctx::new_for_test_answering(
+            "dronescan",
+            module.manifest().scopes,
+            Some(ME),
+            Arc::clone(&net),
+            |_: &Action| Outcome::Confirmed,
+        );
+        Some(Fixture {
+            module,
+            ctx,
+            log,
+            net,
+            seen: Seen::default(),
+            others: Vec::new(),
+            pool,
+            _db: db,
+        })
+    }
+
+    /// The module's store.
+    pub(crate) fn store(&self) -> &Store {
+        self.module.store.as_ref().unwrap()
+    }
+
+    /// The module itself.
+    pub(crate) fn module_mut(&mut self) -> &mut Dronescan {
+        &mut self.module
+    }
+
+    /// Delivers `event` through `handle`, its log lines kept for [`Fixture::take_logs`].
+    pub(crate) async fn deliver(&mut self, event: NetEvent) {
+        let d = Delivery {
+            event,
+            snapshot: Arc::clone(&self.net),
+            seq: None,
+        };
+        let subscriber = Registry::default().with(Capture(Arc::clone(&self.seen)));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        self.module.handle(&self.ctx, d).await.unwrap();
+    }
+
+    /// Delivers `text` from session `from`; returns the PRIVMSGs the pseudo-user sent back to it. Everything else the
+    /// host was sent is kept for [`Fixture::sent`].
+    pub(crate) async fn send(&mut self, from: u128, text: &str) -> Vec<String> {
+        self.deliver(NetEvent::Message(msg(from, text))).await;
+        let (actions, _) = self.log.take().await;
+        let mut out = Vec::new();
+        for action in actions {
+            match action {
+                Action::Message {
+                    source: Source::Pseudo(ME),
+                    target: MsgTarget::User(target),
+                    kind: MsgKind::Privmsg,
+                    text,
+                } if target == SessionId(from) => out.push(text),
+                other => self.others.push(other),
+            }
+        }
+        out
+    }
+
+    /// The actions the host was sent other than replies, since the last call.
+    pub(crate) fn sent(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.others)
+    }
+
+    /// The audit records and module log lines captured so far, then cleared.
+    pub(crate) fn take_logs(&self) -> (Vec<BTreeMap<String, String>>, Vec<String>) {
+        let mut seen = self.seen.lock().unwrap();
+        let mut audit = Vec::new();
+        let mut log = Vec::new();
+        for (target, fields) in seen.drain(..) {
+            if target == "audit::dronescan" {
+                audit.push(fields);
+            } else if target == "module::dronescan" {
+                log.push(fields["message"].clone());
+            }
+        }
+        (audit, log)
+    }
+}
+
+#[test]
+fn atoi_reads_like_c() {
+    for (word, n) in [
+        ("300", 300),
+        ("300abc", 300),
+        ("abc", 0),
+        ("", 0),
+        ("-5", -5),
+        ("+7", 7),
+        ("99999999999999999999999", i64::MAX),
+    ] {
+        assert_eq!(atoi(word), n, "{word}");
+    }
+}
+
+#[test]
+fn pretty_time_is_gnuworlds() {
+    assert_eq!(pretty_time(1_700_000_000_000), "2023-11-14 22:13:20");
+    assert_eq!(pretty_time(-1), "1970-01-01 00:00:00");
+}
+
+#[test]
+fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
+    assert_eq!(lookup("access").map(|c| c.name), Some("ACCESS"));
+    assert!(lookup("HELLO").is_none() && lookup("QUOTE").is_none());
+    let levels: BTreeMap<&str, i32> = COMMANDS.iter().map(|c| (c.name, c.level)).collect();
+    assert_eq!(
+        levels,
+        BTreeMap::from([
+            ("ACCESS", 300),
+            ("ADDEXCEPTIONALCHANNEL", 750),
+            ("ADDUSER", 750),
+            ("HELP", 0),
+            ("LASTCOM", 300),
+            ("LIST", 300),
+            ("MODUSER", 750),
+            ("REHASH", 750),
+            ("REMEXCEPTIONALCHANNEL", 750),
+            ("REMUSER", 750),
+            ("STATUS", 300),
+        ])
+    );
+    let names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    assert_eq!(names, sorted, "HELP lists them in order");
+}
+
+/// Only IRC operators who are users get anything: no account, an account without its ID or with another ID, no
+/// users row, or no IRC operator: nothing, and nothing audited.
+#[tokio::test]
+async fn only_irc_operators_bound_to_a_user_are_answered() {
+    let Some(mut f) = Fixture::new("only_irc_operators_bound_to_a_user_are_answered").await else {
+        return;
+    };
+    for from in [4, 5, 6, 7, 8, 9] {
+        assert!(f.send(from, "ACCESS").await.is_empty(), "session {from}");
+    }
+    let (audit, log) = f.take_logs();
+    assert!(audit.is_empty(), "{audit:?}");
+    assert_eq!(
+        log,
+        [
+            "Oper erin is not authenticated for using command ACCESS",
+            "Oper frank is not authenticated for using command ACCESS",
+            "Oper gina is not authenticated for using command ACCESS",
+            "Oper hank is not authenticated for using command ACCESS",
+        ]
+    );
+    // No row was bound or added on the way.
+    assert_eq!(f.store().snapshot().user("alice").unwrap().account_id, 1);
+    assert_eq!(f.store().users().count(), 4);
+    assert!(f.sent().is_empty());
+}
+
+#[tokio::test]
+async fn notices_ctcps_channel_messages_and_unknown_words_are_ignored() {
+    let Some(mut f) =
+        Fixture::new("notices_ctcps_channel_messages_and_unknown_words_are_ignored").await
+    else {
+        return;
+    };
+    let mut notice = msg(1, "ACCESS");
+    notice.kind = MsgKind::Notice;
+    let mut channel = msg(1, "ACCESS");
+    channel.target = InboundTarget::Channel("#ds.console".to_owned());
+    for m in [notice, channel, msg(1, "\u{1}VERSION\u{1}"), msg(1, "   ")] {
+        f.deliver(NetEvent::Message(m)).await;
+    }
+    assert!(f.send(1, "NOSUCH x").await.is_empty());
+    assert!(f.send(1, "HELLO alice").await.is_empty());
+    assert!(f.log.take().await.0.is_empty());
+    assert_eq!(f.take_logs(), (vec![], vec![]));
+}
+
+/// A dispatched command is audited and logged, marks the user seen, and replies by PRIVMSG.
+#[tokio::test]
+async fn a_command_is_audited_logged_and_answered() {
+    let Some(mut f) = Fixture::new("a_command_is_audited_logged_and_answered").await else {
+        return;
+    };
+    assert_eq!(f.store().snapshot().user("alice").unwrap().last_seen, None);
+    let lines = f.send(1, "access  bob").await;
+    assert_eq!(lines[0], "Username : bob        Access:  750");
+    let (audit, log) = f.take_logs();
+    assert_eq!(log, ["alice (alice) ACCESS bob"]);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0]["actor_account"], "alice");
+    assert_eq!(audit[0]["actor"], "alice!a@a.example");
+    assert_eq!(audit[0]["command"], "ACCESS");
+    assert_eq!(audit[0]["args"], "bob");
+    assert!(
+        f.store()
+            .snapshot()
+            .user("alice")
+            .unwrap()
+            .last_seen
+            .is_some()
+    );
+}
+
+/// Below the command's level: audited, then refused silently (REHASH says so), as in GNUWorld.
+#[tokio::test]
+async fn a_level_too_low_is_refused_after_the_audit() {
+    let Some(mut f) = Fixture::new("a_level_too_low_is_refused_after_the_audit").await else {
+        return;
+    };
+    assert!(f.send(3, "ADDUSER hank 100").await.is_empty());
+    assert_eq!(f.send(3, "REHASH").await, ["Access denied."]);
+    let (audit, _) = f.take_logs();
+    assert_eq!(audit.len(), 2);
+    assert!(f.store().snapshot().user("hank").is_none());
+}
+
+/// `bootstrap_user` (an account and its ID) becomes the first user at load, level 1000, while the users table is
+/// empty; then only a client of that account with that ID is answered. With users, it is ignored.
+#[tokio::test]
+async fn bootstrap_user_becomes_the_first_user() {
+    let Some(mut f) = Fixture::empty(
+        "bootstrap_user_becomes_the_first_user",
+        "bootstrap_user = { account = \"Alice\", id = 1 }",
+    )
+    .await
+    else {
+        return;
+    };
+    let config = f.module.config.clone();
+    crate::bootstrap(&f.ctx, &config, f.module.store.as_mut().unwrap())
+        .await
+        .unwrap();
+    let alice = f.store().snapshot().user("alice").unwrap().clone();
+    assert_eq!((alice.account_id, alice.access), (1, 1000));
+    assert_eq!(alice.updated_by.as_deref(), Some("bootstrap"));
+    let lines = f.send(1, "ACCESS").await;
+    assert_eq!(lines[0], "Username : alice      Access: 1000");
+    // erin is logged in to alice without an ID, frank under another ID: neither is the user.
+    assert!(f.send(5, "ACCESS").await.is_empty());
+    assert!(f.send(6, "ACCESS").await.is_empty());
+    // Users exist now: another bootstrap account is ignored.
+    let other =
+        Config::parse(&toml::from_str("bootstrap_user = { account = \"bob\", id = 2 }").unwrap())
+            .unwrap();
+    crate::bootstrap(&f.ctx, &other, f.module.store.as_mut().unwrap())
+        .await
+        .unwrap();
+    assert!(f.store().snapshot().user("bob").is_none());
+}
+
+#[tokio::test]
+async fn without_bootstrap_user_an_empty_table_admits_nobody() {
+    let Some(mut f) =
+        Fixture::empty("without_bootstrap_user_an_empty_table_admits_nobody", "").await
+    else {
+        return;
+    };
+    assert!(f.send(1, "ACCESS").await.is_empty());
+    assert_eq!(f.store().users().count(), 0);
+}
+
+#[tokio::test]
+async fn an_irc_operator_joining_the_console_is_opped_through_handle() {
+    let Some(mut f) =
+        Fixture::new("an_irc_operator_joining_the_console_is_opped_through_handle").await
+    else {
+        return;
+    };
+    // The test network has no console channel: nothing to op.
+    f.deliver(NetEvent::Join {
+        channel: "#ds.console".to_owned(),
+        session: SessionId(1),
+    })
+    .await;
+    assert!(f.log.take().await.0.is_empty());
+    f.deliver(NetEvent::Join {
+        channel: "#ds.console".to_owned(),
+        session: ME,
+    })
+    .await;
+    let (actions, _) = f.log.take().await;
+    assert!(
+        matches!(
+            &actions[..],
+            [Action::Topic {
+                source: Source::PseudoAct(ME),
+                ..
+            }]
+        ),
+        "{actions:?}"
+    );
+}

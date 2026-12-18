@@ -83,6 +83,10 @@ pub fn registry() -> Registry {
         rustworld_mod_ccontrol::factory,
     );
     registry.register(rustworld_mod_cloner::KIND, rustworld_mod_cloner::factory);
+    registry.register(
+        rustworld_mod_dronescan::KIND,
+        rustworld_mod_dronescan::factory,
+    );
     registry
 }
 

@@ -278,7 +278,7 @@ One entry per module instance: which module runs. Everything else about the inst
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `instance` | string | required | Unique name. API prefix `/api/<instance>`, log target `module::<instance>`, and the name of the module's own database pool |
-| `kind` | string | required | Factory name compiled into the binary (`debug`, `s3test`, `cloner`, `ccontrol`) |
+| `kind` | string | required | Factory name compiled into the binary (`debug`, `s3test`, `cloner`, `ccontrol`, `dronescan`) |
 | `config` | path | required | The instance's own file, relative to `rustworld.toml`'s directory unless absolute |
 | `enabled` | bool | `true` | A disabled entry is not loaded and its file is not read by `check-config`. `ctl load` can load a configured instance |
 
