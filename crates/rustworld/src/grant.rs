@@ -9,6 +9,7 @@ use std::path::Path;
 
 use rustworld_core::config;
 use rustworld_core::grant::{self, Grant, Item, ModuleNeeds};
+use rustworld_log::config::{LogConfig, SinkKind};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -18,7 +19,7 @@ use crate::prepare::{check_modules, held_scopes, module_manifests, parse_log_con
 /// to stderr.
 pub fn run(path: &Path, json: bool) -> anyhow::Result<()> {
     let loaded = config::load(path)?;
-    parse_log_config(&loaded.core.logging)?;
+    let log = parse_log_config(&loaded.core.logging)?;
     let registry = registry();
     check_modules(&registry, &loaded)?;
     let manifests = module_manifests(&registry, &loaded);
@@ -39,7 +40,15 @@ pub fn run(path: &Path, json: bool) -> anyhow::Result<()> {
         })
         .collect();
     let member = &loaded.core.member;
-    let grant = grant::merge(&member.name, &needs);
+    let mut grant = grant::merge(&member.name, &needs);
+    let enabled: Vec<&str> = loaded
+        .modules
+        .iter()
+        .map(|(e, _)| e.instance.as_str())
+        .collect();
+    for (why, scope) in log_sink_scopes(&log, &enabled) {
+        grant.add_scope(scope, why);
+    }
     for warning in &grant.warnings {
         eprintln!("warning: {warning}");
     }
@@ -52,6 +61,24 @@ pub fn run(path: &Path, json: bool) -> anyhow::Result<()> {
         print!("{}", to_toml(&grant, member.id));
     }
     Ok(())
+}
+
+/// The scopes the IRC log sinks need, with why: `server.notice` for each that posts via an enabled module, whose
+/// lines go out as server notices while that module has no pseudo-user on the network (always, for a stealth one).
+fn log_sink_scopes(log: &LogConfig, enabled: &[&str]) -> Vec<(String, &'static str)> {
+    log.sink
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == SinkKind::Irc)
+        .filter_map(|(i, s)| {
+            let via = s.via.as_deref().filter(|v| enabled.contains(v))?;
+            let channel = s.channel.as_deref().unwrap_or("?");
+            Some((
+                format!("logging.sink[{i}]: log lines to {channel} as server notices while {via} has no pseudo-user"),
+                "server.notice",
+            ))
+        })
+        .collect()
 }
 
 /// A TOML string literal.

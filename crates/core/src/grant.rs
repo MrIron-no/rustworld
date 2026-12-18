@@ -135,6 +135,30 @@ pub struct Grant {
     pub warnings: Vec<String>,
 }
 
+impl Grant {
+    /// Adds scope `scope` with reason `why` (not a module's: the core's, such as an IRC log sink's server notices),
+    /// keeping the scopes sorted.
+    pub fn add_scope(&mut self, scope: &str, why: String) {
+        match self
+            .scopes
+            .binary_search_by(|i| i.value.as_str().cmp(scope))
+        {
+            Ok(at) => {
+                if !self.scopes[at].why.contains(&why) {
+                    self.scopes[at].why.push(why);
+                }
+            }
+            Err(at) => self.scopes.insert(
+                at,
+                Item {
+                    value: scope.to_owned(),
+                    why: vec![why],
+                },
+            ),
+        }
+    }
+}
+
 /// The letters of a user mode string, without `+`.
 fn letters(umodes: &str) -> impl Iterator<Item = char> + '_ {
     umodes.chars().filter(|c| *c != '+')

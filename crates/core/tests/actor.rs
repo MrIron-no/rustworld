@@ -1902,9 +1902,10 @@ async fn panicking_module_has_its_pseudo_quit_and_routes_unmounted() {
     assert_eq!(status[0].pseudo, None);
 }
 
-/// `post_log_line` sends from the named pseudo-user and drops lines for an unknown one.
+/// `post_log_line` sends from the named pseudo-user, as a server notice for a module without one, and drops lines for
+/// an unknown one.
 #[tokio::test]
-async fn post_log_line_posts_from_the_via_pseudo_and_drops_unknown_via() {
+async fn post_log_line_posts_from_the_via_pseudo_or_the_server_and_drops_unknown_via() {
     let (m, tag) = module("svc", &["pseudo"], "normal");
     let (s, stag) = module("dbg", &["server.notice"], "normal");
     let (core, fake, _) = start(&[pseudo(m, "Svc", &["#rw-log"]), stealth(s, &["debug"])]);
@@ -1913,10 +1914,18 @@ async fn post_log_line_posts_from_the_via_pseudo_and_drops_unknown_via() {
     let session = SessionId(SESSION_BASE);
     until("introduced", || fake.pseudo_users() == vec![session]).await;
 
-    // Unknown instance and an instance without a pseudo-user: both dropped.
+    // An unknown instance: dropped. An instance without a pseudo-user: a notice from the server.
     core.post_log_line("nope", "#rw-log", "lost 1").unwrap();
-    core.post_log_line("dbg", "#rw-log", "lost 2").unwrap();
+    core.post_log_line("dbg", "#rw-log", "from the server")
+        .unwrap();
     core.post_log_line("svc", "#rw-log", "hello log").unwrap();
+    let notice = Action::Message {
+        source: Source::Server,
+        target: MsgTarget::Channel("#rw-log".into()),
+        kind: MsgKind::Notice,
+        text: "from the server".into(),
+    };
+    until("server notice posted", || actions(&fake).contains(&notice)).await;
     let expected = Action::Message {
         source: Source::Pseudo(session),
         target: MsgTarget::Channel("#rw-log".into()),

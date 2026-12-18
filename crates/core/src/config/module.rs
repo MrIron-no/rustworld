@@ -334,9 +334,9 @@ pub(super) fn old_key_warnings(i: usize, m: &ModuleEntry) -> Vec<String> {
     out
 }
 
-/// Warnings about `[[logging.sink]]` entries of `kind = "irc"` whose `via` cannot post: no enabled module of that
-/// instance name, or one without a pseudo-user (stealth or no presence). Such a sink drops every line. `pseudo` holds
-/// each enabled instance and whether it has a pseudo-user (from its manifest).
+/// Warnings about `[[logging.sink]]` entries of `kind = "irc"` whose `via` is no enabled module: such a sink drops
+/// every line. A `via` without a pseudo-user (stealth or no presence) is fine: its lines go out as server notices.
+/// `pseudo` holds each enabled instance and whether it has a pseudo-user (from its manifest).
 pub fn irc_sink_via_warnings(
     core: &super::CoreConfig,
     pseudo: &BTreeMap<String, bool>,
@@ -350,15 +350,10 @@ pub fn irc_sink_via_warnings(
         let (Some("irc"), Some(via)) = (field("kind"), field("via")) else {
             continue;
         };
-        match pseudo.get(via) {
-            None => out.push(format!(
+        if !pseudo.contains_key(via) {
+            out.push(format!(
                 "logging.sink[{i}]: via = \"{via}\" is not an enabled module; the sink drops every line"
-            )),
-            Some(false) => out.push(format!(
-                "logging.sink[{i}]: module {via} has no pseudo-user (presence is not \"pseudo\"), so nothing can post \
-                 for it; the sink drops every line"
-            )),
-            Some(true) => {}
+            ));
         }
     }
     out

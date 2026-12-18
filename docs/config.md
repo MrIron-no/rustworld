@@ -127,7 +127,7 @@ Targets form a hierarchy with `::`: `rustworld::<area>` for the core (`core`, `m
 | `path` | file | path | required for file | Log file; rotated files get a date suffix |
 | `rotation` | file | `"daily"`, `"hourly"`, `"never"` | `"daily"` | File rotation |
 | `channel` | irc | string | required for irc | Channel to post to |
-| `via` | irc | string | required for irc | Module instance whose pseudo-user posts. It must have `presence = "pseudo"` and be on `channel` |
+| `via` | irc | string | required for irc | Module instance whose pseudo-user posts; it should be on `channel`. While the instance has no pseudo-user (a stealth module, or its pseudo-user is off the network) the lines are server notices, which need `server.notice` in the grant ([logging.md](logging.md#irc-sink)) |
 | `targets` | irc | array of strings | empty = everything | Target prefixes forwarded. A prefix matches at `::` boundaries only (`"module"` matches `module::debug`, not `modules`) |
 | `exclude` | irc | array of strings | empty | Target prefixes never forwarded, matched like `targets`. An excluded target is dropped even when a `targets` prefix matches it |
 | `rate` | irc | `{ lines, per_secs, burst }` | `{ lines = 5, per_secs = 2, burst = 10 }` | Token-bucket limit |

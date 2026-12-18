@@ -201,7 +201,8 @@ fn check_config_warns_about_a_sink_duplicating_a_module_log_channel() {
     assert!(!err.contains("logging.sink[1]"), "stderr: {err}");
 }
 
-/// An irc sink whose `via` is a stealth module, or no enabled module, is warned about: it can never post.
+/// An irc sink whose `via` is no enabled module is warned about: it can never post. One via a stealth module is not:
+/// its lines go out as server notices.
 #[test]
 fn check_config_warns_about_an_irc_sink_that_cannot_post() {
     let path = write_minimal(MODULE, "ccontrol");
@@ -222,7 +223,7 @@ fn check_config_warns_about_an_irc_sink_that_cannot_post() {
         "stderr: {err}"
     );
 
-    // A stealth module (mod.debug, here under the instance name the helper uses) has no pseudo-user.
+    // A stealth module (mod.debug, here under the instance name the helper uses) has no pseudo-user: no warning.
     let stealth = "presence = \"stealth\"\nstealth_names = [\"debug\"]\npermit_user = []\n";
     let path = write_minimal(stealth, "debug");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -237,10 +238,7 @@ fn check_config_warns_about_an_irc_sink_that_cannot_post() {
     let out = check_config(&path);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let err = stderr(&out);
-    assert!(
-        err.contains("warning: logging.sink[0]: module ccontrol has no pseudo-user"),
-        "stderr: {err}"
-    );
+    assert!(!err.contains("logging.sink[0]"), "stderr: {err}");
 }
 
 /// A file sink whose directory cannot be created fails check-config; a relative path is warned.

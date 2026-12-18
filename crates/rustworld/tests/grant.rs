@@ -268,6 +268,33 @@ fn a_pseudo_users_o_is_granted_without_a_warning() {
     assert!(!err.contains("warning"), "{err}");
 }
 
+/// An irc log sink via a module adds `server.notice`, saying why: its lines go out as server notices while that module
+/// has no pseudo-user (always, for the stealth mod.debug). One via no enabled module adds nothing.
+#[test]
+fn an_irc_log_sink_needs_server_notice() {
+    let path = only("cloner");
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "# [[logging.sink]]\n# kind = \"irc\"",
+        "[[logging.sink]]\nkind = \"irc\"\nchannel = \"#rw-log\"\nvia = \"cloner\"\n[[logging.sink]]\nkind = \"irc\"\nchannel = \"#x\"\nvia = \"nosuch\"\n# [[logging.sink]]\n# kind = \"irc\"",
+    );
+    std::fs::write(&path, &text).unwrap();
+    let out = granted(&path);
+    let (_, service) = parse(&out);
+    assert!(
+        strings(&service["scopes"]).contains(&"server.notice"),
+        "{out}"
+    );
+    let line = out
+        .lines()
+        .find(|l| l.contains("\"server.notice\""))
+        .unwrap();
+    assert!(
+        line.contains("logging.sink[2]: log lines to #rw-log as server notices while cloner has no pseudo-user"),
+        "{line}"
+    );
+    assert!(!out.contains("#x"), "{out}");
+}
+
 #[test]
 fn a_config_error_exits_1() {
     let path = example_copy("bad", |text| {

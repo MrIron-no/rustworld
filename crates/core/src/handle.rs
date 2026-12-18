@@ -202,7 +202,8 @@ pub(crate) struct ShutdownRequest {
     pub(crate) reply: Option<oneshot::Sender<()>>,
 }
 
-/// An IRC log sink line to post as module instance `via`'s pseudo-user (see [`CoreHandle::post_log_line`]).
+/// An IRC log sink line to post as module instance `via`'s pseudo-user, or the server (see
+/// [`CoreHandle::post_log_line`]).
 pub(crate) struct LogPost {
     pub(crate) via: String,
     pub(crate) channel: String,
@@ -415,12 +416,14 @@ impl CoreHandle {
         self.request(Control::ShutdownFrozen).await?
     }
 
-    /// Posts an IRC log sink line: a `PRIVMSG` to `channel` from the pseudo-user of module instance `via`.
+    /// Posts an IRC log sink line: a `PRIVMSG` to `channel` from the pseudo-user of module instance `via`, or, while
+    /// that module has no pseudo-user on the network (stealth presence, not introduced, collided, not running), a
+    /// `NOTICE` to `channel` from the member's server.
     ///
-    /// Deliberately narrow: it can only send that one kind of message, as that module's own pseudo-user. The line is
-    /// dropped (logged at DEBUG on `rustworld::log`, which the IRC sink never forwards) if `via` is not loaded or has
-    /// no pseudo-user right now (stealth presence, link down), if the queue to the actor is full, or if the core is
-    /// frozen for an upgrade and the queue fills meanwhile. Never waits; the outcome of the message is swallowed.
+    /// Deliberately narrow: it can only send those messages to a channel. The line is dropped (logged at DEBUG on
+    /// `rustworld::log`, which the IRC sink never forwards) if `via` is not loaded, if the queue to the actor is full,
+    /// or if the core is frozen for an upgrade and the queue fills meanwhile. Never waits; the outcome of the message
+    /// is swallowed.
     pub fn post_log_line(&self, via: &str, channel: &str, text: &str) -> Result<(), CoreError> {
         let post = LogPost {
             via: via.to_owned(),

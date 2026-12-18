@@ -18,7 +18,7 @@
 //! 7. Start the mesh backend, bind the API's address, start the core, then attach the bridge. Only then is the API
 //!    served, so a request never sees a missing core.
 //! 8. Start the IRC log sink: when `[logging]` has an IRC target, the logger hands lines to a pump task that calls
-//!    [`CoreHandle::post_log_line`]. The core posts them from the named pseudo-user and never waits on a full mesh
+//!    [`CoreHandle::post_log_line`]. The core posts them from the named pseudo-user (or the server) and never waits on a full mesh
 //!    queue, so logging cannot stall the daemon. The pump ends when the core stops accepting lines.
 //! 9. Write the pidfile (`--pidfile`) and tell systemd `READY=1` (when `NOTIFY_SOCKET` is set). While step 4 waits
 //!    for a seed, systemd is told why (`STATUS=`) and its start timeout is extended every

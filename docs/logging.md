@@ -49,19 +49,25 @@ rate = { lines = 5, per_secs = 2, burst = 10 }
 
 ## IRC sink
 
-An IRC sink posts log lines to a channel as a **module's pseudo-user**. There are two kinds: the ones the operator
+An IRC sink posts log lines to a channel as a **module's pseudo-user**, or as **server notices** while that module has
+none. There are two kinds: the ones the operator
 configures in `[logging]` (below), and the [log channels a module declares](#module-log-channels) for its own records.
 Several may be configured (for example one per channel), each with its own `targets`, `exclude`, `level` and `rate`.
 Setup of a configured one:
 
-1. Run a module with `presence = "pseudo"` (mod.debug works) and list the channel in its `channels`, so the
-   pseudo-user is in it. The module then asks for the `pseudo` scope.
+1. Pick the module instance that posts (`via`). With `presence = "pseudo"`, list the channel in its `channels` so the
+   pseudo-user is in it; the lines come from that user. A stealth module (the example's mod.debug) works too: its
+   lines are server notices.
 2. Set `via` to that instance and `channel` to the channel.
-3. The signed network config must allow the member's pseudo-user the nick and the `pseudo` scope.
+3. The signed network config must grant the `server.notice` scope (`rustworld grant` adds it for every IRC sink), and
+   for a pseudo-user its nick and the `pseudo` scope.
 
 Behaviour:
 
-- Lines are sent as `PRIVMSG <channel>` from the pseudo-user of `via`.
+- Lines are sent as `PRIVMSG <channel>` from the pseudo-user of `via`. While `via` has no pseudo-user on the network
+  (a stealth module, one whose pseudo-user is not introduced yet or was taken off by a nick collision, one that has
+  failed) they are sent as `NOTICE <channel>` from the member's server, as GNUWorld's server notices are. That needs
+  `server.notice` in the grant; without it the network refuses them and they are lost.
 - **Sanitised**: CR, LF, NUL and other control characters become spaces, so a logged value can never end the line and
   inject an IRC command. IRC colour and formatting codes are kept. A line is cut at 400 bytes with an ellipsis.
 - **Rate limited**: a token bucket of `rate.lines` per `rate.per_secs` seconds with `rate.burst`. Lines beyond it wait
@@ -71,9 +77,8 @@ Behaviour:
   `rustworld::log` is never forwarded, so the sink does not log about itself.
 - An IRC sink's `level` defaults to `info`.
 - Each sink has its own queue, token bucket and drop count: a busy sink never delays or drops another's lines.
-- Lines are discarded while `via` has no pseudo-user: the module is not loaded, uses stealth presence, or the link is
-  down. Nothing is queued for later. A `via` that names no enabled module, or a module without `presence = "pseudo"`, can
-  never post: `check-config` and the start warn about it.
+- Lines are discarded while `via` names no loaded module, and while the link is down. Nothing is queued for later. A
+  `via` that names no enabled module can never post: `check-config` and the start warn about it.
 - No two IRC sinks may share both `channel` and `via`. `targets`, `exclude`, `level` and `rate` can be changed by a
   rehash; the channel, `via` and the sink set need a restart.
 
@@ -93,6 +98,6 @@ failure).
 - A `[[logging.sink]]` with the same `channel` and `via` as a module's log channel (the old way to post one) is warned
   about at start and by `check-config`; while it is configured it posts the channel and the module's own log channel is
   not added, so no line is posted twice.
-- Lines are discarded while the module has no pseudo-user (stealth presence, link down), as for a configured sink.
+- While the module has no pseudo-user on the network, its lines go out as server notices, as for a configured sink.
 
 Keep secrets out of log levels you send to IRC: a channel is read by many people. Use `warn` as the sink cap.
