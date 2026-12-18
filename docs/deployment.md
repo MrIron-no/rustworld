@@ -369,6 +369,7 @@ NotifyAccess=main
 ExecStart=/usr/local/bin/rustworld run --config /etc/rustworld/rustworld.toml --pidfile /run/rustworld/rustworld.pid
 RuntimeDirectory=rustworld
 ExecReload=/bin/kill -HUP $MAINPID
+ExecStop=/bin/sh -c 'kill -TERM $MAINPID; while kill -0 $MAINPID 2>/dev/null; do sleep 0.1; done'
 KillMode=mixed
 Restart=on-failure
 ```
@@ -380,8 +381,16 @@ seed`, shown by `systemctl status`) and extends the start timeout every 10 s (`E
 not stop the wait. Setting `TimeoutStartSec=infinity` in `[Service]` does the same for every start. In an upgrade the old process, still the main one, sends `MAINPID=<new pid>` right after
 the commit and waits (at most 5 s) until the new process says it runs before it exits, so systemd's main pid moves to
 the new process before the old one is gone; `NotifyAccess=main` is enough. The new process then sends `MAINPID` and
-`READY=1` itself. `KillMode=mixed` sends the stop signal to the main pid only, so `systemctl stop` is a graceful
-shutdown of the current daemon; one during an upgrade, before its commit, calls the upgrade off first.
+`READY=1` itself.
+
+Stopping needs the `ExecStop` line. When the main pid moves to the new process, that process is still the old one's
+child, so systemd records it as "not our child" (it logs `Supervising process ... which is not our child`) and never
+re-checks, even after the old process has exited and the new one is systemd's child. For such a main pid systemd
+sends the stop signal but does not wait for the exit: without `ExecStop`, `systemctl stop` or `restart` after a hot
+upgrade sends SIGKILL right after SIGTERM and the daemon gets no shutdown. `ExecStop` sends SIGTERM and waits until the
+daemon has exited (at most `TimeoutStopSec`), so the stop is graceful whether or not the daemon was upgraded; one
+during an upgrade, before its commit, calls the upgrade off first. `KillMode=mixed` then kills only what is left over.
+A crash of an upgraded daemon is still seen: by then it is systemd's child, and `Restart=on-failure` restarts it.
 
 The new binary must be started by the old process directly (`[upgrade] binary` may be a script only if it `exec`s the
 real binary): the new process declines a handover offered by any process other than its parent.

@@ -113,6 +113,19 @@ sudo cp examples/modules/debug.toml /etc/rustworld/modules/     # and ccontrol.t
 sudo cp member.crt member.key /etc/rustworld/
 ```
 
+Under systemd the daemon runs as its own user. Create it now, so that `check-config` (step 6) can run as that user and
+see what the daemon will see. It owns the state directory and can read, but not change, the config and the key:
+
+```sh
+sudo useradd --system --home /var/lib/rustworld --shell /usr/sbin/nologin rustworld
+sudo chown -R rustworld: /var/lib/rustworld
+sudo chown -R root:rustworld /etc/rustworld && sudo chmod -R o-rwx /etc/rustworld
+sudo chmod 640 /etc/rustworld/member.key
+```
+
+The config files hold the API token hashes and database passwords, so others get no access. For a container, see
+step 7 instead.
+
 Every key is in [config.md](docs/config.md). Unknown keys are errors, so `check-config` (step 6) catches typos.
 The example has more than you need: a file sink with a relative path (the daemon cannot write next to a read-only
 config), an `irc` log sink, a `[database.cservice]` pool and a metrics section. Delete what you do not use.
@@ -286,9 +299,10 @@ serves a config that lists it.
 ## 6. Check the config
 
 ```sh
-rustworld check-config --config /etc/rustworld/rustworld.toml
+sudo -u rustworld rustworld check-config --config /etc/rustworld/rustworld.toml
 ```
 
+Run it as the daemon's user: as root it would pass a cache directory, or a log file, that the daemon cannot write.
 It validates the core file, every enabled module's file and `[logging]`, checks the form of the admin key and seed
 addresses, and checks that the network cache's directory exists and is writable. It prints warnings, then
 `config ok` (exit 0) or the error (exit 1). It contacts no seed and does not read the certificate or key, so a wrong
@@ -299,15 +313,7 @@ file there shows only at start. In the container image the same command runs as 
 
 ### Under systemd
 
-Create a user that owns the state and can read the key:
-
-```sh
-sudo useradd --system --home /var/lib/rustworld --shell /usr/sbin/nologin rustworld
-sudo chown -R rustworld: /var/lib/rustworld
-sudo chown root:rustworld /etc/rustworld/member.key && sudo chmod 640 /etc/rustworld/member.key
-```
-
-`/etc/systemd/system/rustworld.service`:
+With the user from step 4, write `/etc/systemd/system/rustworld.service`:
 
 ```ini
 [Unit]
@@ -322,6 +328,7 @@ User=rustworld
 ExecStart=/usr/local/bin/rustworld run --config /etc/rustworld/rustworld.toml --pidfile /run/rustworld/rustworld.pid
 RuntimeDirectory=rustworld
 ExecReload=/bin/kill -HUP $MAINPID
+ExecStop=/bin/sh -c 'kill -TERM $MAINPID; while kill -0 $MAINPID 2>/dev/null; do sleep 0.1; done'
 KillMode=mixed
 Restart=on-failure
 
@@ -334,7 +341,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now rustworld
 ```
 
-`Type=notify` with a pidfile lets systemd follow the daemon across a hot upgrade. While the member waits for a seed,
+`Type=notify` with a pidfile lets systemd follow the daemon across a hot upgrade. Keep the `ExecStop` line: after a hot
+upgrade, systemd does not wait for the daemon to exit by itself, and `systemctl stop` would kill it at once with
+SIGKILL instead of letting it shut down. While the member waits for a seed,
 it sets the unit's status (`waiting for a network config from a seed`) and keeps extending the start timeout, so the
 default 90 s does not kill it. `TimeoutStartSec=infinity` does the same for every start. Why each line is there:
 [deployment.md](docs/deployment.md#under-systemd).
