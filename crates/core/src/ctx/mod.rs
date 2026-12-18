@@ -29,10 +29,13 @@ use crate::query::NetCache;
 use crate::scope::{Scope, ScopeError};
 use crate::temp_pseudo::TempShared;
 
+mod account;
+mod ask;
 mod audit;
 mod call;
 mod control;
 mod db;
+mod isuser;
 mod log;
 mod message;
 mod net;
@@ -46,10 +49,14 @@ mod test_host;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
+pub use account::{ACCOUNT_ID_TIMEOUT, LookupError};
+pub use ask::{ASK_REPLIES, AskReply};
 pub use control::{ControlError, CoreControl};
 pub use request::{CallEnvelope, ControlRequest, HostRequest};
 #[cfg(any(test, feature = "testkit"))]
-pub use test_host::{HostLog, RecordedPaced, TEST_HOST_CAPACITY, TempCall};
+pub use test_host::{
+    Answers, HostLog, RecordedPaced, TEST_HOST_CAPACITY, TEST_HOST_UNANSWERED, TempCall,
+};
 
 /// The longest timer delay: [`Ctx::set_timer`] and the host clamp longer ones to this (365 days).
 pub const MAX_TIMER: Duration = Duration::from_secs(365 * 24 * 3600);
@@ -160,6 +167,8 @@ pub struct CtxParts {
     pub pool: Arc<PoolShared>,
     /// This load's metric families ([`Ctx::metrics`]).
     pub metrics: ModuleMetrics,
+    /// `[member] channel_service`: the server [`Ctx::account_id`] asks with `XQUERY ISUSER`, if any.
+    pub channel_service: Option<String>,
 }
 
 struct Inner {

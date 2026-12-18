@@ -94,11 +94,17 @@ pub enum Scope {
     /// `channel.burst.ts`: with `channel.burst`, a `BurstJoin` with a TS older than the channel's, which wipes the
     /// channel's modes and members' status. RustWorld asks for it whenever a `BurstJoin` names a TS.
     ChannelBurstTs,
+    /// `query.xquery`: an `XQuery` (ircu2's `XQUERY` to a server, e.g. `ISUSER` to GNUWorld's channel service), whose
+    /// `XREPLY` lines come back; [`Ctx::account_id`](crate::Ctx::account_id) uses it.
+    QueryXquery,
+    /// `account.lookup`: an `AccountLookup` (an account's name and ID from the network's policy backend);
+    /// [`Ctx::account_id`](crate::Ctx::account_id) uses it.
+    AccountLookup,
 }
 
 impl Scope {
     /// Every scope.
-    pub const ALL: [Scope; 23] = [
+    pub const ALL: [Scope; 25] = [
         Scope::Pseudo,
         Scope::ChannelMode,
         Scope::ChannelOpmode,
@@ -122,6 +128,8 @@ impl Scope {
         Scope::ChannelJoin,
         Scope::ChannelBurst,
         Scope::ChannelBurstTs,
+        Scope::QueryXquery,
+        Scope::AccountLookup,
     ];
 
     /// The ircu3 scope string.
@@ -150,6 +158,8 @@ impl Scope {
             Scope::ChannelJoin => "channel.join",
             Scope::ChannelBurst => "channel.burst",
             Scope::ChannelBurstTs => "channel.burst.ts",
+            Scope::QueryXquery => "query.xquery",
+            Scope::AccountLookup => "account.lookup",
         }
     }
 }
@@ -254,7 +264,9 @@ fn actor(action: &Action) -> Option<SessionId> {
         | Action::AccountSet { .. }
         | Action::UserOpMode { .. }
         | Action::CheckReply { .. }
-        | Action::DirectedReply { .. } => None,
+        | Action::DirectedReply { .. }
+        | Action::AccountLookup { .. }
+        | Action::XQuery { .. } => None,
     }
 }
 

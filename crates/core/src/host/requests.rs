@@ -11,7 +11,7 @@ use rustworld_mesh::{Action, ActionId, Outcome};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::ctx::{ControlRequest, HostRequest, MAX_TIMER};
+use crate::ctx::{AskReply, ControlRequest, HostRequest, MAX_TIMER};
 use crate::event::{Delivery, NetEvent};
 use crate::module::ModuleState;
 use crate::scope;
@@ -80,6 +80,25 @@ impl ModuleHost {
                     return None;
                 }
                 Some(self.submit_effect(idx, instance, generation, id, action, reply))
+            }
+            HostRequest::Ask {
+                instance,
+                id,
+                action,
+                replies,
+                ..
+            } => {
+                if let Err(e) = self.host_check(idx, &action) {
+                    tracing::warn!(target: TARGET, instance = %instance, id = ?id, "question refused by the host: {e}");
+                    let _ = replies.try_send(AskReply::Outcome(Outcome::Refused(e.to_string())));
+                    return None;
+                }
+                Some(HostEffect::Ask {
+                    instance,
+                    id,
+                    action,
+                    replies,
+                })
             }
             HostRequest::SubmitPaced {
                 id,

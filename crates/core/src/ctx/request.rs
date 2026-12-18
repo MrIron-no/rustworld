@@ -5,14 +5,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustworld_mesh::{Action, ActionId, Outcome, SessionId};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::handle::CoreStatus;
 use crate::module::ModuleStatus;
 use crate::pool::SpawnRequest;
 use crate::temp_pseudo::TempRequest;
 
-use super::{PacedId, Payload};
+use super::{AskReply, PacedId, Payload};
 
 /// A request from a module's [`Ctx`](crate::ctx::Ctx) to the module host.
 ///
@@ -33,6 +33,20 @@ pub enum HostRequest {
         action: Action,
         /// Where to send the outcome (`submit_wait`, `submit_with_outcome`).
         reply: Option<oneshot::Sender<Outcome>>,
+    },
+    /// Submit a question (already scope-checked: an `AccountLookup` or `XQuery`); its outcome and answers go to
+    /// `replies`, never to the module's inbox.
+    Ask {
+        /// The asking instance.
+        instance: String,
+        /// The load generation of the asking `Ctx`.
+        generation: u64,
+        /// The action id.
+        id: ActionId,
+        /// The action.
+        action: Action,
+        /// Where its outcome and answers go.
+        replies: mpsc::Sender<AskReply>,
     },
     /// Send `actions` (already scope-checked) at most `per_interval` per `interval`, each as its own submit.
     SubmitPaced {
@@ -184,6 +198,11 @@ impl HostRequest {
                 generation,
                 ..
             }
+            | HostRequest::Ask {
+                instance,
+                generation,
+                ..
+            }
             | HostRequest::PacedTick {
                 instance,
                 generation,
@@ -256,6 +275,19 @@ impl fmt::Debug for HostRequest {
                 .field("action", action)
                 .field("reply", &reply.is_some())
                 .finish(),
+            HostRequest::Ask {
+                instance,
+                generation,
+                id,
+                action,
+                ..
+            } => f
+                .debug_struct("Ask")
+                .field("instance", instance)
+                .field("generation", generation)
+                .field("id", id)
+                .field("action", action)
+                .finish_non_exhaustive(),
             HostRequest::SubmitPaced {
                 instance,
                 generation,

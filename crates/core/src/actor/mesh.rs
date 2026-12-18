@@ -76,6 +76,7 @@ impl Actor {
             MeshUpdate::Query(query) => self.on_query(query).await,
             MeshUpdate::Outcome { id, outcome } => self.on_outcome(id, outcome).await,
             MeshUpdate::Warning(w) => tracing::warn!(target: MESH_TARGET, "{w}"),
+            MeshUpdate::Answer { id, answer } => self.on_answer(id, answer).await,
         }
     }
 
@@ -192,6 +193,8 @@ impl Actor {
             self.run_steps(steps).await;
         } else if let Some(reply) = self.waiters.remove(&id) {
             let _ = reply.send(outcome);
+        } else if self.ask_outcome(id, &outcome) {
+            // Handed to the question's asker.
         } else if self.temps.take_core_action(id) {
             if outcome != Outcome::Confirmed {
                 tracing::debug!(target: TARGET, id = id.0, ?outcome, "temporary pseudo-user action not confirmed");

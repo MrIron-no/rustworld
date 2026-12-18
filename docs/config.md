@@ -69,6 +69,7 @@ Who RustWorld is on the mesh, and where it gets the signed network config. That 
 | `network_admin_key` | string, 64 hex digits | unset | The network admin **public** key the signed network configs must carry. Required without `network_config` (the config fetched from a seed is verified against it). With `network_config` it is still **required to become a service member**: without it no signed config ever applies |
 | `max_rules_version` | integer (u16) | unset | Highest rules version to run. Unset means the highest ircu3 can run (unreleased ones only with `allow_unreleased_rules`) |
 | `[[member.peer]]` | array of tables | none | Dial addresses for hubs the network config gives no address |
+| `channel_service` | string | unset | The P10 server name of the network's channel service (GNUWorld with mod.cservice), e.g. `"channels.undernet.org"`. A module's account ID lookup ([`ctx.account_id`](modules.md#account-ids), mod.ccontrol's ADDUSER) asks it `XQUERY ISUSER +<account>` when the policy backend cannot answer. Unset: it is not asked. 1 to 63 letters, digits, `.`, `-` and `_`. Read at start |
 
 With `backend = "fake"` the keys `cert` and `key` must still be present (they are required by the schema), and one of
 the two ways above set, but nothing is read.

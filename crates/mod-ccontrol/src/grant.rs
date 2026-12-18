@@ -11,7 +11,7 @@ use crate::access::Level;
 use crate::config::{Config, FALLBACK_OPER_CLASS};
 
 /// Why the module needs each scope it asks for.
-const SCOPE_NOTES: [(Scope, &str); 13] = [
+const SCOPE_NOTES: [(Scope, &str); 15] = [
     (
         Scope::Pseudo,
         "its pseudo-user and ANNOUNCE's temporary user",
@@ -40,6 +40,14 @@ const SCOPE_NOTES: [(Scope, &str); 13] = [
         "answers the registration checks (connection limits)",
     ),
     (Scope::UserOpmode, "remote oper (auto_op)"),
+    (
+        Scope::AccountLookup,
+        "ADDUSER of an account nobody is logged in to: its ID from the policy backend",
+    ),
+    (
+        Scope::QueryXquery,
+        "ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)",
+    ),
 ];
 
 /// The network needs of an instance with `config`.

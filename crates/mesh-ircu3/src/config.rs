@@ -526,6 +526,7 @@ b = "hub1"
             backend: Backend::Ircu3,
             network_admin_key: Some("07".repeat(32)),
             max_rules_version: None,
+            channel_service: None,
             peer: vec![PeerConfig {
                 name: "hub1".into(),
                 address: "hub1.example.net:7000".into(),

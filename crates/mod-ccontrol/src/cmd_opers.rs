@@ -134,8 +134,9 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
             }
         }
     };
-    // The oper is the account with its ID (see `Snapshot::identify`), taken from a client logged in to it now.
-    let Some(account_id) = cx
+    // The oper is the account with its ID (see `Snapshot::identify`): from a client logged in to it now, else looked
+    // up (the policy backend, then the channel service).
+    let online = cx
         .net
         .users
         .values()
@@ -144,11 +145,19 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
                 .as_deref()
                 .is_some_and(|a| a.eq_ignore_ascii_case(account))
         })
-        .find_map(|u| i64::try_from(u.account_meta.id).ok().filter(|id| *id > 0))
-    else {
-        return Err(format!(
-            "{account} must be logged in to an account with an ID to be added"
-        ));
+        .find_map(|u| i64::try_from(u.account_meta.id).ok().filter(|id| *id > 0));
+    let account_id = match online {
+        Some(id) => id,
+        None => match cx.ctx.account_id(account).await {
+            Ok(id) => i64::try_from(id).map_err(|_| {
+                format!("{account} must be logged in to an account with an ID to be added (ID {id} out of range)")
+            })?,
+            Err(e) => {
+                return Err(format!(
+                    "{account} must be logged in to an account with an ID to be added ({e})"
+                ));
+            }
+        },
     };
     let new = NewOper {
         account: account.clone(),

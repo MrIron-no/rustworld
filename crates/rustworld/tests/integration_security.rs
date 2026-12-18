@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The service scopes of ircu3 at the pinned commit, verbatim.
-const IRCU3_SCOPES: [&str; 23] = [
+const IRCU3_SCOPES: [&str; 25] = [
     "pseudo",
     "channel.mode",
     "channel.opmode",
@@ -46,6 +46,8 @@ const IRCU3_SCOPES: [&str; 23] = [
     "channel.join",
     "channel.burst",
     "channel.burst.ts",
+    "query.xquery",
+    "account.lookup",
 ];
 
 /// Every scope RustWorld accepts: exactly the ircu3 scopes.

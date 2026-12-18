@@ -187,6 +187,7 @@ impl ModuleHost {
             temp: Arc::clone(&self.temp),
             pool: Arc::clone(&self.pool),
             metrics,
+            channel_service: self.channel_service.clone(),
         });
         // Routes are built before the module moves into its task.
         let routes = module.routes(ctx.clone());

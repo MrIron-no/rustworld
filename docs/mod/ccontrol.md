@@ -100,8 +100,8 @@ GNUWorld's ccontrol checks it, so an account that expired and was registered aga
   (WARN) and the sender is treated as any user without an oper account.
 - An account with no ID (0) is not the oper either, nor is anyone the oper of a row with no ID stored (one made before
   IDs were kept). This is stricter than GNUWorld, which let both through.
-- An oper's ID is stored when the oper is made: ADDUSER takes it from a client logged in to the account (and refuses
-  `<account> must be logged in to an account with an ID to be added` while there is none), `bootstrap_coder` names
+- An oper's ID is stored when the oper is made: ADDUSER takes it from a client logged in to the account or, when
+  nobody is, looks it up ([ADDUSER of an offline account](#adduser-of-an-offline-account)), `bootstrap_coder` names
   it, and the GNUWorld import carries GNUWorld's. Nothing binds an ID later. To move an oper to a re-registered
   account, REMUSER and ADDUSER it.
 
@@ -143,6 +143,20 @@ any command, even one it was denied. Managing opers follows GNUWorld:
 An IRC operator who joins one of the oper channels is opped there. Replies are NOTICEs when the oper's `use_notice`
 flag is set (`MODUSER -mt n`), PRIVMSGs otherwise. Users of RustWorld's own member may stay in an oper channel, except
 the users of a module's user pool (mod.cloner's clones): they are kicked like anyone else who is not an IRC operator.
+
+### ADDUSER of an offline account
+
+ADDUSER needs the account's ID. A client logged in to the account with a non-zero ID gives it; when nobody is, the
+module looks it up through the core (`ctx.account_id`, [modules.md](../modules.md#account-ids)):
+
+1. the network's policy backend (cservice-api), asked through a member with `[policy]`; needs `account.lookup`;
+2. when that is unavailable and `[member] channel_service` names the channel service's server
+   ([config.md](../config.md#member-required)), GNUWorld's X, asked `XQUERY ISUSER +<account>`; needs `query.xquery`.
+
+The oper is added with the ID found. Otherwise ADDUSER refuses with `<account> must be logged in to an account with
+an ID to be added (<why>)`, the reason being `no such account` (the backend or X says so), `account lookup unavailable:
+policy backend: ...; channel service: ...` (each source's reason) or `account lookup timed out` (no answer within
+30 s). While it waits, the module's other commands wait behind it.
 
 ## Remote oper (auto_op)
 
@@ -288,7 +302,7 @@ logged to the msgchan unless an oper marked it `-nl`.
 
 | Command | Level | Does |
 |---|---|---|
-| `ADDUSER <account> <uhs\|oper\|admin\|smt\|coder> [server]` | ADMIN | Add an oper by services account and its account ID, taken from a client logged in to it, on your server unless an SMT or above names another; a new ADMIN needs a server |
+| `ADDUSER <account> <uhs\|oper\|admin\|smt\|coder> [server]` | ADMIN | Add an oper by services account and its account ID, taken from a client logged in to it or else looked up ([ADDUSER of an offline account](#adduser-of-an-offline-account)), on your server unless an SMT or above names another; a new ADMIN needs a server |
 | `REMUSER <account>` | ADMIN | Remove an oper |
 | `MODUSER <account> <option> [value] [<option> [value]] ...` | OPER | Change an oper: `-s <server>`, `-gl on\|off` (receive logs), `-op on\|off` (must be an IRC operator), `-ua` (reset rights to the level's), `-uf <oper\|admin\|smt\|coder>`, `-e <email>`, `-mt m\|n` (message or notice), `-autoop on\|off` (made an IRC operator when recognised, see [Remote oper](#remote-oper-auto_op)); an unknown option is skipped |
 | `ADDCOMMAND [-fr] <account\|-allopers\|-alladmins\|-allsmts\|-allcoders> <command>` | ADMIN | Grant an oper one command beyond its level; an `-all` flag in place of the account grants it to every oper of that level and above; `-fr` adds it even below the command's minimum level (SMT and above) |
@@ -422,6 +436,7 @@ config with mod.ccontrol the only module enabled (its example file: `nick = "UWo
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
+    "account.lookup",     # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
     "broadcast",          # ccontrol: ANNOUNCE's notice to every user
     "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
@@ -434,6 +449,7 @@ scopes = [
     "jupe",               # ccontrol: JUPE and UNJUPE
     "pseudo",             # ccontrol: its pseudo-user and ANNOUNCE's temporary user
     "query.answer",       # ccontrol: answers the registration checks (connection limits)
+    "query.xquery",       # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
     "server.notice",      # ccontrol: SAY -s and DO -s, sent by the server
     "user.opmode",        # ccontrol: remote oper (auto_op)
 ]
@@ -474,6 +490,8 @@ on_unreachable = "accept"
   `[oper_classes]`, the lowest level's first, after `"oper"` (ircu3's default class, which a level without an entry
   gets) when some level has no entry; `"oper"` goes first then, as the grant's default. With no `[oper_classes]`, only
   `"oper"`, which every oper with `auto_op` then gets. The network config must define the classes. Leave `user.opmode` and `oper_classes` out where no oper uses `auto_op`.
+- `account.lookup` and `query.xquery`: [ADDUSER of an offline account](#adduser-of-an-offline-account). Without them
+  ADDUSER adds only accounts someone is logged in to; `query.xquery` is used only with `[member] channel_service`.
 
 ## Differences from GNUWorld
 

@@ -1469,6 +1469,7 @@ impl Scripted {
                         backend_log.lock().unwrap().push(Cmd::Shutdown(reason));
                         break;
                     }
+                    MeshCommand::XQueryDone { .. } => {}
                 }
             }
         });

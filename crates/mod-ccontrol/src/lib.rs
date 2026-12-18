@@ -314,6 +314,8 @@ fn manifest(config: &Config) -> Manifest {
             Scope::Broadcast,
             Scope::QueryAnswer,
             Scope::UserOpmode,
+            Scope::AccountLookup,
+            Scope::QueryXquery,
         ]),
         // The CODER command SHUTDOWN stops the whole daemon; REHASH, STATUS and the module list need it too.
         control: true,
@@ -688,6 +690,8 @@ msgchan = "#log"
                 Scope::Broadcast,
                 Scope::QueryAnswer,
                 Scope::UserOpmode,
+                Scope::AccountLookup,
+                Scope::QueryXquery,
             ])
         );
     }

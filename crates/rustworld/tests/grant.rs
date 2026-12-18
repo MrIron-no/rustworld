@@ -151,6 +151,7 @@ fn the_example_with_ccontrol_gets_the_union_of_both_modules() {
     assert_eq!(
         strings(&service["scopes"]),
         [
+            "account.lookup",
             "broadcast",
             "channel.burst",
             "channel.clearmode",
@@ -163,6 +164,7 @@ fn the_example_with_ccontrol_gets_the_union_of_both_modules() {
             "jupe",
             "pseudo",
             "query.answer",
+            "query.xquery",
             "server.notice",
             "user.opmode",
         ]

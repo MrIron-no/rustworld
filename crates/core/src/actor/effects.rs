@@ -78,6 +78,12 @@ impl Actor {
                         queue.extend(self.host.take_effects());
                     }
                 },
+                HostEffect::Ask {
+                    id,
+                    action,
+                    replies,
+                    ..
+                } => self.start_ask(id, action, replies).await,
                 HostEffect::QuitPseudo { session, reason } => {
                     self.quit_pseudo(session, reason).await;
                 }

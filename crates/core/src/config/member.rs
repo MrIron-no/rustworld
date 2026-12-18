@@ -58,6 +58,12 @@ pub struct MemberConfig {
     /// `[[member.peer]]`: dial addresses of members (hubs) the network config gives no address.
     #[serde(default)]
     pub peer: Vec<PeerConfig>,
+    /// The P10 server name of the network's channel service (GNUWorld's, with mod.cservice), asked with `XQUERY
+    /// ISUSER` for an account's ID when the policy backend cannot answer ([`Ctx::account_id`]). Unset: not asked.
+    ///
+    /// [`Ctx::account_id`]: crate::Ctx::account_id
+    #[serde(default)]
+    pub channel_service: Option<String>,
 }
 
 impl MemberConfig {
@@ -100,6 +106,18 @@ pub enum Backend {
     Fake,
 }
 
+/// The longest server name (ircu2's `HOSTLEN`).
+const SERVER_NAME_MAX: usize = 63;
+
+/// Whether `name` can be a server's name: 1 to [`SERVER_NAME_MAX`] ASCII letters, digits, `.`, `-` and `_`.
+fn server_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= SERVER_NAME_MAX
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
+}
+
 /// Checks that `[member]` names exactly one source of the network config (see the module docs). `base_dir` is the
 /// core file's directory.
 pub(super) fn validate(
@@ -108,6 +126,16 @@ pub(super) fn validate(
     member: &MemberConfig,
 ) -> Result<(), ConfigError> {
     let err = |key: &str, message: String| Err(invalid(path, format!("member.{key}"), message));
+    if let Some(server) = &member.channel_service
+        && !server_name_ok(server)
+    {
+        return err(
+            "channel_service",
+            format!(
+                "`{server}` is no server name: 1 to {SERVER_NAME_MAX} letters, digits, '.', '-' and '_'"
+            ),
+        );
+    }
     if member.network_config.is_some() {
         if !member.seed.is_empty() {
             return err(

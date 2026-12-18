@@ -280,6 +280,17 @@ pub enum HostEffect {
         /// Where to send the outcome (`submit_wait`); see above.
         reply: Option<oneshot::Sender<Outcome>>,
     },
+    /// Forward this (already scope-checked) question to the mesh; its outcome and answers go to `replies` only.
+    Ask {
+        /// The asking instance.
+        instance: String,
+        /// The action id.
+        id: ActionId,
+        /// The action.
+        action: Action,
+        /// Where its outcome and answers go.
+        replies: mpsc::Sender<crate::ctx::AskReply>,
+    },
     /// Quit the module's pseudo-user.
     QuitPseudo {
         /// The pseudo-user.
@@ -357,6 +368,8 @@ pub struct ModuleHost {
     clock: Arc<dyn WallClock>,
     /// The process's metrics: each load gets its own module families; loads, failures and deliveries are counted.
     metrics: Metrics,
+    /// `[member] channel_service`, handed to every `Ctx`.
+    channel_service: Option<String>,
     req_tx: mpsc::Sender<HostRequest>,
     req_rx: mpsc::Receiver<HostRequest>,
     /// In load order; unloaded and failed instances stay listed.
@@ -410,6 +423,7 @@ impl ModuleHost {
             action_seq: deps.action_seq,
             clock: deps.clock,
             metrics: Metrics::default(),
+            channel_service: None,
             req_tx,
             req_rx,
             slots: Vec::new(),
@@ -423,6 +437,13 @@ impl ModuleHost {
     /// Records into `metrics` from now on (the host starts with a registry of its own, which nothing scrapes).
     pub fn set_metrics(&mut self, metrics: Metrics) {
         self.metrics = metrics;
+    }
+
+    /// Hands `server` to the modules loaded from now on as the channel service ([`Ctx::account_id`]).
+    ///
+    /// [`Ctx::account_id`]: crate::Ctx::account_id
+    pub fn set_channel_service(&mut self, server: Option<String>) {
+        self.channel_service = server;
     }
 
     /// Posts the lines of modules' log channels to `posts` from now on (the core actor's log post queue).

@@ -33,10 +33,15 @@
 //!   action needs, so the core and the fake can check grants the same way.
 //! - **Inbound traffic.** Messages and registration-check queries arrive as [`MeshUpdate::Message`] and
 //!   [`MeshUpdate::Query`] and are answered with [`Action::DirectedReply`] and [`Action::CheckReply`].
+//! - **Questions.** [`Action::AccountLookup`] and [`Action::XQuery`] ask the network something. Their outcome says
+//!   only whether they were sent (`Confirmed` at once, or `Refused`); the answers follow as [`MeshUpdate::Answer`]s
+//!   under the same id, after the outcome: one for a lookup, any number of reply lines for an `XQUERY` until the core
+//!   closes it with [`MeshCommand::XQueryDone`]. Answers, like outcomes, are never dropped or reordered.
 //!
 //! # Modules
 //!
 //! - [`types`]: the shared vocabulary (re-exported at the crate root).
+//! - [`answer`]: the answers to [`Action::AccountLookup`] and [`Action::XQuery`] (re-exported at the crate root).
 //! - [`modes`]: the channel mode string grammar ([`modes::parse_channel_modes`]).
 //! - [`fake`]: the in-memory test and development backend, selected with `backend = "fake"`. It is always compiled.
 //! - `testkit`: a `StateBuilder` and helpers for building states and driving the fake in tests. Compiled only for
@@ -44,10 +49,12 @@
 
 #![warn(missing_docs)]
 
+pub mod answer;
 pub mod fake;
 pub mod modes;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod types;
 
+pub use answer::{AccountLookupResult, Answer};
 pub use types::*;

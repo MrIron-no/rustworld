@@ -195,3 +195,28 @@ fn a_cache_that_cannot_be_looked_up_is_named_as_such() {
     assert!(message.contains("cannot be read"), "{message}");
     assert!(!message.contains("[[member.seed]]"), "{message}");
 }
+
+#[test]
+fn the_channel_service_is_one_server_name() {
+    let dir = temp_dir("channel-service");
+    let net = "network_config = \"network.toml\"\n";
+    let member = load_member(&dir, net).unwrap().core.member;
+    assert_eq!(member.channel_service, None);
+    let member = load_member(
+        &dir,
+        &format!("{net}channel_service = \"channels.undernet.org\"\n"),
+    )
+    .unwrap()
+    .core
+    .member;
+    assert_eq!(
+        member.channel_service.as_deref(),
+        Some("channels.undernet.org")
+    );
+    for bad in ["", "two words", "x:y"] {
+        let err = load_member(&dir, &format!("{net}channel_service = \"{bad}\"\n")).unwrap_err();
+        let (key, message) = invalid_key(&err);
+        assert_eq!(key, "member.channel_service", "{bad:?}");
+        assert!(message.contains("server name"), "{message}");
+    }
+}

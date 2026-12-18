@@ -456,6 +456,8 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | `query.answer` | `CheckReply` (and so `ctx.answer_check`); also decides which module receives `RegCheck` and `RegCheckDone` |
 | `sasl.answer` | Reserved: no action requires it yet |
 | `sline` | Reserved: in ircu3 it makes the member the network's spam filter, which RustWorld is not; no action requires it |
+| `account.lookup` | `AccountLookup`: an account's ID from the network's policy backend; [`ctx.account_id`](#account-ids) uses it |
+| `query.xquery` | `XQuery`: an `XQUERY` to a server, whose reply lines come back; [`ctx.account_id`](#account-ids) uses it to ask the channel service |
 | `user.opmode` | `UserOpMode` (from the member's server): make a user an operator, remove its operator status, hide its host. `Oper { class }` gives a class of the grant's `oper_classes` (`None`: its first) and re-classes a user this member opered; a class the grant does not list is refused (`operator class not granted`) |
 
 Details that surprise people:
@@ -549,6 +551,7 @@ except the methods marked `async`.
 | `submit_with_outcome(action, timeout)` | Submits now, during the call, and returns a `Send + 'static` future of the `Outcome` (mapped as `submit_wait` maps it). Submissions reach the host in call order whatever order the futures are awaited in, so a module can submit on its own task and await on a spawned one |
 | `submit_paced(actions, per_interval, interval)` / `cancel_paced(id)` | Queue a batch the host sends a few at a time; see [Paced submission](#paced-submission) |
 | `notice(source, target, text)` / `privmsg(...)` | Shorthands for a `Message` action |
+| `account_id(account)` (async) | The ID of a network account, online or not; see [Account IDs](#account-ids) |
 | `answer_check(query, answer)` | Answer a `RegCheck` with a `CheckAnswer`; needs `query.answer`. See [Registration checks](#registration-checks) |
 | `reply(&msg, text)` | Answer an `InboundMessage` with a NOTICE: stealth or secure from the server to the sender; to a pseudo-user from that pseudo-user; on a channel to the channel, from your pseudo-user if you have one, else from the server |
 | `database()` | The module's database pool (its file's `[core.database]` or `[core] database`), or `None` |
@@ -655,6 +658,29 @@ if net.clone_count(&block) >= 5 || net.ident_clone_count(&check.ident, &block) >
     ctx.answer_check(query, CheckAnswer::Deny("Too many connections from your network".into()))?;
 }
 ```
+
+### Account IDs
+
+`ctx.account_id(account)` returns a `BoxFuture<'static, Result<u64, LookupError>>`: the ID (ircu2's `acc_id`, a
+user's `account_meta.id`) of the network account `account`, whether or not anyone is logged in to it. Nothing is asked
+before the future is polled; it is `Send + 'static`, so it can be awaited on a spawned task.
+
+1. A client of the live state logged in to the account (the name compared ASCII case-insensitively) with a non-zero
+   ID gives it, and nothing is asked.
+2. Else, with `account.lookup`, the network's policy backend is asked (`Action::AccountLookup`, answered by a member
+   with `[policy]`, i.e. cservice-api): its ID, or `LookupError::NotFound`.
+3. Else, when the backend is unavailable and `[member] channel_service` names a server
+   ([config.md](config.md#member-required)), with `query.xquery`, that server is asked `XQUERY ISUSER +<account>`
+   (GNUWorld's mod.cservice): the ID of its `ISUSER YES <name>:<id>:<flags>` line, or `NotFound` for `ISUSER NO`.
+
+Without an answer it is `LookupError::Unavailable` with each source's reason (`policy backend: ...; channel service:
+...`); a name that is no plausible account name (`rustworld_util::irc::valid_account`) is `InvalidAccount` and asks
+nothing. The whole call takes at most `ACCOUNT_ID_TIMEOUT` (30 s), then `TimedOut`. Declare both scopes in the
+manifest, with a note each in `network.scope_notes` for `rustworld grant`.
+
+In tests, the host of `Ctx::new_for_test_answering` answers a lookup `Unavailable` and an `XQUERY` with a failure until
+`HostLog::answer_with` scripts other answers; the fake mesh has `FakeControl::script_account`, `script_xquery` and
+`fail_xqueries`.
 
 ### Timers
 

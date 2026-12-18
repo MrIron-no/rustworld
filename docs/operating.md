@@ -187,6 +187,7 @@ For the example config with mod.ccontrol enabled (mod.debug in stealth, mod.ccon
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
+    "account.lookup",     # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
     "broadcast",          # ccontrol: ANNOUNCE's notice to every user
     "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
@@ -199,6 +200,7 @@ scopes = [
     "jupe",               # ccontrol: JUPE and UNJUPE
     "pseudo",             # ccontrol: its pseudo-user and ANNOUNCE's temporary user
     "query.answer",       # ccontrol: answers the registration checks (connection limits)
+    "query.xquery",       # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
     "server.notice",      # debug: replies sent by the server; ccontrol: SAY -s and DO -s, sent by the server
     "user.opmode",        # ccontrol: remote oper (auto_op)
 ]

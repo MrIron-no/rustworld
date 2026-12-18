@@ -162,6 +162,7 @@ fn held_backend() -> (MeshHandle, mpsc::Sender<MeshUpdate>, Arc<Mutex<Backend>>)
                     });
                 }
                 MeshCommand::Shutdown { .. } => break,
+                MeshCommand::XQueryDone { .. } => {}
             }
         }
     });

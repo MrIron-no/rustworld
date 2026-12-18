@@ -625,6 +625,7 @@ mod tests {
             backend,
             network_admin_key: None,
             max_rules_version: None,
+            channel_service: None,
             peer: Vec::new(),
         }
     }

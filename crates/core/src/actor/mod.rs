@@ -202,6 +202,7 @@ pub use crate::handle::{
     CoreError, CoreHandle, CoreStatus, RELOAD_CONFIG_TIMEOUT, RouteRegistrar, Services,
 };
 
+mod ask;
 mod control;
 mod effects;
 mod fail_open;
@@ -321,6 +322,7 @@ impl Core {
             clock: services.clock,
         });
         host.set_metrics(services.metrics.clone());
+        host.set_channel_service(cfg.core.member.channel_service.clone());
         host.set_log_posts(handle.log_posts.clone());
         // The network size is read from the latest live state when scraped, not tracked on every update.
         let sized = Arc::clone(&snapshot);
@@ -350,6 +352,7 @@ impl Core {
             presence_pending: BTreeMap::new(),
             log_pending: BTreeSet::new(),
             waiters: BTreeMap::new(),
+            askers: BTreeMap::new(),
             log: services.log,
             routes: services.routes,
             config: shared,
@@ -422,6 +425,8 @@ struct Actor {
     log_pending: BTreeSet<ActionId>,
     /// `submit_wait` replies awaiting their outcome.
     waiters: BTreeMap<ActionId, oneshot::Sender<Outcome>>,
+    /// Open questions (`HostEffect::Ask`): where their outcome and answers go.
+    askers: BTreeMap<ActionId, ask::Asker>,
     log: Option<LogHandle>,
     routes: Option<Arc<dyn RouteRegistrar>>,
     config: Arc<RwLock<SharedConfig>>,
@@ -557,6 +562,7 @@ impl Actor {
                     let effects = self.host.reap();
                     self.apply(effects).await;
                     self.waiters.retain(|_, tx| !tx.is_closed());
+                    self.close_gone_asks().await;
                 }
             }
             self.drain_quits();

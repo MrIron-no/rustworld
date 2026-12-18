@@ -12,6 +12,8 @@ pub use ircu3_core::state::State;
 /// so modules can name them (in helper signatures) without depending on ircu3 directly.
 pub use ircu3_core::state::{Channel, ChannelModes, Membership, Topic, User, UserModes};
 
+use crate::answer::Answer;
+
 /// Capacity of both `MeshHandle` channels (`updates` and `commands`).
 pub const MESH_CHANNEL_CAPACITY: usize = 4096;
 
@@ -339,6 +341,23 @@ pub enum Action {
         /// Whether the name is known.
         known: bool,
     },
+    /// Look up an account in the network's policy backend (ircu3 `account_lookup`). The outcome says whether it was
+    /// sent; the answer follows as one [`MeshUpdate::Answer`] with [`Answer::Account`].
+    AccountLookup {
+        /// The account name.
+        name: String,
+    },
+    /// Send an `XQUERY` to a server (ircu3 `xquery`; ircu2's `m_xquery.c`). The outcome says whether it was sent;
+    /// reply lines follow as [`MeshUpdate::Answer`]s with [`Answer::XReply`] (or one [`Answer::XQueryFailed`]) until
+    /// the core closes it with [`MeshCommand::XQueryDone`].
+    XQuery {
+        /// The server asked: a P10 server name or a service member's.
+        target: String,
+        /// One word (1–64 bytes), unique among the open queries to `target`; given back with every reply.
+        routing: String,
+        /// The query text (1–450 bytes).
+        query: String,
+    },
 }
 
 /// What an [`Action::UserOpMode`] does to its user.
@@ -460,6 +479,15 @@ impl Action {
                 query,
                 reply: line_safe(reply),
             },
+            Action::XQuery {
+                target,
+                routing,
+                query,
+            } => Action::XQuery {
+                target,
+                routing,
+                query: line_safe(query),
+            },
             other @ (Action::Introduce(_)
             | Action::Join { .. }
             | Action::BurstJoin { .. }
@@ -471,7 +499,8 @@ impl Action {
             | Action::Invite { .. }
             | Action::AccountSet { .. }
             | Action::UserOpMode { .. }
-            | Action::DirectedReply { .. }) => other,
+            | Action::DirectedReply { .. }
+            | Action::AccountLookup { .. }) => other,
         }
     }
 
@@ -518,6 +547,8 @@ impl Action {
             Action::AccountSet { .. } => Some("account.set"),
             Action::UserOpMode { .. } => Some("user.opmode"),
             Action::CheckReply { .. } => Some("query.answer"),
+            Action::AccountLookup { .. } => Some("account.lookup"),
+            Action::XQuery { .. } => Some("query.xquery"),
             Action::DirectedReply { .. } => None,
         }
     }
@@ -547,6 +578,8 @@ impl Action {
             Action::UserOpMode { .. } => "user_opmode",
             Action::CheckReply { .. } => "check_reply",
             Action::DirectedReply { .. } => "directed_reply",
+            Action::AccountLookup { .. } => "account_lookup",
+            Action::XQuery { .. } => "xquery",
         }
     }
 
@@ -776,6 +809,13 @@ pub enum MeshUpdate {
     },
     /// ircu3-service `Event::Warning`: logged at WARN `rustworld::mesh`.
     Warning(String),
+    /// An answer to an [`Action::AccountLookup`] or [`Action::XQuery`] submitted as `id` (after its `Confirmed`).
+    Answer {
+        /// The action asked.
+        id: ActionId,
+        /// The answer.
+        answer: Answer,
+    },
 }
 
 /// A command from the core to the mesh backend.
@@ -792,6 +832,12 @@ pub enum MeshCommand {
     NewSession {
         /// Where the backend sends the new session id.
         reply: tokio::sync::oneshot::Sender<SessionId>,
+    },
+    /// Close the [`Action::XQuery`] submitted as `id` (ircu3 `xquery_done`): later reply lines are dropped. Unknown
+    /// or closed ids are ignored.
+    XQueryDone {
+        /// The query.
+        id: ActionId,
     },
     /// Shut the backend down.
     Shutdown {

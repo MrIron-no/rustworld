@@ -4,6 +4,7 @@ use super::*;
 use crate::access::{MODUSER, REMCOMMAND as REMCOMMAND_REFUSALS};
 use crate::commands::tests::Fixture;
 use crate::store::{Oper, OperPatch, Suspension};
+use rustworld_mesh::{AccountLookupResult, Action, Answer};
 
 /// The texts a command sent back, NOTICE or PRIVMSG.
 async fn texts(f: &mut Fixture, from: u128, text: &str) -> Vec<String> {
@@ -217,6 +218,114 @@ async fn adduser_refusals() {
         texts(&mut f, 4, "ADDUSER gina coder").await,
         ["Sorry, but you can't add an oper with a higher access than your own"]
     );
+}
+
+/// The account `name` (nobody is logged in to it) as the policy backend answers it: `found` its ID, else unknown.
+fn backend(f: &Fixture, name: &'static str, found: Option<u64>) {
+    f.host().answer_with(move |a| match a {
+        Action::AccountLookup { name: asked } if asked.eq_ignore_ascii_case(name) => {
+            vec![Answer::Account(match found {
+                Some(id) => AccountLookupResult::Found {
+                    name: name.to_owned(),
+                    id,
+                },
+                None => AccountLookupResult::NotFound,
+            })]
+        }
+        _ => vec![Answer::Account(AccountLookupResult::Unavailable(
+            "backend down".into(),
+        ))],
+    });
+}
+
+#[tokio::test]
+async fn adduser_looks_up_an_account_nobody_is_logged_in_to() {
+    let Some(mut f) = Fixture::new("adduser_looks_up_an_account_nobody_is_logged_in_to").await
+    else {
+        return;
+    };
+    backend(&f, "ivan", Some(77));
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER Ivan oper").await,
+        ["Oper successfully added."]
+    );
+    assert_eq!(oper(&f, "ivan").await.unwrap().account_id, Some(77));
+    assert_eq!(
+        f.host().take_asks().await,
+        [Action::AccountLookup {
+            name: "Ivan".into()
+        }]
+    );
+    // A client logged in to the account gives its ID without asking.
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER erin oper").await,
+        ["Oper successfully added."]
+    );
+    assert_eq!(oper(&f, "erin").await.unwrap().account_id, Some(100));
+    assert!(f.host().take_asks().await.is_empty());
+}
+
+#[tokio::test]
+async fn adduser_of_an_unknown_or_unavailable_account_says_why() {
+    let Some(mut f) = Fixture::new("adduser_of_an_unknown_or_unavailable_account_says_why").await
+    else {
+        return;
+    };
+    backend(&f, "judy", None);
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER judy oper").await,
+        ["judy must be logged in to an account with an ID to be added (no such account)"]
+    );
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER kim oper").await,
+        [
+            "kim must be logged in to an account with an ID to be added (account lookup unavailable: policy \
+             backend: backend down; channel service: none configured)"
+        ]
+    );
+    assert!(oper(&f, "judy").await.is_none());
+    assert!(oper(&f, "kim").await.is_none());
+}
+
+#[tokio::test]
+async fn adduser_asks_the_channel_service_when_the_backend_is_unavailable() {
+    let Some(f) =
+        Fixture::new("adduser_asks_the_channel_service_when_the_backend_is_unavailable").await
+    else {
+        return;
+    };
+    let mut f = f.with_parts(|parts| parts.channel_service = Some("channels.undernet.org".into()));
+    f.host().answer_with(|a| match a {
+        Action::XQuery { query, .. } if query == "ISUSER +liz" => {
+            ["ISUSER YES Liz:88:0", "ISUSER EOL"]
+                .into_iter()
+                .map(|text| Answer::XReply {
+                    from: "channels.undernet.org".into(),
+                    text: text.into(),
+                })
+                .collect()
+        }
+        Action::XQuery { .. } => ["ISUSER NO +mo", "ISUSER EOL"]
+            .into_iter()
+            .map(|text| Answer::XReply {
+                from: "channels.undernet.org".into(),
+                text: text.into(),
+            })
+            .collect(),
+        _ => vec![Answer::Account(AccountLookupResult::Unavailable(
+            "backend down".into(),
+        ))],
+    });
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER liz oper").await,
+        ["Oper successfully added."]
+    );
+    assert_eq!(oper(&f, "liz").await.unwrap().account_id, Some(88));
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER mo oper").await,
+        ["mo must be logged in to an account with an ID to be added (no such account)"]
+    );
+    assert!(oper(&f, "mo").await.is_none());
 }
 
 #[tokio::test]

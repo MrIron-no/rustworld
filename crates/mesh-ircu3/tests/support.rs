@@ -404,6 +404,7 @@ pub fn member_config() -> MemberConfig {
                 .collect(),
         ),
         max_rules_version: None,
+        channel_service: None,
         peer: Vec::new(),
     }
 }

@@ -5,7 +5,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use rustworld_mesh::{Action, ActionId, MsgKind, MsgTarget, Outcome, SessionId, State};
+use rustworld_mesh::{
+    AccountLookupResult, Action, ActionId, Answer, MsgKind, MsgTarget, Outcome, SessionId, State,
+};
 use tokio::sync::mpsc;
 
 use crate::host::PacedQueues;
@@ -13,7 +15,14 @@ use crate::query::NetCache;
 use crate::scope::Scope;
 use crate::temp_pseudo::{TempPseudo, TempRequest, TempShared};
 
-use super::{ControlRequest, Ctx, CtxParts, HostRequest, PacedId};
+use super::{AskReply, ControlRequest, Ctx, CtxParts, HostRequest, PacedId};
+
+/// The answers the host of [`Ctx::new_for_test_answering`] gives to a question ([`HostLog::answer_with`]).
+pub type Answers = Arc<dyn Fn(&Action) -> Vec<Answer> + Send + Sync>;
+
+/// The reason of the answers the host gives by default: an `AccountLookup` is `Unavailable` with it, an `XQuery`
+/// fails with it.
+pub const TEST_HOST_UNANSWERED: &str = "test host: no answer scripted";
 
 /// Capacity of the host channel made by [`Ctx::new_for_test`].
 pub const TEST_HOST_CAPACITY: usize = 64;
@@ -53,6 +62,20 @@ struct Recorded {
     /// Kept whole, so the load stays busy until they are taken.
     temps: Vec<TempRequest>,
     shutdowns: Vec<String>,
+    asks: Vec<Action>,
+    answers: Option<Scripted>,
+    /// Every question's reply channel, kept open as the core keeps an unanswered one.
+    open: Vec<mpsc::Sender<AskReply>>,
+}
+
+/// The function of [`HostLog::answer_with`].
+#[derive(Clone)]
+struct Scripted(Answers);
+
+impl std::fmt::Debug for Scripted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scripted")
+    }
 }
 
 /// What the host of [`Ctx::new_for_test_answering`] has recorded: the submitted actions, the paced batches, the
@@ -102,6 +125,35 @@ impl HostLog {
             .collect()
     }
 
+    /// Answers every later question (an `AccountLookup` or `XQuery` the policy confirms) with what `answers` returns
+    /// for it, in order. Until then an `AccountLookup` is `Unavailable` and an `XQuery` fails, both with
+    /// [`TEST_HOST_UNANSWERED`].
+    pub fn answer_with(&self, answers: impl Fn(&Action) -> Vec<Answer> + Send + Sync + 'static) {
+        self.lock().answers = Some(Scripted(Arc::new(answers)));
+    }
+
+    /// The questions asked since the last call, in order.
+    pub async fn take_asks(&self) -> Vec<Action> {
+        Self::settle().await;
+        std::mem::take(&mut self.lock().asks)
+    }
+
+    /// The answers to `action`: by [`Self::answer_with`]'s function, else the default.
+    fn answers(&self, action: &Action) -> Vec<Answer> {
+        let answers = self.lock().answers.clone();
+        match answers {
+            Some(Scripted(f)) => f(action),
+            None => match action {
+                Action::AccountLookup { .. } => vec![Answer::Account(
+                    AccountLookupResult::Unavailable(TEST_HOST_UNANSWERED.to_owned()),
+                )],
+                _ => vec![Answer::XQueryFailed {
+                    reason: TEST_HOST_UNANSWERED.to_owned(),
+                }],
+            },
+        }
+    }
+
     /// The reasons of the shutdown requests ([`CoreControl::shutdown`]) received since the last call, in order.
     pub async fn take_shutdowns(&self) -> Vec<String> {
         Self::settle().await;
@@ -138,6 +190,7 @@ impl CtxParts {
             temp: Arc::new(TempShared::default()),
             pool: Arc::new(crate::pool::PoolShared::default()),
             metrics: crate::metrics::ModuleMetrics::detached(instance, "test"),
+            channel_service: None,
         };
         (parts, rx)
     }
@@ -162,6 +215,9 @@ impl Ctx {
     ///
     /// - answers every `Submit` with `policy`'s outcome for the action (so [`Self::submit_wait`] completes) and
     ///   records the action, replies such as [`Action::Message`] included;
+    /// - answers every `Ask` with `policy`'s outcome and, when confirmed, the answers [`HostLog::answer_with`] scripts,
+    ///   and records the action ([`HostLog::take_asks`]); its reply channel stays open, so a question without
+    ///   answers waits as one the network never answers;
     /// - records every `SubmitPaced` batch as a [`RecordedPaced`], without sending its actions;
     /// - records every `SendAsTemp` request (see [`HostLog::take_temps`]), without introducing anyone;
     /// - records the reason of every control `Shutdown`;
@@ -205,6 +261,21 @@ impl Ctx {
                         if let Some(reply) = reply {
                             let _ = reply.send(outcome);
                         }
+                    }
+                    HostRequest::Ask {
+                        action, replies, ..
+                    } => {
+                        let outcome = policy(&action);
+                        let confirmed = outcome == Outcome::Confirmed;
+                        let _ = replies.try_send(AskReply::Outcome(outcome));
+                        if confirmed {
+                            for answer in recorded.answers(&action) {
+                                let _ = replies.try_send(AskReply::Answer(answer));
+                            }
+                        }
+                        let mut recorded = recorded.lock();
+                        recorded.asks.push(action);
+                        recorded.open.push(replies);
                     }
                     HostRequest::SubmitPaced {
                         id,

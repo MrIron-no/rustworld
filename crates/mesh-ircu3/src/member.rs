@@ -30,6 +30,8 @@ use crate::mapping::{inbound_kind, stealth_name};
 use crate::outbox;
 use crate::workarounds::{LinkChange, ReadyCheck, link_watch, ready_check, sender_identity};
 
+mod asked;
+
 const TARGET: &str = "rustworld::mesh";
 
 /// How long a submission may wait for ircu3's `Confirmed`/`Refused` before it is reported `TimedOut`.
@@ -100,6 +102,8 @@ pub(crate) struct Adapter {
     query_ids: BTreeMap<(OriginId, u64), QueryId>,
     /// Submissions waiting for their outcome: the action and the deadline (monotonic ns).
     pending: BTreeMap<RequestId, (ActionId, u64)>,
+    /// Questions waiting for their answers.
+    asked: asked::Asked,
     /// Actions ircu3 could not take yet (`SubmitError::NotReady`), in submission order, tried again on `Ready` and on
     /// every tick until their deadline.
     pub(crate) held: VecDeque<Held>,
@@ -175,6 +179,7 @@ impl Adapter {
             queries: BoundedMap::new(MAX_OPEN),
             query_ids: BTreeMap::new(),
             pending: BTreeMap::new(),
+            asked: asked::Asked::default(),
             held: VecDeque::new(),
             ready_check: ReadyCheck::default(),
             #[cfg(test)]
@@ -545,6 +550,26 @@ impl Member {
                 }
             },
             Event::Warning { text } => self.emit(MeshUpdate::Warning(text)),
+            Event::AccountLookup {
+                request, result, ..
+            } => self.on_account_lookup(request, result),
+            Event::XReply {
+                request,
+                from,
+                text,
+                ..
+            } => self.on_xreply(request, from, text),
+            Event::XQueryFailed {
+                request, reason, ..
+            } => self.on_xquery_failed(request, reason),
+            // RustWorld answers no XQUERY: the asker's query expires unanswered.
+            Event::XQuery {
+                from,
+                routing,
+                query,
+            } => {
+                tracing::debug!(target: TARGET, %from, %routing, %query, "XQUERY to RustWorld ignored");
+            }
             // `Accepted`: the event exists; the outcome waits for `Confirmed`.
             Event::Accepted { .. } => {}
         }
@@ -630,6 +655,7 @@ impl Member {
             MeshCommand::NewSession { reply } => {
                 let _ = reply.send(self.core.new_session());
             }
+            MeshCommand::XQueryDone { id } => self.xquery_done(now, id),
             MeshCommand::Shutdown { .. } => {}
         }
     }
@@ -663,6 +689,13 @@ impl Member {
             }),
             Ok(Dispatched::Pending(request)) => {
                 self.st.pending.insert(request, (id, deadline));
+            }
+            Ok(Dispatched::Asked(request)) => {
+                self.st.asked.insert(request, id);
+                self.emit(MeshUpdate::Outcome {
+                    id,
+                    outcome: Outcome::Confirmed,
+                });
             }
             Err(Undispatched::NotReady) => {
                 tracing::debug!(target: TARGET, action = id.0, "ircu3 not ready; action held for a retry");

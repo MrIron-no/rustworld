@@ -33,8 +33,9 @@ pub use actor::{Core, CoreError, CoreHandle, CoreStatus, RouteRegistrar, Service
 pub use audit::{AuditEntry, AuditError, AuditLog, AuditRecord, AuditWriter};
 pub use check::{CheckAnswer, CheckParseError, RegCheck};
 pub use ctx::{
-    CallEnvelope, ControlError, ControlRequest, CoreControl, Ctx, CtxParts, HostRequest,
-    MAX_PACED_QUEUED, MIN_PACED_INTERVAL, PacedBatch, PacedId, SubmitError,
+    ACCOUNT_ID_TIMEOUT, AskReply, CallEnvelope, ControlError, ControlRequest, CoreControl, Ctx,
+    CtxParts, HostRequest, LookupError, MAX_PACED_QUEUED, MIN_PACED_INTERVAL, PacedBatch, PacedId,
+    SubmitError,
 };
 pub use event::{Delivery, EventKind, GoneReason, NetEvent, PoolEvent, StateSeq, Subscription};
 pub use grant::{Grant, NetworkNeeds, RegistrationCheck};

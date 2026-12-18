@@ -29,6 +29,12 @@
 //! ([`FakeControl::user_opmodes`]). An act on a user or
 //! channel that does not exist, and every other act, leaves the state alone.
 //!
+//! # Questions
+//!
+//! A confirmed `AccountLookup` is answered right after its outcome as [`FakeControl::script_account`] says
+//! (unscripted: `Unavailable`); an `XQuery` as [`FakeControl::script_xquery`] and [`FakeControl::fail_xqueries`] say,
+//! and one to a server with no script is refused. `XQueryDone`s are recorded ([`FakeControl::xqueries_done`]).
+//!
 //! # Never awaiting the core
 //!
 //! Every update goes through one outbox. If its pending buffer is empty, the update is `try_send`-ed; if the channel
@@ -61,6 +67,10 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use ircu3_core::oper::OperGrant;
 use ircu3_core::rules::{self, casefold_rfc1459};
 use ircu3_core::state::{AccountMeta, Jupe, Topic, User, UserModes};
+
+mod answers;
+
+pub use answers::NO_POLICY_BACKEND;
 
 use crate::types::{
     Action, ActionId, Event, InboundMessage, InboundQuery, MESH_CHANNEL_CAPACITY, MeshCommand,
@@ -164,6 +174,7 @@ impl FakeMesh {
                 state: Arc::new(State::new()),
                 stamp_n: 0,
                 policy: OutcomePolicy::default(),
+                scripts: answers::Scripts::default(),
             }),
             wake: Notify::new(),
             member_id,
@@ -333,6 +344,8 @@ struct Inner {
     /// Sequence number of the last stamp given to an applied act.
     stamp_n: u64,
     policy: OutcomePolicy,
+    /// Scripted answers to account lookups and `XQUERY`s.
+    scripts: answers::Scripts,
 }
 
 impl Inner {
@@ -485,6 +498,7 @@ async fn run(
             },
             command = commands.recv(), if !shutting_down => match command {
                 Some(MeshCommand::Submit { id, action }) => submit(&shared, id, action),
+                Some(MeshCommand::XQueryDone { id }) => shared.lock().scripts.xquery_done(id),
                 Some(MeshCommand::NewSession { reply }) => {
                     let _ = reply.send(SessionId(next_session));
                     next_session += 1;
@@ -543,15 +557,19 @@ fn submit(shared: &Shared, id: ActionId, action: Action) {
             _ => {}
         }
     }
-    inner.submitted.push((id, action));
-    // As in ircu3, the act's state comes before its outcome.
+    // As in ircu3, the act's state comes before its outcome, and a question's answers after it.
     if let Some(state) = changed {
         inner.stamp_n += 1;
         inner.live(shared, Arc::new(state), Vec::new(), false);
     }
+    let confirmed = outcome == Some(Outcome::Confirmed);
     if let Some(outcome) = outcome {
         inner.emit(shared, MeshUpdate::Outcome { id, outcome });
     }
+    if confirmed {
+        inner.answer(shared, id, &action);
+    }
+    inner.submitted.push((id, action));
 }
 
 /// The effect of a confirmed `action` on the network `state`, as ircu3 would apply it: `Ok(Some(new state))` when it
@@ -574,6 +592,12 @@ fn apply(
             ..
         } => return Err("an invite needs a pseudo-user, not the server".to_owned()),
         Action::Introduce(_) if !inner.land_pseudo => return Ok(None),
+        Action::XQuery { .. } => {
+            return match inner.scripts.refusal(action) {
+                Some(reason) => Err(reason),
+                None => Ok(None),
+            };
+        }
         Action::Introduce(spec) => {
             // As the ircu3 backend does, a nick held by another user is refused.
             let folded = casefold_rfc1459(&spec.nick);

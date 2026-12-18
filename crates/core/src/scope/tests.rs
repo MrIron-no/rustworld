@@ -283,6 +283,8 @@ fn scope_strings_round_trip_exactly() {
             "channel.join",
             "channel.burst",
             "channel.burst.ts",
+            "query.xquery",
+            "account.lookup",
         ]
     );
     for scope in Scope::ALL {

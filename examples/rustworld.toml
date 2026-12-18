@@ -14,6 +14,7 @@ backend = "ircu3"                       # "ircu3" (a real network) | "fake" (an 
 # ircu3 backend only. The signed network config comes from a seed (below) or from a copy (network_config): set one.
 network_admin_key = "0000000000000000000000000000000000000000000000000000000000000000"  # placeholder: the network admin PUBLIC key (64 hex digits) the signed network configs carry
 network_cache = "/var/lib/rustworld/network-cache.json"  # where the network config fetched from a seed is kept. RustWorld writes it, so its directory must exist and be writable by the daemon's user (a relative path is next to this file)
+# channel_service = "channels.undernet.org"  # the channel service's P10 server (GNUWorld's X): asked XQUERY ISUSER for an account's ID when the policy backend cannot answer (mod.ccontrol's ADDUSER of an offline account). Unset: not asked
 # max_rules_version = 1                  # highest rules version to run. Unset: the highest ircu3 can run (unreleased ones only with allow_unreleased_rules)
 # Or start from a copy of the signed network config instead (then leave network_cache and [[member.seed]] out):
 # network_config = "/etc/rustworld/network.toml"  # the signed network config (initial copy; later versions arrive over the mesh)

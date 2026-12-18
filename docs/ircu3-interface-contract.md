@@ -201,6 +201,8 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `UserOpMode` (from the server) | `set_user_opmode(now, target, mode, class)`, i.e. `server_act(ServiceAct::UserOpMode { target, mode, class })`. `Oper { class }` becomes `p10::UserOpMode::Oper` with that class (`None`: the grant's first); `Deoper` and `HideHost` map one to one with no class | `user.opmode`. `Oper` gives a class of the grant's `oper_classes` (an `OperGrant::ServiceMember { class, by }`, network-wide); a later `Oper` re-classes a grant this member gave, any other operator keeps the grant it has. `Deoper` removes any operator grant. `HideHost` sets `+x` on a user with an account. Refused for a P10 user, for an own pseudo-user and for a class the grant does not list or the config does not define (`operator class not granted`) | `RequestId` |
 | `CheckReply` | `reply_check(now, from, key, reply)` | `query.answer` | at once |
 | `DirectedReply` | `reply_directed(now, from, id, known)` | none | at once |
+| `AccountLookup` | `account_lookup(now, name)` | `account.lookup` | at once; then one `MeshUpdate::Answer` (see [Questions](#questions)) |
+| `XQuery` | `xquery(now, target, routing, query)` | `query.xquery` | at once; then `MeshUpdate::Answer`s (see [Questions](#questions)) |
 
 Notes:
 
@@ -228,6 +230,24 @@ Notes:
 Messages and query replies are not log events, so the adapter reports `Outcome::Confirmed` at once on `Ok(())` and
 `Refused(err.to_string())` on `Err`.
 
+### Questions
+
+`AccountLookup` and `XQuery` ask the network something (`crates/mesh-ircu3/src/member/asked.rs`). ircu3 returns a
+`RequestId` at once; the adapter reports `Confirmed` then, keeps `RequestId` to `ActionId` (at most 4096 open, the
+oldest forgotten) and maps the answers:
+
+| ircu3 | RustWorld |
+|---|---|
+| `Event::AccountLookup { request, result }` | `MeshUpdate::Answer { id, answer: Answer::Account(result) }`: `Found { name, id }`, `NotFound` or `Unavailable(reason)`. The entry is dropped |
+| `Event::XReply { request, from, text, .. }` | `MeshUpdate::Answer { id, answer: Answer::XReply { from, text } }`, one per line; the entry stays |
+| `Event::XQueryFailed { request, reason, .. }` | `MeshUpdate::Answer { id, answer: Answer::XQueryFailed { reason } }`. The entry is dropped |
+| `MeshCommand::XQueryDone { id }` | `xquery_done(now, request)`; the entry is dropped (an unknown id is ignored) |
+| `Event::XQuery { from, routing, query }` | Logged at DEBUG and not answered: RustWorld answers no `XQUERY` (the asker's query expires) |
+
+The core sends `XQueryDone` once the asker of an `XQuery` is gone (its reply channel closed, checked every second), so
+an answered query is closed within a second; ircu3 would otherwise expire it after 10 minutes without a line. The
+routing is `rw<ActionId>`, unique among the member's open queries.
+
 ### Outcomes
 
 | ircu3 | `Outcome` |
@@ -253,7 +273,7 @@ Messages and query replies are not log events, so the adapter reports `Outcome::
 
 ## Scopes
 
-RustWorld uses ircu3's scope names verbatim, with no mapping table. The 20 names are listed in
+RustWorld uses ircu3's scope names verbatim, with no mapping table. The 25 names are listed in
 [modules.md](modules.md#scopes) and come from ircu3's `Scope::name()`. Parsing a scope name (an old `scopes` key of a
 `[[module]]` entry) uses `Scope::from_name`.
 
@@ -286,6 +306,8 @@ once more on apply. RustWorld's local check is deliberately coarser where ircu3'
 | `AccountSet` | `account.set` | same |
 | `UserOpMode` | `user.opmode` | plus not a P10 user, not an own pseudo-user, and for `Oper` a class of the grant's `oper_classes` the config defines |
 | `CheckReply` | `query.answer` | same |
+| `AccountLookup` | `account.lookup` | same |
+| `XQuery` | `query.xquery` | same, plus a known, linked `target` and a free routing |
 | `DirectedReply` | none | none |
 
 `user.mode` has no RustWorld `Action`. `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
@@ -456,6 +478,14 @@ What moved in the service API and the replicated state between the two pins, and
 |---|---|
 | Service burst join: `ServiceCore::burst_join` (`ServiceAct::BurstJoin`, through `pseudo_act`), scopes `channel.burst` and `channel.burst.ts`. A pseudo-user enters a channel as a `BURST` member (ircu2 `m_burst` rules); P10 sees it in the member's burst before its `EB`, afterwards as `J` and a server `M +o`. Rules v1's encoding changes: every server runs this build | `Action::BurstJoin` and `Scope::ChannelBurst`/`ChannelBurstTs`. The core burst-joins every pseudo-user's configured channels (`Presence::Pseudo { join }`: opped by default; mod.ccontrol adds `oper_channel_modes`, GNUWorld's `operchanmodes`) and falls back to a plain `Join` when refused. `rustworld grant` asks for `channel.burst` for every pseudo-user with channels |
 | `Host::shutdown` has no default | The adapter's `Member` already implements it |
+
+## Changes from ircu3 `bc4c412a` to `22a02ee7`
+
+| ircu3 change | RustWorld |
+|---|---|
+| `XQUERY`/`XREPLY` for service members (ircu2's `m_xquery.c`/`m_xreply.c`): `ServiceCore::xquery`, `xquery_done` and `xreply`, events `XQuery`, `XReply` and `XQueryFailed`; a P10 server is asked through the border (`XQ`/`XR`), another service member over the mesh. Sending needs the new scope `query.xquery` (bit 23); answering needs none | `Action::XQuery`, `MeshUpdate::Answer` (`Answer::XReply`, `Answer::XQueryFailed`), `MeshCommand::XQueryDone` and `Scope::QueryXquery` ([Questions](#questions)). `Ctx::account_id` asks the channel service (`[member] channel_service`) `ISUSER +<account>` with it. RustWorld answers no `XQUERY` (`Event::XQuery` is logged at DEBUG) |
+| `ServiceCore::account_lookup`: an account's name and ID from the network's policy backend (cservice-api's `GET /irc/v1/account/{name}`), through a linked member with `[policy]`; answered by `Event::AccountLookup` (`Found`, `NotFound`, `Unavailable`). New scope `account.lookup` (bit 24) | `Action::AccountLookup`, `Answer::Account` and `Scope::AccountLookup`. `Ctx::account_id` asks it first for an account nobody is logged in to; mod.ccontrol's ADDUSER uses that. `rustworld grant` asks for both scopes for mod.ccontrol |
+| Scope bits 23 and 24 are appended to rules version 1 (a cold restart of the network) | Nothing to map |
 
 ## Current limitations of `ircu3-service`
 

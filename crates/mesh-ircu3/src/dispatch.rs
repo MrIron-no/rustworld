@@ -19,6 +19,8 @@ pub(crate) enum Dispatched {
     Now,
     /// A log submission: the outcome comes with ircu3's `Confirmed`/`Refused` for this request.
     Pending(RequestId),
+    /// A question, sent at once (`Confirmed` now): its answers come as ircu3 events for this request.
+    Asked(RequestId),
 }
 
 /// Why an action was not dispatched.
@@ -63,6 +65,7 @@ pub(crate) fn dispatch(
     let pending =
         |r: Result<RequestId, SubmitError>| r.map(Dispatched::Pending).map_err(Into::into);
     let now_done = |r: Result<(), SubmitError>| r.map(|()| Dispatched::Now).map_err(Into::into);
+    let asked = |r: Result<RequestId, SubmitError>| r.map(Dispatched::Asked).map_err(Into::into);
     match action {
         Action::Introduce(spec) => introduce(core, now, &spec).map(Dispatched::Pending),
         Action::Quit { session, reason } => pending(core.quit(now, session, &reason)),
@@ -334,6 +337,12 @@ pub(crate) fn dispatch(
                 .ok_or_else(|| format!("unknown query {}", query.0))?;
             now_done(core.reply_check(now, from, key, &reply))
         }
+        Action::AccountLookup { name } => asked(core.account_lookup(now, &name)),
+        Action::XQuery {
+            target,
+            routing,
+            query,
+        } => asked(core.xquery(now, &target, &routing, &query)),
         Action::DirectedReply { message, known } => {
             let (from, request) = directed
                 .take(&message)
