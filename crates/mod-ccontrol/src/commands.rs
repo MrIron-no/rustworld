@@ -995,6 +995,7 @@ msgchan = "#opers"
             host: "n.example".to_owned(),
             account: None,
             realname: String::new(),
+            server: None,
         };
         let event = NetEvent::RegCheck {
             query: rustworld_mesh::QueryId(1),

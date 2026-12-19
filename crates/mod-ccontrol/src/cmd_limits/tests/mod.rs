@@ -319,6 +319,7 @@ async fn ipinfo_counts_connected_clients_and_whole_groups() {
         host: "n.example".to_owned(),
         account: None,
         realname: String::new(),
+        server: None,
     };
     let tables = f.store().snapshot().clone();
     let net = f.ctx().net();

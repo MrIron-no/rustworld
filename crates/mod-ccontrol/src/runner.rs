@@ -618,6 +618,7 @@ msgchan = "#opers"
                 host: "192.0.2.7".to_owned(),
                 account: None,
                 realname: "x".to_owned(),
+                server: None,
             },
         }
     }
@@ -1039,6 +1040,7 @@ msgchan = "#opers"
             host: "192.0.2.7".to_owned(),
             account: None,
             realname: "x".to_owned(),
+            server: None,
         };
         let asked = tokio::time::Instant::now();
         runner

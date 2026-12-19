@@ -2101,6 +2101,7 @@ fn check(key: u64, nick: &str, ident: &str, ip: &str) -> RegCheck {
         host: ip.to_owned(),
         account: None,
         realname: "x".to_owned(),
+        server: None,
     }
 }
 

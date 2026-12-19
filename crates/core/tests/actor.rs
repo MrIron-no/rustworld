@@ -1155,6 +1155,7 @@ async fn query_goes_to_first_query_answer_module_else_fails_open() {
         host: "h.example".into(),
         account: Some("acc".into()),
         realname: "Alice A".into(),
+        server: Some(DEFAULT_OWNER.server),
     };
     assert!(has_event(&tag_q, |e| *e
         == NetEvent::RegCheck {

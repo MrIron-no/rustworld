@@ -19,7 +19,10 @@ impl Actor {
                 Ok(check) => (
                     Some(NetEvent::RegCheck {
                         query: query.id,
-                        check,
+                        check: RegCheck {
+                            server: Some(query.from.server),
+                            ..check
+                        },
                     }),
                     true,
                 ),

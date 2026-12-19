@@ -12,6 +12,8 @@
 
 use std::net::IpAddr;
 
+use rustworld_mesh::ServerId;
+
 /// One registration check: the client ircu3 asks about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegCheck {
@@ -29,6 +31,9 @@ pub struct RegCheck {
     pub account: Option<String>,
     /// The real name ("gecos"); may be empty and may contain spaces.
     pub realname: String,
+    /// The server that asks: the one the client is connecting to. `None` when unknown ([`RegCheck::parse`] leaves it
+    /// unset; the core fills it in from the query before delivering the check).
+    pub server: Option<ServerId>,
 }
 
 /// Why a check line could not be parsed. Carries no part of the line: it may hold user data.
@@ -94,6 +99,7 @@ impl RegCheck {
             host: host.to_owned(),
             account: (account != "*").then(|| account.to_owned()),
             realname: realname.to_owned(),
+            server: None,
         })
     }
 }
@@ -154,6 +160,7 @@ mod tests {
                 host: "host.example".into(),
                 account: Some("acc".into()),
                 realname: "Alice in Wonderland".into(),
+                server: None,
             }
         );
     }

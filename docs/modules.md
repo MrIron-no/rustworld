@@ -614,7 +614,8 @@ network config. Other kinds (`verify`, or a `custom` query template) are not par
 delivers the question to the **first running module, in load order, granted `query.answer`**, already parsed:
 
 - `NetEvent::RegCheck { query, check }`: `check` is a `RegCheck` with `key`, `nick`, `ident`, `ip` (an `IpAddr`),
-  `host`, `account` (`None` when the client has not authenticated) and `realname` (may be empty or contain spaces).
+  `host`, `account` (`None` when the client has not authenticated), `realname` (may be empty or contain spaces) and
+  `server` (the server the client is connecting to, the one that asks).
 - `NetEvent::RegCheckDone { key, disconnect }`: the check of client `key` ended (`disconnect` = the client was
   disconnected). It needs no answer; use it to drop per-client state.
 
