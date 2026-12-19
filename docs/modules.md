@@ -1157,11 +1157,9 @@ to turn it into one.)
    under `crates/`.
 2. Add it to `[workspace.dependencies]` in the root `Cargo.toml`
    (`rustworld-mod-<name> = { path = "crates/mod-<name>" }`) and to `crates/rustworld/Cargo.toml`.
-3. Register the factory in `crates/rustworld/src/run.rs`, in `run`, next to the others:
+3. Register the factory in `crates/rustworld/src/modules.rs`, in `builtin_registry`, next to the others:
 
    ```rust
-   let mut registry = Registry::new();
-   registry.register(rustworld_mod_debug::KIND, rustworld_mod_debug::factory);
    registry.register(rustworld_mod_s3test::KIND, rustworld_mod_s3test::factory);
    registry.register(rustworld_mod_echo::KIND, rustworld_mod_echo::factory); // new
    ```
@@ -1171,6 +1169,9 @@ to turn it into one.)
 
 A kind name that is not registered fails the load of its instances. `Registry::register` returns the factory it
 replaced, so registering two kinds under one name silently overwrites; keep the names unique.
+
+A module whose code must stay out of this repository is built into its own binary instead; see
+[private-modules.md](private-modules.md).
 
 ## `rustworld-util`
 

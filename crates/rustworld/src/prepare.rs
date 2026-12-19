@@ -73,22 +73,7 @@ fn metrics_end_error(
     }
 }
 
-/// The modules compiled into the binary, by kind.
-pub fn registry() -> Registry {
-    let mut registry = Registry::new();
-    registry.register(rustworld_mod_debug::KIND, rustworld_mod_debug::factory);
-    registry.register(rustworld_mod_s3test::KIND, rustworld_mod_s3test::factory);
-    registry.register(
-        rustworld_mod_ccontrol::KIND,
-        rustworld_mod_ccontrol::factory,
-    );
-    registry.register(rustworld_mod_cloner::KIND, rustworld_mod_cloner::factory);
-    registry.register(
-        rustworld_mod_dronescan::KIND,
-        rustworld_mod_dronescan::factory,
-    );
-    registry
-}
+pub use crate::modules::registry;
 
 /// What the daemon builds from its config before anything touches the network: steps 2 to 6 of the module docs.
 pub struct Prepared {

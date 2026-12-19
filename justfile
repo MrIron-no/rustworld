@@ -7,6 +7,8 @@ confdir := env_var_or_default("CONFDIR", "/etc/rustworld")
 statedir := env_var_or_default("STATEDIR", "/var/lib/rustworld")
 unitdir := env_var_or_default("UNITDIR", "/etc/systemd/system")
 service_user := env_var_or_default("SERVICE_USER", "rustworld")
+# The binary to install: a private build's (docs/private-modules.md) in place of this repository's.
+bin := env_var_or_default("BIN", "target/release/rustworld")
 
 # Run it as yourself, not as root: `just install` only copies what it built.
 # Build the release binary (target/release/rustworld).
@@ -20,7 +22,7 @@ build:
 install:
     #!/usr/bin/env bash
     set -euo pipefail
-    bin=target/release/rustworld
+    bin="{{bin}}"
     if [ ! -x "$bin" ]; then
         echo "error: $bin not found: run \`just build\` first (as yourself, not as root)" >&2
         exit 1

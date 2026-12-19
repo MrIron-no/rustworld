@@ -101,6 +101,7 @@ just db-up     # PostgreSQL for the database tests (see docs/testing.md)
 |---|---|
 | [INSTALL.md](INSTALL.md) | Installing: build, configure, get the grant, run, verify, upgrade |
 | [docs/modules.md](docs/modules.md) | Writing a module |
+| [docs/private-modules.md](docs/private-modules.md) | Building a binary with modules kept in a private repository |
 | [docs/config.md](docs/config.md) | Every config key, defaults and validation |
 | [docs/operating.md](docs/operating.md) | Running, signals, joining an ircu3 network, and the index of the operating documents below |
 | [docs/api.md](docs/api.md) | `rustworld ctl` and the HTTP API |

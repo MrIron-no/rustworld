@@ -59,8 +59,9 @@ you:
 key (step 3) are yours to add. Run the same two commands after `git pull` to update: the config is kept, and the
 install says how to move a running daemon to the new binary. `PREFIX`, `CONFDIR`, `STATEDIR`, `UNITDIR` and
 `SERVICE_USER` change the paths (`sudo PREFIX=/opt/rustworld just install`). `DESTDIR` stages the tree for a package,
-with no user, no chown and no systemd. `just uninstall` removes the binary and the unit and keeps the config, the state
-and the user.
+with no user, no chown and no systemd. `BIN` installs another build of the binary, such as one with private modules
+([docs/private-modules.md](docs/private-modules.md)). `just uninstall` removes the binary and the unit and keeps the
+config, the state and the user.
 
 Without `just`, by hand:
 
