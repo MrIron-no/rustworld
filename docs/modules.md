@@ -585,6 +585,7 @@ except the methods marked `async`.
 | `metrics()` | Register counters, gauges and histograms exported to Prometheus; see [Metrics](#metrics) |
 | `db_status()` | Health of every pool; empty unless you have `control` |
 | `control()` | Core control; `None` unless you have `control` |
+| `reload_own_config()` | Re-read this instance's config file and apply it with `reload_config`; no grant needed. See [Config reload](#config-reload) |
 
 ### Replying to messages
 
@@ -1049,6 +1050,11 @@ removed before your router runs.
 only if it is valid; return an error to leave the old config in force. Settings that cannot change live (a nick,
 presence) should be documented as taking effect on `reload` (unload and load). mod.debug applies `permit_user` live
 and the rest on reload.
+
+A module can ask for its own file to be read again, as a REHASH command would: `ctx.reload_own_config()` does what
+`rustworld ctl reload-config <instance>` does and needs no `control` grant. It returns at once; `reload_config` is
+called later in the module's own task, so do not wait for it in the handler that asked. The core logs the result on
+`rustworld::core` (INFO, or WARN when the file cannot be read or `reload_config` refuses it).
 
 ## Example: an echo module
 

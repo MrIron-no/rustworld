@@ -221,6 +221,9 @@ impl Module for Probe {
                         record(&self.tag, Seen::Submitted(id));
                     }
                 }
+                ("reload_own_on_ready", _) if ready => {
+                    ctx.reload_own_config().unwrap();
+                }
                 ("goodbye", NetEvent::Shutdown { .. }) => {
                     ctx.submit(notice("goodbye"))?;
                 }
@@ -1362,6 +1365,23 @@ async fn link_lost_is_delivered_and_relink_gives_ready_again() {
             .filter(|e| matches!(e, NetEvent::Ready))
             .count()
             == 2
+    })
+    .await;
+}
+
+/// A module asks for its own config file to be read again (no `control` grant): the core re-reads it and the module's
+/// `reload_config` gets the new table, in the module's own task, after the handler that asked has returned.
+#[tokio::test]
+async fn a_module_reloads_its_own_config() {
+    let (m, tag) = module("a", &[], "reload_own_on_ready");
+    let (_core, fake, path) = start(&[m]);
+    let file = path.parent().unwrap().join("a.toml");
+    let mut table: toml::Table = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    table.insert("value".into(), 7.into());
+    std::fs::write(&file, toml::to_string(&table).unwrap()).unwrap();
+    fake.link();
+    until("reloaded", || {
+        seen(&tag).iter().any(|s| matches!(s, Seen::Reloaded(7)))
     })
     .await;
 }

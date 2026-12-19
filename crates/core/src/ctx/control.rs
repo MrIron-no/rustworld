@@ -75,6 +75,27 @@ impl CoreControl {
 }
 
 impl Ctx {
+    /// Asks the core to re-read this instance's config file and apply it with [`crate::Module::reload_config`], as
+    /// `rustworld ctl reload-config <instance>` does. Needs no `control` grant: it touches nothing but this instance.
+    ///
+    /// It returns at once. `reload_config` runs later in the module's own task, between two deliveries, so a module
+    /// must not wait for it while handling one. The result is logged on `rustworld::core` (INFO, or WARN when the file
+    /// cannot be read or `reload_config` refuses it); the module sees its new settings in `reload_config` itself.
+    pub fn reload_own_config(&self) -> Result<(), ControlError> {
+        let parts = &self.inner.parts;
+        parts
+            .host
+            .try_send(HostRequest::Control {
+                instance: parts.instance.clone(),
+                generation: parts.generation,
+                request: ControlRequest::ReloadOwnConfig,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => ControlError::HostBusy,
+                mpsc::error::TrySendError::Closed(_) => ControlError::HostGone,
+            })
+    }
+
     /// Core control (module list, status, shutdown, rehash); `None` unless the module's config grants `control`.
     pub fn control(&self) -> Option<CoreControl> {
         let parts = &self.inner.parts;
@@ -133,7 +154,7 @@ mod tests {
                     ControlRequest::Rehash { reply } => {
                         let _ = reply.send(Err("bad config".into()));
                     }
-                    ControlRequest::Shutdown { .. } => {}
+                    ControlRequest::Shutdown { .. } | ControlRequest::ReloadOwnConfig => {}
                     ControlRequest::Status { reply } => {
                         let _ = reply.send(CoreStatus {
                             member: "rw.test".into(),

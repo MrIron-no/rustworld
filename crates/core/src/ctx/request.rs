@@ -446,6 +446,11 @@ pub enum ControlRequest {
         /// `Err(reason)` when the reload failed.
         reply: oneshot::Sender<Result<(), String>>,
     },
+    /// Re-read the requesting instance's own config file and apply it with its `reload_config` (as
+    /// [`crate::CoreHandle::reload_config`]). Needs no `control` grant: see [`Ctx::reload_own_config`].
+    ///
+    /// [`Ctx::reload_own_config`]: crate::Ctx::reload_own_config
+    ReloadOwnConfig,
     /// Core status: member, link, state sequence number, final frontier, uptime and modules (as
     /// [`crate::CoreHandle::status`]).
     Status {

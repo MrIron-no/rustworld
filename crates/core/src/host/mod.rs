@@ -308,6 +308,8 @@ pub enum HostEffect {
     Shutdown(String),
     /// Reload the core config, logging config and every module's config file; answer on the sender.
     Rehash(oneshot::Sender<Result<(), String>>),
+    /// Re-read this instance's config file and apply it with its `reload_config`; the result is logged.
+    ReloadConfig(String),
     /// Answer the core status (core control) on the sender; only the actor knows the link state and state sequence number.
     Status(oneshot::Sender<CoreStatus>),
     /// Run a temporary pseudo-user for the instance (see [`crate::temp_pseudo`]), with its grant.

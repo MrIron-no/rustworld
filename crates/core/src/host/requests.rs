@@ -396,6 +396,11 @@ impl ModuleHost {
     fn control(&mut self, idx: usize, request: ControlRequest) -> Option<HostEffect> {
         let slot = &self.slots[idx];
         let instance = slot.instance.as_str();
+        // A module's own config file is its own business: no grant needed.
+        if matches!(request, ControlRequest::ReloadOwnConfig) {
+            tracing::info!(target: TARGET, instance, "config reload requested by the module");
+            return Some(HostEffect::ReloadConfig(instance.to_owned()));
+        }
         if !slot.control {
             tracing::warn!(target: TARGET, instance, ?request, "control request refused: not granted");
             return None;
@@ -414,6 +419,7 @@ impl ModuleHost {
                 Some(HostEffect::Rehash(reply))
             }
             ControlRequest::Status { reply } => Some(HostEffect::Status(reply)),
+            ControlRequest::ReloadOwnConfig => None,
         }
     }
 }

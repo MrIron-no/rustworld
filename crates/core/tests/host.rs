@@ -777,6 +777,21 @@ async fn reload_config_runs_in_place() {
     ));
 }
 
+/// A module without the `control` grant may ask for its own config file to be read again; the host passes it on to
+/// the actor as an effect naming the instance.
+#[tokio::test]
+async fn a_module_reloads_its_own_config_without_control() {
+    let mut h = host();
+    let (_rx, ctx) = load(&mut h, entry("a"), table("own/a", "normal", "all", 0)).await;
+    assert!(ctx.control().is_none());
+    ctx.reload_own_config().unwrap();
+    let effects = pump(&mut h);
+    assert!(
+        matches!(&effects[..], [HostEffect::ReloadConfig(i)] if i == "a"),
+        "{effects:?}"
+    );
+}
+
 /// Unload sends the module a shutdown and leaves its final status visible.
 #[tokio::test]
 async fn unload_sends_shutdown_and_keeps_status() {

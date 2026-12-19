@@ -62,6 +62,8 @@ struct Recorded {
     /// Kept whole, so the load stays busy until they are taken.
     temps: Vec<TempRequest>,
     shutdowns: Vec<String>,
+    /// Calls of [`Ctx::reload_own_config`].
+    config_reloads: u32,
     asks: Vec<Action>,
     answers: Option<Scripted>,
     /// Every question's reply channel, kept open as the core keeps an unanswered one.
@@ -158,6 +160,12 @@ impl HostLog {
     pub async fn take_shutdowns(&self) -> Vec<String> {
         Self::settle().await;
         std::mem::take(&mut self.lock().shutdowns)
+    }
+
+    /// How many times [`Ctx::reload_own_config`] was called since the last call.
+    pub async fn take_config_reloads(&self) -> u32 {
+        Self::settle().await;
+        std::mem::take(&mut self.lock().config_reloads)
     }
 }
 
@@ -300,6 +308,10 @@ impl Ctx {
                         request: ControlRequest::Shutdown { reason },
                         ..
                     } => recorded.lock().shutdowns.push(reason),
+                    HostRequest::Control {
+                        request: ControlRequest::ReloadOwnConfig,
+                        ..
+                    } => recorded.lock().config_reloads += 1,
                     _ => {}
                 }
             }
@@ -464,6 +476,10 @@ mod tests {
         assert_eq!(log.take_temps().await, []);
         ctx.control().unwrap().shutdown("maintenance").unwrap();
         assert_eq!(log.take_shutdowns().await, ["maintenance"]);
+        ctx.reload_own_config().unwrap();
+        ctx.reload_own_config().unwrap();
+        assert_eq!(log.take_config_reloads().await, 2);
+        assert_eq!(log.take_config_reloads().await, 0);
         assert!(log.take_shutdowns().await.is_empty());
     }
 }

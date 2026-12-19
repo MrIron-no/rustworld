@@ -130,6 +130,21 @@ impl Actor {
                 HostEffect::Status(reply) => {
                     let _ = reply.send(self.status());
                 }
+                HostEffect::ReloadConfig(instance) => {
+                    // On its own task: the module's `reload_config` runs in the module's task, which may be the one
+                    // that asked.
+                    let handle = self.handle.clone();
+                    tokio::spawn(async move {
+                        match handle.reload_config(&instance).await {
+                            Ok(()) => {
+                                tracing::info!(target: TARGET, instance = %instance, "module config reloaded")
+                            }
+                            Err(e) => {
+                                tracing::warn!(target: TARGET, instance = %instance, "module config reload failed: {e}")
+                            }
+                        }
+                    });
+                }
                 HostEffect::Rehash(reply) => {
                     let handle = self.handle.clone();
                     tokio::spawn(async move {
