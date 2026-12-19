@@ -44,7 +44,8 @@
 //! - while stale, no delta, signal, `Resync` or pool event is offered to it (applied on an inconsistent base they would only make
 //!   it worse); they are skipped, counted in [`ModuleStatus::skipped`] and not in [`ModuleStatus::dropped`]. The
 //!   latest signal lost or skipped is kept as the slot's **pending signal**. Directed events are still offered (and,
-//!   if they do not fit, counted in `dropped` and lost, without making the module stale);
+//!   if they do not fit, counted in `dropped` and lost, without making the module stale; a `Timer` alone waits for
+//!   room instead, in its own task);
 //! - as soon as its inbox has room for both the `Resync` and the pending signal (if any), checked at the start of
 //!   every [`ModuleHost::deliver`] and [`ModuleHost::deliver_to`] call and in [`ModuleHost::reap`], it receives
 //!   [`NetEvent::Resync`] carrying the **current** snapshot ([`HostDeps::snapshot`]) and its sequence number

@@ -435,8 +435,9 @@ full:
   latest missed link signal** (`Ready` or `LinkLost`). Deltas already contained in that snapshot (those whose `seq` is
   at or below the `Resync`'s) are skipped; later ones apply on top of it. `resyncs` counts these recoveries.
 - A lost **directed** event (`Message`, `RegCheck`, `RegCheckDone`, `ActionOutcome`, `PacedDone`, `TempDone`, `PoolUser`,
-  `Timer`, `DbNotify`, `Custom`) is counted in `dropped` and is gone for good; it does not make you stale. A lost `LogRecord` is
-  counted in `log_dropped` instead (see [Logging](#logging)).
+  `DbNotify`, `Custom`) is counted in `dropped` and is gone for good; it does not make you stale. A lost `LogRecord` is
+  counted in `log_dropped` instead (see [Logging](#logging)). A `Timer` is never lost: one that fires on a full inbox
+  waits for room and is delivered after what is already queued.
 - An inbox that stays full for 5 s unloads the module (`inbox overflow`).
 
 Take `dropped`, `resyncs` and `skipped` from `rustworld ctl modules`; the mod.debug `STATUS` line shows `dropped` and `resyncs`.
@@ -704,6 +705,8 @@ In tests, the host of `Ctx::new_for_test_answering` answers a lookup `Unavailabl
 
 `set_timer(after)` returns an id and later delivers `NetEvent::Timer { id }`. Delays longer than 365 days are clamped
 to 365 days (`MAX_TIMER`). A full host queue is `SubmitError::Busy`, and then the timer will never fire: handle it.
+Once set, a timer is delivered even when it fires while your inbox is full: it waits for room (and for no longer than
+the module is loaded). Cancelling or replacing it before it is delivered still stops it.
 Timers survive a hot upgrade (see below).
 
 ### Paced submission

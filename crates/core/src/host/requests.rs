@@ -258,22 +258,21 @@ impl ModuleHost {
             return;
         };
         slot.timers.retain(|_, t| !t.task.is_finished());
-        let dropped = Arc::clone(&slot.dropped);
         let now = Instant::now();
         // Cannot overflow with `after` clamped; should it ever, the timer fires at once rather than panic the actor.
         let deadline = now.checked_add(after).unwrap_or(now);
-        let owner = slot.instance.clone();
         let task = tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
-            let d = Delivery {
+            // A timer is never dropped: with the inbox full it waits for room (the snapshot read once it has it).
+            // The wait ends when the module goes (the inbox closes) or the timer is cancelled or replaced (aborted).
+            let Ok(permit) = tx.reserve().await else {
+                return;
+            };
+            permit.send(Delivery {
                 event: NetEvent::Timer { id },
                 snapshot: read_snapshot(&snapshot),
                 seq: None,
-            };
-            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(d) {
-                dropped.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(target: TARGET, instance = %owner, id, "timer dropped: inbox full");
-            }
+            });
         });
         let timer = Timer {
             task: task.abort_handle(),

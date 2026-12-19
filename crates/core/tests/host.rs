@@ -1911,3 +1911,30 @@ async fn pseudo_presence_without_the_pseudo_grant_is_refused() {
     assert!(matches!(next(&mut rx).await, Seen::Init { .. }));
     assert!(matches!(h.presence("a"), Some(Presence::Pseudo { .. })));
 }
+
+/// A timer that fires while the inbox is full is not dropped: it waits for room and comes after what was queued.
+#[tokio::test]
+async fn a_timer_firing_on_a_full_inbox_waits_for_room() {
+    let latest = Latest::new();
+    let mut h = latest.host();
+    let mut e = entry("a");
+    e.settings.inbox = Some(2);
+    let tag = "timer-full/a";
+    let gate = gate(tag);
+    let (mut rx, ctx) = load(&mut h, e, table(tag, "step", "all", 0)).await;
+    let s1 = latest.store(State::new(), 1);
+    h.deliver(delivery_at(connected(1), &s1, 1));
+    settle().await; // The module takes connected(1) and waits at its gate.
+    h.deliver(delivery_at(connected(2), &s1, 1));
+    h.deliver(delivery_at(connected(3), &s1, 1));
+    assert_eq!(h.status()[0].inbox_len, 2, "the inbox is full");
+    let id = ctx.set_timer(Duration::from_millis(1)).unwrap();
+    pump(&mut h);
+    tokio::time::sleep(Duration::from_millis(50)).await; // It fires on the full inbox.
+    gate.add_permits(4);
+    assert_eq!(next_delivered(&mut rx).await.0, connected(1));
+    assert_eq!(next_delivered(&mut rx).await.0, connected(2));
+    assert_eq!(next_delivered(&mut rx).await.0, connected(3));
+    assert_eq!(next_delivered(&mut rx).await.0, NetEvent::Timer { id });
+    assert_eq!(h.status()[0].dropped, 0);
+}
