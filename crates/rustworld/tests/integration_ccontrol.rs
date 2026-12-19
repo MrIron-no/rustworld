@@ -1106,7 +1106,7 @@ async fn a_tracked_member_that_splits_is_reported_and_listed_by_checknet() {
             ..Stamp::ZERO
         },
     );
-    env.fake.push_live(split, vec![]);
+    env.fake.push_live(env.fake.with_own_users(split), vec![]);
     // A split is not logged (ccontrol.cc:1137-1160); wait for it to be recorded.
     for _ in 0..4_000 {
         if env
@@ -1136,8 +1136,11 @@ async fn a_tracked_member_that_splits_is_reported_and_listed_by_checknet() {
     );
 
     // It links again.
-    env.fake
-        .push_live(base().netconfig(netconfig()).build(), vec![]);
+    env.fake.push_live(
+        env.fake
+            .with_own_users(base().netconfig(netconfig()).build()),
+        vec![],
+    );
     until_secs(20, "last_linked", || true).await;
     for _ in 0..4_000 {
         if env
@@ -1286,7 +1289,7 @@ async fn a_server_tracked_without_reports_splits_silently() {
             ..Stamp::ZERO
         },
     );
-    env.fake.push_live(split, vec![]);
+    env.fake.push_live(env.fake.with_own_users(split), vec![]);
     // Its missing reports are off: CHECKNET leaves it out too.
     let net = env.alice("CHECKNET").await;
     assert!(
@@ -1318,7 +1321,8 @@ async fn a_user_removed_by_a_rewind_is_unknown_to_whois_and_nothing_else_happens
     let with_ghost = base()
         .user(5, "ghost", "g", "g.example", "10.0.0.5")
         .build();
-    env.fake.push_live(with_ghost, vec![]);
+    env.fake
+        .push_live(env.fake.with_own_users(with_ghost), vec![]);
     let who = env.alice("WHOIS ghost").await;
     assert!(who[0].starts_with("ghost is ghost!g@g.example"), "{who:?}");
 
@@ -1329,7 +1333,8 @@ async fn a_user_removed_by_a_rewind_is_unknown_to_whois_and_nothing_else_happens
     let corrected = base()
         .user(6, "phantom", "p", "p.example", "10.0.0.6")
         .build();
-    env.fake.push_rewind(corrected, vec![]);
+    env.fake
+        .push_rewind(env.fake.with_own_users(corrected), vec![]);
     assert_eq!(
         env.alice("WHOIS ghost").await,
         ["Unable to find nick: ghost"]
@@ -1501,7 +1506,7 @@ fn connect(env: &Env, session: u128, nick: &str, account: &str) {
         .build();
     state.users.extend(extra.users);
     state.nicks.extend(extra.nicks);
-    env.fake.push_live(state, vec![]);
+    env.fake.push_live(env.fake.with_own_users(state), vec![]);
 }
 
 /// The operator grant of `session` in the fake's state.

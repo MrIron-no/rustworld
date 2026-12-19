@@ -107,8 +107,11 @@ Rules:
   a `+o` pseudo-user is shown as an IRC operator but has no operator privilege.
 - Stealth names are matched case-insensitively (rfc1459 casefold) and each name may belong to only one instance;
   duplicates are a config error.
-- If the nick is taken at introduce time the core retries as `<nick>_`. A changed `nick` in config takes effect on
-  module **reload** (unload quits the pseudo-user, load introduces a new one), not on `reload-config`.
+- If the nick is taken at introduce time the core retries as `<nick>_`. A pseudo-user killed while the link is up
+  (a KILL, or a nick collision lost to an older user) is introduced again with a new session, as ircu2 services do,
+  with a WARN on `rustworld::presence`: `ctx.my_pseudo()` is `None` until the new one is introduced, and its channels
+  are joined again. A nick still held by the collision's winner gives `<nick>_`. A changed `nick` in config takes
+  effect on module **reload** (unload quits the pseudo-user, load introduces a new one), not on `reload-config`.
 - The introduction does not wait for `init`: a module's `init` may still be running when its pseudo-user is
   introduced. Messages to the pseudo-user meanwhile queue in the inbox and are handled once `init` returns, and API
   routes that forward requests to the module task are safe for the same reason. Lines logged during `init` with

@@ -776,6 +776,7 @@ fn decode_caps_the_counts_and_the_action_seq() {
         introduced: false,
         collisions: 0,
         joins_pending: false,
+        seen: false,
     };
 
     let mut blob = empty_blob();
@@ -942,6 +943,7 @@ async fn orphan_pseudo_of_a_removed_module_is_quit() {
             introduced: true,
             collisions: 0,
             joins_pending: false,
+            seen: false,
         },
     );
     let (b, tag_b) = module("b", &[]);

@@ -297,6 +297,25 @@ impl FakeControl {
         self.shared.lock().user_opmodes.clone()
     }
 
+    /// `state` with this member's pseudo-users ([`Self::pseudo_users`]) as they are in the current state, without
+    /// their channels: for a test that pushes a whole new state standing for changes elsewhere on the network. The
+    /// core takes a pseudo-user missing from a pushed state for a killed one and introduces it again.
+    pub fn with_own_users(&self, mut state: State) -> State {
+        let inner = self.shared.lock();
+        for session in &inner.pseudo {
+            if state.users.contains_key(session) {
+                continue;
+            }
+            if let Some(user) = inner.state.users.get(session) {
+                let mut user = user.clone();
+                user.channels.clear();
+                state.nicks.insert(casefold_rfc1459(&user.nick), *session);
+                state.users.insert(*session, user);
+            }
+        }
+        state
+    }
+
     /// The current state: the last one sent (`State::new()` until the first `push_live`, `push_rewind`, `snapshot`
     /// or applied act).
     pub fn state(&self) -> Arc<State> {

@@ -161,6 +161,12 @@ pub struct PseudoState {
     /// joined as usual.
     #[serde(default)]
     pub joins_pending: bool,
+    /// The user of `session` has been in the state since the session was assigned (or since the link came back).
+    /// A pseudo-user that was seen and is then gone from the state while the link is up was killed (a KILL or a nick
+    /// collision): [`PresenceRouter::on_state`] introduces it again. Not set by a confirmation alone, which can come
+    /// before the user is in the state.
+    #[serde(default)]
+    pub seen: bool,
 }
 
 /// Pseudo table for handover: instance → pseudo state.
@@ -334,6 +340,7 @@ impl PresenceRouter {
                         introduced: false,
                         collisions: 0,
                         joins_pending: false,
+                        seen: false,
                     },
                 };
                 if let Some(s) = state.session {
@@ -480,6 +487,7 @@ impl PresenceRouter {
             // change applies on module reload; after a collision retry the live nick is `<nick>_`). See module docs.
             if let Some(session) = p.session.filter(|s| state.users.contains_key(s)) {
                 p.introduced = true;
+                p.seen = true;
                 p.joins_pending = false;
                 for channel in &p.spec.channels {
                     let member = state
@@ -495,6 +503,7 @@ impl PresenceRouter {
             }
             p.collisions = 0;
             p.introduced = false;
+            p.seen = false;
             steps.push(PresenceStep::NeedSession(instance.clone()));
         }
         steps
@@ -511,6 +520,7 @@ impl PresenceRouter {
             self.sessions.remove(&old);
         }
         p.introduced = false;
+        p.seen = false;
         p.joins_pending = !p.spec.channels.is_empty();
         self.sessions.insert(session, instance.to_owned());
 
@@ -608,6 +618,7 @@ impl PresenceRouter {
             Outcome::Refused(reason) => {
                 p.session = None;
                 p.introduced = false;
+                p.seen = false;
                 p.joins_pending = false;
                 self.sessions.remove(&session);
                 let collision = reason.to_lowercase().contains("nick");
@@ -635,37 +646,64 @@ impl PresenceRouter {
             && let Some(s) = p.session.take()
         {
             p.introduced = false;
+            p.seen = false;
             p.joins_pending = false;
             self.sessions.remove(&s);
         }
     }
 
-    /// A new state: marks introduced every pseudo-user whose session is now a user in `state`, and returns a
-    /// `Submit(Join)` for each configured channel of every pseudo-user with joins pending whose session is now a user in
-    /// `state` and not yet a member of the channel. The joins are then no longer pending.
+    /// A new state, while the link is up:
+    ///
+    /// - marks introduced (and seen) every pseudo-user whose session is now a user in `state`;
+    /// - returns a `Submit(Join)` for each configured channel of every pseudo-user with joins pending whose session is
+    ///   now a user in `state` and not yet a member of the channel; the joins are then no longer pending;
+    /// - a pseudo-user that was seen and is no longer a user in `state` was killed (a KILL, or a nick collision lost
+    ///   to an older user): its session is forgotten and it is introduced again, as ircu2 services do. Returns
+    ///   `SetPseudo(None)` then `NeedSession`; the nick rule is the usual one, so a nick still held by the winner of
+    ///   a collision is refused and retried as `<nick>_`.
     pub fn on_state(&mut self, state: &State) -> Vec<PresenceStep> {
-        // Called after every stored state: skip the walk when nothing is pending. An empty `Vec` does not allocate.
-        if !self
-            .pseudos
-            .values()
-            .any(|p| p.joins_pending || (!p.introduced && p.session.is_some()))
-        {
+        // Called after every stored state: skip the walk when nothing is pending or watched. An empty `Vec` does not
+        // allocate.
+        if !self.pseudos.values().any(|p| {
+            p.joins_pending
+                || (!p.seen && p.session.is_some())
+                || p.session.is_some_and(|s| !state.users.contains_key(&s))
+        }) {
             return Vec::new();
         }
         let mut steps = Vec::new();
         for (instance, p) in &mut self.pseudos {
-            // The state is the truth: a user that arrived is introduced, whether or not its introduce was confirmed.
-            if !p.introduced && p.session.is_some_and(|s| state.users.contains_key(&s)) {
-                p.introduced = true;
+            let present = p.session.is_some_and(|s| state.users.contains_key(&s));
+            if p.seen && !present {
+                if let Some(old) = p.session.take() {
+                    self.sessions.remove(&old);
+                    tracing::warn!(
+                        target: TARGET,
+                        instance = %instance,
+                        session = %old.0,
+                        "pseudo-user of {instance} is gone from the network (killed or collided); introducing it again"
+                    );
+                }
+                p.introduced = false;
+                p.seen = false;
+                p.joins_pending = false;
                 p.collisions = 0;
+                steps.push(PresenceStep::SetPseudo(instance.clone(), None));
+                steps.push(PresenceStep::NeedSession(instance.clone()));
+                continue;
+            }
+            // The state is the truth: a user that arrived is introduced, whether or not its introduce was confirmed.
+            if present {
+                if !p.introduced {
+                    p.collisions = 0;
+                }
+                p.introduced = true;
+                p.seen = true;
             }
             // The trigger is the session being a user in the state, not `introduced`: a confirmation says a peer has
             // the event, not that it applied, and an introduce whose confirmation comes after the outcome deadline
             // reports a time-out though its user arrives. The state is the truth.
-            let Some(session) = p
-                .session
-                .filter(|s| p.joins_pending && state.users.contains_key(s))
-            else {
+            let Some(session) = p.session.filter(|_| p.joins_pending && present) else {
                 continue;
             };
             p.joins_pending = false;
@@ -689,6 +727,7 @@ impl PresenceRouter {
         let mut steps = Vec::new();
         for (instance, p) in &mut self.pseudos {
             p.introduced = false;
+            p.seen = false;
             if p.session.is_some() {
                 steps.push(PresenceStep::SetPseudo(instance.clone(), None));
             }
@@ -1383,6 +1422,7 @@ mod tests {
             introduced: true,
             collisions: 0,
             joins_pending: false,
+            seen: false,
         };
         let mut snap = PresenceSnapshot::default();
         snap.pseudos.insert("kept".into(), saved(Some(sid(1))));
@@ -1421,6 +1461,7 @@ mod tests {
                 introduced: false,
                 collisions: 0,
                 joins_pending: false,
+                seen: false,
             },
         );
         let mut p = PresenceRouter::new(ME);
@@ -1453,6 +1494,7 @@ mod tests {
             introduced: true,
             collisions: 0,
             joins_pending: false,
+            seen: false,
         }
     }
 
@@ -1653,6 +1695,85 @@ mod tests {
         assert!(p.on_ready(&empty()).is_empty());
         assert!(p.session_assigned("x", sid(2)).is_empty());
         assert!(!p.snapshot().pseudos.contains_key("x"));
+    }
+
+    /// A pseudo-user killed while the link is up (gone from the state after it was seen) is introduced again,
+    /// as ircu2 services do: the module's own pseudo-user is unset, a new session is asked for, and its channels are
+    /// joined again once the new user is in the state.
+    #[test]
+    fn a_killed_pseudo_user_is_introduced_again() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("x", &pseudo("X", "+i", &["#a"])).unwrap();
+        ready(&mut p, &empty(), 1);
+        assert_eq!(joins(&p.on_state(&with_user(1))), vec!["#a".to_owned()]);
+        assert_eq!(
+            p.on_state(&empty()),
+            vec![
+                PresenceStep::SetPseudo("x".into(), None),
+                PresenceStep::NeedSession("x".into()),
+            ]
+        );
+        assert_eq!(p.pseudo_session("x"), None);
+        // Nothing more until the new session is assigned.
+        assert!(p.on_state(&empty()).is_empty());
+        // The configured nick first (the collision count starts over), then the channels.
+        assert_eq!(
+            introduce_nick(&p.session_assigned("x", sid(2))),
+            vec![("X".to_owned(), sid(2))]
+        );
+        assert_eq!(joins(&p.on_state(&with_user(2))), vec!["#a".to_owned()]);
+    }
+
+    /// A confirmation can come before the user is in the state: a pseudo-user never seen is not taken for killed.
+    #[test]
+    fn a_confirmed_pseudo_user_not_yet_in_the_state_is_not_killed() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("x", &pseudo("X", "+i", &[])).unwrap();
+        ready(&mut p, &empty(), 1);
+        p.on_outcome("x", &PresenceAction::Introduce(sid(1)), &Outcome::Confirmed);
+        assert!(p.on_state(&empty()).is_empty());
+        assert_eq!(p.pseudo_session("x"), Some(sid(1)));
+    }
+
+    /// After a link loss the next `on_ready` decides; a missing user is not a kill, and a quit is not either.
+    #[test]
+    fn a_lost_link_or_a_quit_is_not_a_kill() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("x", &pseudo("X", "+i", &[])).unwrap();
+        p.register("y", &pseudo("Y", "+i", &[])).unwrap();
+        ready(&mut p, &empty(), 1); // x=1, y=2
+        let both = StateBuilder::new()
+            .user(1, "X", "svc", "h", "0")
+            .user(2, "Y", "svc", "h", "0")
+            .build();
+        assert!(p.on_state(&both).is_empty());
+        p.on_quit("y");
+        let only_x = StateBuilder::new().user(1, "X", "svc", "h", "0").build();
+        assert!(p.on_state(&only_x).is_empty());
+        p.on_lost();
+        assert!(p.on_state(&empty()).is_empty());
+        assert_eq!(p.pseudo_session("x"), Some(sid(1)));
+    }
+
+    /// A pseudo-user restored by a hot upgrade is seen again by `on_ready`, so a later kill is noticed.
+    #[test]
+    fn a_restored_pseudo_user_is_watched_after_ready() {
+        let mut snap = PresenceSnapshot::default();
+        snap.pseudos.insert("x".into(), saved_state(7));
+        let mut p = PresenceRouter::new(ME);
+        p.restore(snap);
+        p.register("x", &pseudo("X", "+i", &[])).unwrap();
+        let state = StateBuilder::new()
+            .user(7, "X", "svc", "services.example", "127.0.0.1")
+            .build();
+        p.on_ready(&state);
+        assert_eq!(
+            p.on_state(&empty()),
+            vec![
+                PresenceStep::SetPseudo("x".into(), None),
+                PresenceStep::NeedSession("x".into()),
+            ]
+        );
     }
 
     /// A state with session `session` as a user and no channels.
