@@ -81,3 +81,27 @@ SGLINECommand.cc), M7 (CLEARCHANCommand.cc:98-106), M14 (cc:685-697).
 - an oper's burst join into an oper channel.
 
 Several tests pin the diverging texts (T1, T2, T3), so a green suite does not show parity there.
+
+## Decisions (user, 2026-12-19)
+
+Kept as deviations:
+- M2: refuse G-lines that hit +k services.
+- M11b: keep the success confirmations.
+- M13: loopback stays exempt from limits.
+- M21: keep the port's duration grammar (compounds allowed, bad durations refused).
+- auto_op: removes the +o it gave when the oper logs out, changes account, is removed or suspended, or has auto_op
+  turned off, and re-classes on a level change. A +o the module did not give, such as an operator who used /oper
+  themselves, is never removed.
+- M19, in part: channel G-line reasons are capped at 255 too (user's addition; GNUWorld does not check them).
+
+Match GNUWorld:
+- M3: GLINE on an oper's address uses only the two-step confirmation.
+- M5: no 100-day cap; FORCECHANGLINE stays at 24h.
+- M8: oper IPs exact, kept for the process lifetime, the confirmation global for 300 s.
+- M11: the registration check counts connected clients only.
+- M12: auto G-line on the whole clone-prefix mask, for every excess.
+- M14: re-send the stored G-lines at link (BurstGlines).
+- M17: no -fr cap.
+- M19: the 255 cap on the bare reason; the ID suffix is unbounded.
+- M22: MODE passes the mode string through.
+- Every row marked "fix", and T1–T8.

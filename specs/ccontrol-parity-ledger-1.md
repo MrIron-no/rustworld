@@ -277,3 +277,28 @@ None of these has an assertion I could find:
 - **Message channel:** the rate limit and truncation of msgchan lines under a burst of commands.
 
 I did not update the agent memory, to keep this audit read-only.
+## Decisions (user, 2026-12-19)
+
+Kept as deviations:
+- M1: ccontrol stays silent to non-opers for an unknown word and charges flood points. GNUWorld's source sends
+  "Unknown command" to any non-+k client (ccontrol.cc:780-786, the guard commented out); the user chose silence.
+- M4: rights follow the current level plus per-oper overrides. GNUWorld fixes bitmasks when the oper is added.
+- M11: flood ignores are module-internal (GNUWorld sent SILENCE to the server).
+
+Match GNUWorld:
+- M3: ADDUSER cuts the new oper's rights to the adder's own (ADDUSERCommand.cc:115).
+- M4, in part: GNUWorld's shared rights (LIST/LISTUSERS, SAY/DO, TOPIC/CLEARCHAN, GCHAN/REMGCHAN; REOP/TRANSLATE
+  when TRANSLATE is ported).
+- M23: no kicks of non-opers joining an oper channel (GNUWorld's addOperChan path is commented out,
+  ccontrol.cc:290-300); no forced +ns beyond oper_channel_modes; msgchan and limitschan appended to the oper
+  channels as GNUWorld does.
+- M24: operchanreason configurable.
+- Every other mismatch: GNUWorld's behaviour and texts, including MODUSER applying options one by one, CTCP answers,
+  LASTCOM line format, HELP, USERINFO, LIST, COMMANDS, ANNOUNCE, REMUSER deauth lines, length checks, server texts,
+  WHOIS, CHANINFO and SCAN texts, the message-channel lines per command, CONFIG and SUSPEND.
+
+Gone:
+- mail_report, ccemail, sendmail, abuse_mail, iauthTimeout, max_threads, dbinterval and check_clones (no mail and no
+  iauth in RustWorld).
+- TRANSLATE is to be ported, being a GNUWorld command.
+- M35: the REHASH claim is removed from the docs.
