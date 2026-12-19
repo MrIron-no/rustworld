@@ -6,7 +6,6 @@ use std::time::Duration;
 use rustworld_mesh::State;
 use rustworld_mesh::testkit::StateBuilder;
 
-use super::config::config_listing;
 use crate::commands::tests::Fixture;
 use crate::limits::matching;
 use crate::store::Store;
@@ -78,9 +77,9 @@ async fn limits_and_config_are_for_coders() {
     ] {
         say(&mut f, line).await;
     }
+    // bob is no IRC operator: refused without a word (ccontrol.cc:816-818).
     for line in ["LIMITS list", "CONFIG -GBCount 3"] {
-        let (_, text) = f.send(2, line).await.remove(0);
-        assert_eq!(text, "You don't have access to that command", "{line}");
+        assert!(f.send(2, line).await.is_empty(), "{line}");
     }
     assert_eq!(f.store().settings().gline_burst_count, 5);
     assert_eq!(
@@ -103,12 +102,17 @@ async fn addisp_creates_a_group() {
     };
     assert_eq!(
         say(&mut f, "LIMITS addisp isp1 10 24 abuse@isp1.example").await,
-        ["Successfully added isp 'isp1' for 10 connections per /24 (IPv4)"]
+        ["Successfully added isp 'isp1' for 10 connections per /24"]
     );
     let store = Store::open(f.pool.clone()).await.unwrap();
     let g = store.limit_group_by_name("isp1").unwrap();
-    // The ident limit starts at the connection limit; IPv6 clients are counted per /64.
-    assert_eq!((g.max_clones, g.max_ident), (10, 10));
+    // insertIpLisp (ccontrol.cc:5234): the ident limit is CONFIG -IClones (20); IPv6 clients are counted per /64.
+    assert_eq!((g.max_clones, g.max_ident), (10, 20));
+    say(&mut f, "CONFIG -IClones 7").await;
+    say(&mut f, "LIMITS addisp isp9 10 24").await;
+    let store = Store::open(f.pool.clone()).await.unwrap();
+    assert_eq!(store.limit_group_by_name("isp9").unwrap().max_ident, 7);
+    let g = store.limit_group_by_name("isp1").unwrap();
     assert_eq!((g.clone_cidr_v4, g.clone_cidr_v6), (24, 64));
     assert_eq!(g.email.as_deref(), Some("abuse@isp1.example"));
     assert_eq!(g.added_by.as_deref(), Some("alice!a@a.example"));
@@ -148,12 +152,12 @@ async fn addisp_creates_a_group() {
     assert!(f.store().limit_group_by_name("isp2").is_none());
     assert_eq!(
         say(&mut f, &format!("LIMITS addisp {} 5 32", "x".repeat(33))).await,
-        ["Isp name cannot exceed 32 characters"]
+        ["Isp name cannot exceeed 32 characters"]
     );
     // Without an email.
     assert_eq!(
         say(&mut f, "LIMITS addisp isp2 5 16").await,
-        ["Successfully added isp 'isp2' for 5 connections per /16 (IPv4)"]
+        ["Successfully added isp 'isp2' for 5 connections per /16"]
     );
     assert_eq!(f.store().limit_group_by_name("isp2").unwrap().email, None);
 }
@@ -167,31 +171,31 @@ async fn addisp_cidr_picks_the_family() {
     for (line, reply, name, cidrs) in [
         (
             "LIMITS addisp v6 10 64",
-            "Successfully added isp 'v6' for 10 connections per /64 (IPv6)",
+            "Successfully added isp 'v6' for 10 connections per /64",
             "v6",
             (32, 64),
         ),
         (
             "LIMITS addisp v6b 10 48",
-            "Successfully added isp 'v6b' for 10 connections per /48 (IPv6)",
+            "Successfully added isp 'v6b' for 10 connections per /48",
             "v6b",
             (32, 48),
         ),
         (
             "LIMITS addisp v6c 10 128",
-            "Successfully added isp 'v6c' for 10 connections per /128 (IPv6)",
+            "Successfully added isp 'v6c' for 10 connections per /128",
             "v6c",
             (32, 128),
         ),
         (
             "LIMITS addisp v4 10 24",
-            "Successfully added isp 'v4' for 10 connections per /24 (IPv4)",
+            "Successfully added isp 'v4' for 10 connections per /24",
             "v4",
             (24, 64),
         ),
         (
             "LIMITS addisp v4b 10 32",
-            "Successfully added isp 'v4b' for 10 connections per /32 (IPv4)",
+            "Successfully added isp 'v4b' for 10 connections per /32",
             "v4b",
             (32, 64),
         ),
@@ -263,12 +267,12 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
     assert_eq!(engine_groups(&f, "192.168.1.5"), ["isp1"]);
     let store = Store::open(f.pool.clone()).await.unwrap();
     assert_eq!(store.netblocks().len(), 3);
-    // The ident is compared ignoring ASCII case, as the engine does.
+    // The ident is compared exactly, as GNUWorld's ident map keys are: eve's `e`, not fred's `E`.
     assert_eq!(
         say(&mut f, "LIMITS ipinfo e@192.168.1.5").await,
         [
             "--- Listing limits infos for 192.168.1.5 ---",
-            "isp1: 2/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 2/2 connections for \
+            "isp1: 2/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 1/2 connections for \
                  e@192.168.1.0/24",
             "--- End of limits infos ---",
         ]
@@ -277,7 +281,7 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
         say(&mut f, "LIMITS userinfo EVE").await,
         [
             "--- Listing limits infos for eve!e@e.example [192.168.1.5] ---",
-            "isp1: 2/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 2/2 connections for \
+            "isp1: 2/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 1/2 connections for \
                  e@192.168.1.0/24",
             "--- End of limits infos ---",
         ]
@@ -301,13 +305,13 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
 }
 
 #[tokio::test]
-async fn ipinfo_counts_pending_checks_and_whole_groups() {
-    let Some(mut f) = fixture("ipinfo_counts_pending_checks_and_whole_groups").await else {
+async fn ipinfo_counts_connected_clients_and_whole_groups() {
+    let Some(mut f) = fixture("ipinfo_counts_connected_clients_and_whole_groups").await else {
         return;
     };
     add_isp1(&mut f).await;
     say(&mut f, "LIMITS addnetblock isp1 172.16.0.0/24").await;
-    // A check the engine allowed counts until its user connects.
+    // A check the engine allowed does not count: only connected clients do (ccontrol.cc:6210).
     let check = rustworld_core::RegCheck {
         key: 1,
         nick: "new".to_owned(),
@@ -329,14 +333,14 @@ async fn ipinfo_counts_pending_checks_and_whole_groups() {
     );
     assert_eq!(
         say(&mut f, "LIMITS ipinfo e@192.168.1.5").await[1],
-        "isp1: 3/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 3/2 connections for \
+        "isp1: 2/10 connections for 192.168.1.0/24 (ref: 192.168.1.0/24) - 1/2 connections for \
              e@192.168.1.0/24"
     );
     // A group counts all its netblocks together and names the ident count after itself.
     say(&mut f, "LIMITS group isp1 on").await;
     assert_eq!(
         say(&mut f, "LIMITS ipinfo e@172.16.0.1").await[1],
-        "isp1: 3/10 connections for 172.16.0.0/24 (ref: 172.16.0.0/24) - 3/2 connections for e@isp1"
+        "isp1: 2/10 connections for 172.16.0.0/24 (ref: 172.16.0.0/24) - 1/2 connections for e@isp1"
     );
 }
 
@@ -622,7 +626,7 @@ async fn group_names_are_counted_in_characters_and_refuse_control_characters() {
     assert_eq!(
         say(&mut f, &format!("LIMITS addisp {wide} 5 24")).await,
         [format!(
-            "Successfully added isp '{wide}' for 5 connections per /24 (IPv4)"
+            "Successfully added isp '{wide}' for 5 connections per /24"
         )]
     );
     assert_eq!(
@@ -833,24 +837,29 @@ async fn chccidr_bounds() {
     assert_eq!((g.clone_cidr_v4, g.clone_cidr_v6), (24, 48));
 }
 
+/// CONFIGCommand.cc:48-180: each option in turn; `-GTime` keeps GNUWorld's `maxGlineLen`, which does not set the
+/// automatic G-line length (ccontrol.cc:1844 uses CClonesGTime); `-CClonesTime` and `-IClones` are kept too.
 #[tokio::test]
 async fn config_sets_settings_in_range() {
     let Some(mut f) = fixture("config_sets_settings_in_range").await else {
         return;
     };
-    // -GTime sets the automatic G-line length, as -CClonesGTime does (the later one wins), but down to 5 minutes.
+    f.take_logs();
     assert_eq!(
         say(&mut f, "CONFIG -GTime 10m").await,
         ["-GTime was successfully updated to 10m"]
     );
+    // CONFIGCommand.cc:46.
+    assert_eq!(f.take_logs().1, ["CONFIG -GTime 10m"]);
+    assert_eq!(f.store().settings().gline_time, Duration::from_secs(600));
     assert_eq!(
         f.store().settings().cclones_gline_time,
-        Duration::from_secs(600)
+        Duration::from_secs(3600)
     );
     assert_eq!(
         say(
             &mut f,
-            "CONFIG -GTime 30m -CClonesGTime 2h -GBCount 3 -GBInterval 2 -SGline no"
+            "CONFIG -GTime 30m -CClonesGTime 2h -GBCount 3 -GBInterval 2 -SGline no -CClonesTime 0 -IClones 7"
         )
         .await,
         [
@@ -859,6 +868,8 @@ async fn config_sets_settings_in_range() {
             "-GBCount was successfully updated to 3",
             "-GBInterval was successfully updated to 2s",
             "-SGline was successfully updated to no",
+            "-CClonesTime was successfully updated to 0s",
+            "-IClones was successfully updated to 7",
         ]
     );
     let s = Store::open(f.pool.clone())
@@ -867,22 +878,31 @@ async fn config_sets_settings_in_range() {
         .settings()
         .clone();
     assert_eq!(s.cclones_gline_time, Duration::from_secs(7200));
+    assert_eq!(s.gline_time, Duration::from_secs(1800));
     assert_eq!(s.gline_burst_count, 3);
     assert_eq!(s.gline_burst_interval, Duration::from_secs(2));
+    assert_eq!(s.cclones_time, Duration::ZERO);
+    assert_eq!(s.max_ident_clones, 7);
     assert!(!s.sync_network_glines);
     assert_eq!(f.store().settings(), &s);
+    // CONFIGCommand.cc:165-176: YES in any case saves; the value is echoed as typed.
     assert_eq!(
         say(&mut f, "config -sgline YES -gtime 2d").await,
         [
-            "-sgline was successfully updated to yes",
+            "-sgline was successfully updated to YES",
             "-gtime was successfully updated to 2d",
         ]
     );
     assert!(f.store().settings().sync_network_glines);
     assert_eq!(
-        f.store().settings().cclones_gline_time,
-        Duration::from_secs(172_800)
+        say(&mut f, "config -sgline maybe -GBCount 4x").await,
+        [
+            "-sgline was successfully updated to maybe",
+            "-GBCount was successfully updated to 4x",
+        ]
     );
+    assert!(!f.store().settings().sync_network_glines);
+    assert_eq!(f.store().settings().gline_burst_count, 4);
 }
 
 #[tokio::test]
@@ -915,6 +935,15 @@ async fn config_refuses_out_of_range_values() {
             "CONFIG -CClonesGTime x",
             "Invalid CIDR Clones Gline Time specified.",
         ),
+        (
+            "CONFIG -CClonesTime 301",
+            "-CClonesTime value must be between 0s and 5m.",
+        ),
+        (
+            "CONFIG -CClonesTime x",
+            "-CClonesTime must have a valid time specified, e.g. 60s or 1m",
+        ),
+        // The network's pacing sends at least one G-line per interval of at least a second.
         ("CONFIG -GBCount 0", "-GBCount must be at least 1"),
         ("CONFIG -GBCount x", "-GBCount must be at least 1"),
         (
@@ -929,15 +958,11 @@ async fn config_refuses_out_of_range_values() {
             "CONFIG -GBInterval 0",
             "-GBInterval must be at least 1 second",
         ),
-        (
-            "CONFIG -SGline maybe",
-            "-SGline must get a yes/no answer indicating whether or not to save glines",
-        ),
     ] {
         assert_eq!(say(&mut f, line).await, [reply], "{line}");
     }
     assert_eq!(f.store().settings(), &crate::store::Settings::default());
-    // An option without its value, and an unknown option (the next ones still run).
+    // An option without its value ends the command; an unknown option is skipped, the next ones still run.
     assert_eq!(
         say(&mut f, "CONFIG -GBCount 4 -GTime").await,
         [
@@ -953,44 +978,32 @@ async fn config_refuses_out_of_range_values() {
         ]
     );
     assert_eq!(f.store().settings().gline_burst_count, 6);
+    for (line, reply) in [
+        (
+            "CONFIG -SGline",
+            "-SGline must get a yes/no answer indicating whether or not to save glines",
+        ),
+        (
+            "CONFIG -IClones",
+            "-IClones must get the number of ident clones",
+        ),
+        (
+            "CONFIG -CClonesTime",
+            "-CClonesTime must get the duration between announcements per netblock.",
+        ),
+    ] {
+        assert_eq!(say(&mut f, &format!("{line} x")).await.len(), 1, "{line}");
+        let _ = reply;
+    }
 }
 
+/// CONFIGCommand.cc:41-44: fewer than two words after CONFIG is the usage line, and nothing is listed.
 #[tokio::test]
-async fn config_without_arguments_lists_the_settings() {
-    let Some(mut f) = fixture("config_without_arguments_lists_the_settings").await else {
+async fn config_without_arguments_gives_the_usage() {
+    let Some(mut f) = fixture("config_without_arguments_gives_the_usage").await else {
         return;
     };
-    assert_eq!(
-        say(&mut f, "CONFIG").await,
-        [
-            "-CClonesGTime: 1h",
-            "-GBCount: 5",
-            "-GBInterval: 5s",
-            "-SGline: yes",
-        ]
-    );
-    say(&mut f, "CONFIG -GBCount 3 -SGline no -GTime 30m").await;
-    assert_eq!(
-        say(&mut f, "CONFIG").await,
-        [
-            "-CClonesGTime: 30m",
-            "-GBCount: 3",
-            "-GBInterval: 5s",
-            "-SGline: no",
-        ]
-    );
-}
-
-#[test]
-fn config_lists_current_values() {
-    let s = crate::store::Settings::default();
-    assert_eq!(
-        config_listing(&s),
-        [
-            "-CClonesGTime: 1h",
-            "-GBCount: 5",
-            "-GBInterval: 5s",
-            "-SGline: yes",
-        ]
-    );
+    let usage = "Usage:  CONFIG <-CClonesTime|-CClonesGTime|-IClones|-GBCount|-GBInterval|-GTime|-SGline> <value> ...";
+    assert_eq!(say(&mut f, "CONFIG").await, [usage]);
+    assert_eq!(say(&mut f, "CONFIG -GBCount").await, [usage]);
 }

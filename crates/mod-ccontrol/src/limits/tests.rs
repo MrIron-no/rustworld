@@ -222,14 +222,15 @@ fn ident_excess_is_not_refused_at_check_time() {
     assert!(l.take_reports().is_empty());
 }
 
+/// GNUWorld counts idents in a map keyed by the exact ident (ccontrol.cc:5640-5680): case counts.
 #[test]
-fn ident_limit_ignores_ascii_case() {
+fn ident_limit_is_case_sensitive() {
     let t = tables(vec![group(1, "default32", 10, 2)], &[("0.0.0.0/0", 1)]);
     let n = net(&[
-        (1, "a", "Bob", "10.0.0.1"),
+        (1, "a", "bob", "10.0.0.1"),
         (2, "b", "bob", "10.0.0.1"),
-        (3, "c", "BOB", "10.0.0.1"),
-        (4, "d", "alice", "10.0.0.1"),
+        (3, "c", "bob", "10.0.0.1"),
+        (4, "d", "BOB", "10.0.0.1"),
     ]);
     let masks = |session| -> Vec<String> {
         connect(&mut Limits::default(), &n, &t, session, 0)
@@ -237,7 +238,7 @@ fn ident_limit_ignores_ascii_case() {
             .map(|g| g.mask)
             .collect()
     };
-    assert_eq!(masks(3), ["BOB@10.0.0.1/32"]);
+    assert_eq!(masks(3), ["bob@10.0.0.1/32"]);
     assert!(masks(4).is_empty());
 }
 
@@ -282,8 +283,9 @@ fn counting_prefix_wider_than_the_netblock_counts_only_the_netblock() {
     assert!(connect(&mut Limits::default(), &n, &t, 1, 0).is_empty());
 }
 
+/// handleNewClient (ccontrol.cc:1736-1762): the automatic G-line covers the client's whole clone prefix.
 #[test]
-fn auto_gline_covers_the_counted_netblock_not_the_wider_prefix() {
+fn auto_gline_covers_the_whole_clone_prefix() {
     let mut g = group(1, "isp", 1, 10);
     g.clone_cidr_v4 = 16;
     let t = tables(vec![g], &[("10.1.1.0/24", 1)]);
@@ -292,7 +294,7 @@ fn auto_gline_covers_the_counted_netblock_not_the_wider_prefix() {
         .into_iter()
         .map(|g| g.mask)
         .collect();
-    assert_eq!(masks, ["*@10.1.1.0/24"]);
+    assert_eq!(masks, ["*@10.1.0.0/16"]);
 }
 
 #[test]
@@ -411,73 +413,48 @@ fn inactive_groups_are_ignored() {
     assert!(matching("10.0.0.1".parse().unwrap(), &t).is_empty());
 }
 
+/// ccontrol.cc:6180-6210: GNUWorld drops its check client as soon as the check is answered, so only connected
+/// clients count; checks being answered never refuse one another (M11).
 #[test]
-fn pending_checks_count_until_done() {
+fn only_connected_clients_count() {
     let t = tables(vec![group(1, "default32", 2, 10)], &[("0.0.0.0/0", 1)]);
-    let n = net(&[]);
     let cfg = config();
     let mut l = Limits::default();
+    for key in 1..=5 {
+        assert_eq!(
+            l.on_check(
+                &check(key, "a", "a", "10.0.0.1"),
+                &net(&[]),
+                &t,
+                &cfg,
+                at(0)
+            ),
+            CheckAnswer::Allow,
+            "{key}"
+        );
+    }
+    let two = net(&[(1, "a", "a", "10.0.0.1"), (2, "b", "b", "10.0.0.1")]);
     assert_eq!(
-        l.on_check(&check(1, "a", "a", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(
-        l.on_check(&check(2, "b", "b", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(
-        l.on_check(&check(3, "c", "c", "10.0.0.1"), &n, &t, &cfg, at(0)),
+        l.on_check(&check(6, "c", "c", "10.0.0.1"), &two, &t, &cfg, at(0)),
         deny_clones("10.0.0.1")
     );
-    assert_eq!(l.pending().len(), 2);
-    l.on_check_done(1);
-    assert_eq!(
-        l.on_check(&check(4, "d", "d", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(l.pending().keys().copied().collect::<Vec<_>>(), [2, 4]);
 }
 
+/// isIpLClientAllowed (ccontrol.cc:5592-5612): a check is refused only once GNUWorld holds a count for the block, so
+/// the first client of a block passes even a limit of 0 (M23); after connecting it is over the limit.
 #[test]
-fn pending_checks_go_when_the_user_connects() {
-    let t = tables(vec![group(1, "default32", 2, 10)], &[("0.0.0.0/0", 1)]);
-    let cfg = config();
-    let mut l = Limits::default();
+fn a_limit_of_zero_admits_the_first_client() {
+    let t = tables(vec![group(1, "zero", 0, 10)], &[("0.0.0.0/0", 1)]);
     assert_eq!(
-        l.on_check(
-            &check(1, "Alice", "alice", "10.0.0.1"),
-            &net(&[]),
-            &t,
-            &cfg,
-            at(0)
-        ),
+        answer(&t, &net(&[]), &check(1, "a", "a", "10.0.0.1")),
         CheckAnswer::Allow
     );
-    // alice is now connected: she counts once, not twice.
-    let n = net(&[(1, "alice", "Alice", "10.0.0.1")]);
-    assert!(connect(&mut l, &n, &t, 1, 0).is_empty());
-    assert!(l.pending().is_empty());
+    let one = net(&[(1, "a", "a", "10.0.0.1")]);
     assert_eq!(
-        l.on_check(&check(2, "b", "b", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(l.pending().keys().copied().collect::<Vec<_>>(), [2]);
-    // A user at the address with another ident is someone else.
-    let mut l = Limits::default();
-    l.on_check(
-        &check(1, "alice", "alice", "10.0.0.1"),
-        &net(&[]),
-        &t,
-        &cfg,
-        at(0),
-    );
-    let n = net(&[(1, "alice", "carol", "10.0.0.1")]);
-    connect(&mut l, &n, &t, 1, 0);
-    assert_eq!(l.pending().keys().copied().collect::<Vec<_>>(), [1]);
-    assert_eq!(
-        l.on_check(&check(2, "b", "b", "10.0.0.1"), &n, &t, &cfg, at(0)),
+        answer(&t, &one, &check(2, "b", "b", "10.0.0.1")),
         deny_clones("10.0.0.1")
     );
+    assert_eq!(connect(&mut Limits::default(), &one, &t, 1, 0).len(), 1);
 }
 
 #[test]
@@ -513,26 +490,6 @@ fn a_connecting_user_removes_only_the_oldest_matching_pending_check() {
 }
 
 #[test]
-fn a_connected_user_does_not_erase_pending_checks_with_its_ident() {
-    let t = tables(vec![group(1, "default32", 3, 10)], &[("0.0.0.0/0", 1)]);
-    let n = net(&[(1, "a", "i", "10.0.0.1")]);
-    let cfg = config();
-    let mut l = Limits::default();
-    assert_eq!(
-        l.on_check(&check(1, "b", "i", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(
-        l.on_check(&check(2, "c", "i", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        CheckAnswer::Allow
-    );
-    assert_eq!(
-        l.on_check(&check(3, "d", "i", "10.0.0.1"), &n, &t, &cfg, at(0)),
-        deny_clones("10.0.0.1")
-    );
-}
-
-#[test]
 fn a_connecting_user_is_not_counted_twice() {
     let t = tables(vec![group(1, "default32", 2, 10)], &[("0.0.0.0/0", 1)]);
     let mut l = Limits::default();
@@ -551,23 +508,6 @@ fn a_connecting_user_is_not_counted_twice() {
 }
 
 #[test]
-fn pending_checks_expire_after_30s() {
-    let t = tables(vec![group(1, "default32", 1, 10)], &[("0.0.0.0/0", 1)]);
-    let n = net(&[]);
-    let cfg = config();
-    let mut l = Limits::default();
-    l.on_check(&check(1, "a", "a", "10.0.0.1"), &n, &t, &cfg, at(0));
-    assert_eq!(
-        l.on_check(&check(2, "b", "b", "10.0.0.1"), &n, &t, &cfg, at(29_999)),
-        deny_clones("10.0.0.1")
-    );
-    assert_eq!(
-        l.on_check(&check(2, "b", "b", "10.0.0.1"), &n, &t, &cfg, at(30_000)),
-        CheckAnswer::Allow
-    );
-}
-
-#[test]
 fn denials_are_reported() {
     let mut g = group(1, "default32", 3, 2);
     g.gline_unidented = true;
@@ -578,13 +518,13 @@ fn denials_are_reported() {
         (3, "c", "c", "10.0.0.1"),
     ]);
     let mut l = Limits::default();
-    let a = l.on_check(&check(1, "d", "~X", "10.0.0.1"), &n, &t, &config(), at(0));
+    let a = l.on_check(&check(1, "d", "~x", "10.0.0.1"), &n, &t, &config(), at(0));
     assert_eq!(a, deny_clones("10.0.0.1"));
     assert_eq!(
         l.take_reports(),
         [
             "R(i): 10.0.0.1 - *@10.0.0.1/32 (4/3) - ref: default32's 0.0.0.0/0",
-            "R(u): 10.0.0.1 - ~X@10.0.0.1/32 (3/2) - ref: default32's 0.0.0.0/0",
+            "R(u): 10.0.0.1 - ~x@10.0.0.1/32 (3/2) - ref: default32's 0.0.0.0/0",
             "R(d): 10.0.0.1 - ~*@10.0.0.1/32 (0/0) - ref: default32's 0.0.0.0/0",
         ]
     );
@@ -783,7 +723,8 @@ fn connect(l: &mut Limits, n: &NetQuery, t: &Snapshot, session: u128, ms: u64) -
 /// A reason too long for the network with its tracking id is cut to fit, keeping the id whole, as every G-line the
 /// module sets.
 #[test]
-fn a_long_auto_gline_reason_is_cut_to_keep_the_tracking_id() {
+/// ccontrol.cc:1942: the tracking id is appended to the reason, which is not cut.
+fn a_long_auto_gline_reason_is_not_cut() {
     let t = tables(vec![group(1, "default32", 1, 10)], &[("0.0.0.0/0", 1)]);
     let n = net(&[(1, "a", "a", "10.0.0.1"), (2, "b", "b", "10.0.0.1")]);
     let mut long = config();
@@ -801,7 +742,7 @@ fn a_long_auto_gline_reason_is_cut_to_keep_the_tracking_id() {
     );
     assert_eq!(g.len(), 1);
     let reason = &g[0].reason;
-    assert_eq!(reason.chars().count(), crate::gline::MAX_REASON_LEN);
+    assert!(reason.chars().count() > crate::gline::MAX_REASON_LEN);
     assert!(
         reason.starts_with("AUTO [2] Automatically banned"),
         "{reason}"
@@ -904,7 +845,7 @@ fn every_auto_gline_carries_its_own_tracking_id() {
 #[test]
 fn auto_gline_masks_per_kind() {
     let t = tables(vec![group(1, "default32", 10, 1)], &[("0.0.0.0/0", 1)]);
-    let n = net(&[(1, "a", "~bob", "10.0.0.1"), (2, "b", "~Bob", "10.0.0.1")]);
+    let n = net(&[(1, "a", "~Bob", "10.0.0.1"), (2, "b", "~Bob", "10.0.0.1")]);
     let masks: Vec<(String, String)> = connect(&mut Limits::default(), &n, &t, 2, 0)
         .into_iter()
         .map(|g| (g.mask, without_id(&g.reason)))
@@ -953,40 +894,16 @@ fn no_gline_groups_do_not_report_unidented_clients() {
     );
 }
 
+/// handleNewClient (ccontrol.cc:1716-1840): every client over a limit is G-lined, whatever its connect time.
 #[test]
-fn only_new_connections_are_glined() {
+fn connections_of_any_age_are_glined() {
     let t = tables(vec![group(1, "default32", 1, 10)], &[("0.0.0.0/0", 1)]);
     let users = [(1, "a", "a", "10.0.0.1"), (2, "b", "b", "10.0.0.1")];
-    let report = "Excessive connections (2/1) from subnet *@10.0.0.1/32 [ref: default32's 0.0.0.0/0] \
-                      (will _NOT_ GLINE: not a new connection)";
-    // Back after a split heal: connected an hour ago.
-    let mut l = Limits::default();
-    assert!(connect(&mut l, &net_at(&users, NOW - 3_600_000), &t, 2, 0).is_empty());
-    assert_eq!(l.take_excess_reports(), [report]);
-    // An unknown connect time is not new either.
-    let mut l = Limits::default();
-    assert!(connect(&mut l, &net_at(&users, 0), &t, 2, 0).is_empty());
-    assert_eq!(l.take_excess_reports(), [report]);
-    // Connected within the last minute, give or take the clock skew allowed: the user's server may run a few
-    // seconds behind this member's clock (the user looks older) or ahead of it (it connected "in the future").
-    for (connected, glined) in [
-        (NOW - 59_999, true),
-        (NOW - NEW_CONNECTION_MS - CLOCK_SKEW_MS + 1, true),
-        (NOW - NEW_CONNECTION_MS - CLOCK_SKEW_MS, false),
-        (NOW + CLOCK_SKEW_MS, true),
-        // Far ahead: a clock that wrong says nothing about when the user connected.
-        (NOW + CLOCK_SKEW_MS + 1, false),
-    ] {
+    for connected in [NOW - 3_600_000, 0, NOW, NOW + 3_600_000] {
         let mut l = Limits::default();
         let got = connect(&mut l, &net_at(&users, connected), &t, 2, 0);
-        assert_eq!(got.len(), usize::from(glined), "connected at {connected}");
-        if !glined {
-            assert_eq!(
-                l.take_excess_reports(),
-                [report],
-                "connected at {connected}"
-            );
-        }
+        assert_eq!(got.len(), 1, "connected at {connected}");
+        assert_eq!(got[0].mask, "*@10.0.0.1/32");
     }
 }
 
@@ -1011,37 +928,6 @@ fn auto_gline_of_an_is_group_covers_every_netblock() {
             ("*@10.0.0.0/24".to_owned(), reason.clone()),
             ("*@192.168.0.0/24".to_owned(), reason),
         ]
-    );
-}
-
-#[test]
-fn auto_gline_refuses_too_wide_blocks() {
-    let mut g = group(1, "wide", 1, 10);
-    g.clone_cidr_v4 = 8;
-    let t = tables(vec![g], &[("0.0.0.0/0", 1)]);
-    let n = net(&[(1, "a", "a", "10.0.0.1"), (2, "b", "b", "10.9.0.1")]);
-    let mut l = Limits::default();
-    assert!(connect(&mut l, &n, &t, 2, 0).is_empty());
-    assert_eq!(
-        l.take_excess_reports(),
-        [
-            "Not glining *@10.0.0.0/8 for excessive connections (2/1) [ref: wide's 0.0.0.0/0]: wider than /16"
-        ]
-    );
-}
-
-#[test]
-fn auto_gline_refuses_ipv6_blocks_covering_all_of_ipv4() {
-    // `::a.b.c.d` (IPv4-compatible) users counted per /32: `::/32` holds every IPv4 address.
-    let mut g = group(1, "wide6", 1, 10);
-    g.clone_cidr_v6 = 32;
-    let t = tables(vec![g], &[("::/0", 1)]);
-    let n = net(&[(1, "a", "a", "::10.0.0.1"), (2, "b", "b", "::10.9.0.1")]);
-    let mut l = Limits::default();
-    assert!(connect(&mut l, &n, &t, 2, 0).is_empty());
-    assert_eq!(
-        l.take_excess_reports(),
-        ["Not glining *@::/32 for excessive connections (2/1) [ref: wide6's ::/0]: wider than /16"]
     );
 }
 

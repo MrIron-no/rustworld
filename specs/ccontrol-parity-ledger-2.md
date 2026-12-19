@@ -105,3 +105,46 @@ Match GNUWorld:
 - M19: the 255 cap on the bare reason; the ID suffix is unbounded.
 - M22: MODE passes the mode string through.
 - Every row marked "fix", and T1–T8.
+
+## Resolution (builder, 2026-12-19)
+
+Final status of each row. Line numbers checked: processGlineQueue is ccontrol.cc:3421-3458 (the `[n]` at 3437-3441);
+`glineChannelUsers` 4831-4950; `isGlinedException` 3807-3820; `opersIPMap` 4956-4990; `BurstGlines` 685-697.
+
+| # | Status | RustWorld | Tests |
+|---|---|---|---|
+| M1 | fixed: `[<n>] ` before every channel G-line reason, n the users the mask matches, counted when queued (the core paces the batch; RustWorld cannot rewrite an action at send time). | cmd_changline.rs `matching_users` | `schangline_glines_members_skipping_opers_services_and_logged_in_opers`, `dash_u_takes_only_unidented_members`, `pacing_follows_the_settings` |
+| M2 | deviation (user) | gline/ | existing |
+| M3 | fixed: an IRC operator online is no refusal of its own; only the two-step check of the opered addresses. The HTTP API still refuses a current IRC operator (it cannot send twice). | gline/check.rs, cmd_gline.rs, routes/glines.rs | `a_current_irc_operator_is_no_refusal_of_its_own`, `an_oper_address_needs_forcegline` |
+| M4 | fixed: IPv4 hosts rewritten as fixToCIDR64 does (blocks, `/32`, leading-octet globs); `Unwanted cidr format` only for IPv6; GLINE, FORCEGLINE and SGLINE. | gline/mask.rs `fix_ipv4_mask`, gline/check.rs | `blocks_must_be_written_canonically`, `gline_refuses_what_it_may_not_set` |
+| M5 | fixed: no 100-day cap on SGLINE, GCHAN, SCHANGLINE; FORCECHANGLINE 24h. | cmd_gline.rs, cmd_changline.rs | `sgline_and_timed_gchan_have_no_length_cap`, `schangline_refusals` |
+| M6 | fixed: the oper-address check over every member, the duplicate marker before the exclusions, FORCECHANGLINE's walk stopping at the first oper or service. | cmd_changline.rs `plan` | `channel_glines_spare_services_and_opers_and_respect_the_batch_cap` (security), `an_operators_address_needs_the_command_twice` |
+| M7 | fixed: `OPERPART <channel>` PRIVMSG from the pseudo-user to the other +k members. | cmd_channel.rs `desynch` | `clearchan_desynch_through_the_module` |
+| M8 | fixed: exact address, kept for the process lifetime, confirmation global for 300 s. | gline/oper_ips.rs, cmd_changline.rs `ChannelGlineExceptions` | `oper_ips_are_kept_for_good`, `oper_ips_name_the_operator_last_seen`, `exceptions_hold_for_five_minutes_per_target_for_every_oper` |
+| M9 | fixed: ADDISP's ident limit is CONFIG `-IClones` (20). | cmd_limits/groups.rs, store/settings.rs | `addisp_creates_a_group` |
+| M10 | fixed: `-GTime` kept as `gline_time`, no effect on the auto G-line. | cmd_limits/config.rs | `config_sets_settings_in_range` |
+| M11 | fixed: only connected clients count at registration. | limits.rs `count` | `only_connected_clients_count`, security `registration_checks_count_connected_clients_only` |
+| M11b | deviation (user) | — | — |
+| M12 | fixed: the whole clone prefix, every excess, no width refusal, no new-connection window. | limits.rs `on_connect` | `auto_gline_covers_the_whole_clone_prefix`, `connections_of_any_age_are_glined` |
+| M13 | deviation (user) | limits.rs | `loopback_addresses_are_never_held_to_the_limits` |
+| M14 | fixed: on the `Ready` after a link (and the load) every stored G-line in force that the network does not hold active is sent again, paced; one the network holds is not re-sent, so nothing it has changes. The link's `Resync` keeps the rows. | gline_ops.rs `burst_glines`, lib.rs | `stored_glines_are_sent_again_at_a_link` |
+| M15 | fixed: expiry-0 (permanent) G-lines hidden from SCANGLINE and LIST glines. | cmd_gline.rs, cmd_info/list.rs | `scangline_by_mask_and_by_id`, `list_glines_lists_the_stored_glines` |
+| M16 | fixed: LIST glines from the table, GNUWorld's format, no cap. | cmd_info/list.rs | `list_glines_lists_the_stored_glines` |
+| M17 | fixed: no `-fr` cap. | cmd_gline.rs | `remsgline_fr_removes_every_match` |
+| M18 | fixed: GCHAN/REMGCHAN take any `#…` up to 300 (so `#*` is a CODER's to set). | cmd_gline.rs `valid_channel` | `gchan_channels_start_with_a_hash`, security `gchan_takes_any_name_starting_with_a_hash` |
+| M19 | fixed: 255 on the bare reason, `[n]` and ID suffix unbounded; channel G-lines held to 255 too (user's addition). | gline/send.rs | `built_glines_carry_their_tracking_id_in_the_reason`, `the_tracking_id_is_appended_without_cutting` |
+| M20 | fixed: exact ident comparison. | limits.rs | `ident_limit_is_case_sensitive` |
+| M21 | deviation (user) | — | — |
+| M22 | fixed: the mode string passes through (a NUL/CR/LF, which no IRC line carries, is refused with the usage). | cmd_channel.rs `mode` | `mode_passes_the_mode_string_through` |
+| M23 | fixed: `#` added by KICK only (INVITE and TOPIC look up as typed); DEOP's 64-character nick check; a limit of 0 admits the first client of a block. | cmd_channel.rs, limits.rs | `only_kick_adds_the_leading_hash`, `deop_refuses_a_nick_longer_than_64`, `a_limit_of_zero_admits_the_first_client` |
+| auto_op | deviation (user) | auto_op.rs | `operators_it_did_not_oper_are_never_deopered` |
+| T1 | fixed (1209600). | gline/check.rs | `gline_time_limits`, `forcegline_limits` |
+| T2 | fixed (`CHANGLINE command`). | cmd_changline.rs | `forcechangline_refusals` |
+| T3 | fixed (300). | gline/mod.rs `CHANNEL_MAX` | `channel_names_longer_than_gnuworld_takes_are_refused` |
+| T4 | fixed (`remove a this gline`). | gline/mask.rs | `remgline_and_remgchan_deactivate` |
+| T5 | fixed (two spaces). | cmd_channel.rs | `kick_refusals` |
+| T6 | partly: `exceeed`, ADDISP success without the family suffix, `SQL Insertion failed.` for ADDISP, `LIMITS <args>` msgchan line, CONFIG usage and texts. Not done: `yes/no` flag values (the port keeps `on`/`off` too), `Reloaded %d netblock%s`, CHCCIDR, the GLUNIDENTED note, the reassigned tail, the `:`/`.` refusal, LIST/LIST-OLD widths and columns, the 0/0 counters and the IPv6 /64 display. | cmd_limits/ | `addisp_creates_a_group`, `addisp_cidr_picks_the_family` |
+| T7 | fixed. | cmd_gline.rs | `sgline_wants_user_at_host_without_rn` |
+| T8 | fixed (no `\n`, the name as typed). | cmd_channel.rs | `channel_names_longer_than_gnuworld_takes_are_refused` |
+
+Open mismatches: the T6 LIMITS texts listed as not done above.

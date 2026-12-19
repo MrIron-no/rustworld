@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use rustworld_core::{BoxFuture, Ctx};
-use rustworld_util::irc::{casefold, is_literal_channel};
+use rustworld_util::irc::casefold;
 use rustworld_util::mask::{UserHostMask, glob_match};
 use rustworld_util::time::{
     format_ago, format_duration, looks_like_duration, now_unix_ms, parse_duration,
@@ -29,7 +29,7 @@ use crate::gline::{
     self, CHANNEL_MAX, GlineCheck, GlineOrder, Hits, MAX_REASON_LEN, MaskRefusal, OPER_IP_FORCED,
     OperIpStep, PERM_SECS, RemoveOutcome, SERVICE, SetOutcome, canonical_block, check_gline,
     default_duration, forcegline_refusal, gline_refusal, mask_hits, nick_mask, oper_ip_stop,
-    plan_mask, prepare_set, realname_mask, reason_text, removal_refusal, sgline_refusal, too_long,
+    plan_mask, prepare_set, realname_mask, reason_text, removal_refusal, sgline_refusal,
 };
 use crate::gline_ops::OpResult;
 use crate::store::{GlineRecord, StoreError};
@@ -95,12 +95,9 @@ fn reason_from<'a>(cx: &'a CommandCtx<'_>, at: usize) -> Option<&'a str> {
     cx.rest(at).map(reason_text).filter(|r| !r.is_empty())
 }
 
-/// The most G-lines one REMSGLINE `-fr` removes.
-pub const MAX_FORCED_REMOVALS: usize = 50;
-
 /// The checks of a G-line on `mask` for `secs` seconds by GLINE or FORCEGLINE, with who it reaches: the users it
-/// hits, whether one is an IRC operator now, and the `nick!ident@host` of the IRC operator last seen opering from an
-/// address the host covers. A mask hitting a network service is refused outright.
+/// hits and the `nick!ident@host` of the IRC operator last seen opering from the host's address (GLINECommand.cc:208-221:
+/// a current IRC operator is reached by the same two steps). A mask hitting a network service is refused outright.
 fn checked(
     cx: &CommandCtx<'_>,
     mask: &UserHostMask,
@@ -112,7 +109,6 @@ fn checked(
     }
     let nuh = cx.oper_ips.nuh_for_host(&mask.host, now_ms());
     let mut check = check_gline(mask, secs, hits.count);
-    check.oper_online = hits.oper;
     check.oper_ip = nuh.is_some();
     Ok((check, hits.count, nuh.unwrap_or_default().to_owned()))
 }
@@ -120,10 +116,7 @@ fn checked(
 /// What GLINE and FORCEGLINE do about a G-line on `mask` covering an address the IRC operator `nuh` opered from: send
 /// it when the same oper sent it within the last five minutes, else stop and remember it.
 fn oper_ip_step(cx: &mut CommandCtx<'_>, mask: &str, nuh: &str) -> OperIpStep {
-    if cx
-        .changline_exceptions
-        .check_and_record(&cx.oper.account, mask, now_ms())
-    {
+    if cx.changline_exceptions.check_and_record(mask, now_ms()) {
         OperIpStep::Forced(OPER_IP_FORCED.to_owned())
     } else {
         OperIpStep::Stop(oper_ip_stop(nuh))
@@ -289,10 +282,10 @@ fn parse_mask(mask: &str) -> Result<UserHostMask, Reply> {
     UserHostMask::parse(mask).map_err(|_| vec![crate::gline::BAD_HOST.to_owned()])
 }
 
-/// Whether `name` is a channel GCHAN and REMGCHAN take: one channel the network accepts, named literally (no
-/// `*` or `?`, so a BADCHAN G-line cannot cover every channel) and at most [`CHANNEL_MAX`] long.
+/// Whether `name` is a channel GCHAN and REMGCHAN take, as GCHANCommand.cc:63 and REMGCHANCommand.cc:47 check it:
+/// a name starting with `#`, at most [`CHANNEL_MAX`] long.
 fn valid_channel(name: &str) -> bool {
-    is_literal_channel(name) && name.chars().count() <= CHANNEL_MAX
+    name.starts_with('#') && name.len() <= CHANNEL_MAX
 }
 
 /// GLINE <user@host|nick> [duration] <reason>.
@@ -312,8 +305,8 @@ async fn gline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
                     "I can't find '{target}' online, please specify a host instead"
                 )]);
             };
-            let text = format!("GLINE mask for {target} is {mask}");
-            cx.ctx.log_event(LogLevel::INFO, None, &text);
+            // GLINECommand.cc:101-102.
+            cx.chan_log(&format!("GLINE mask for {target} is {mask}"));
             let parsed = UserHostMask::parse(&mask).map_err(|_| MaskRefusal::BadHost);
             (mask, parsed)
         }
@@ -326,6 +319,8 @@ async fn gline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     let parsed = parsed.map_err(|r| vec![r.reason().to_owned()])?;
     let (check, affected, nuh) = checked(cx, &parsed, secs)?;
     let notes = gline_refusal(&check, || oper_ip_step(cx, &mask, &nuh))?;
+    // GLINECommand.cc:285, once set: `GLINE <mask> <the words after the target>`.
+    cx.chan_log(&format!("GLINE {mask} {}", cx.args[1..].join(" ")));
     Ok(send_gline(
         cx,
         notes,
@@ -351,7 +346,8 @@ async fn forcegline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     if cx.args.len() < at + 2 {
         return Err(syntax(cx));
     }
-    let target = arg(cx, at).to_owned();
+    // FORCEGLINE's `checkGline` rewrites an IPv4 host as GLINE's does.
+    let target = crate::gline::fix_ipv4_mask(arg(cx, at));
     // Not `plan_mask`: FORCEGLINE has GNUWorld's own refusal wording (any `#` alike) and takes no nick or bare `@host`.
     if target.contains('#') {
         return Err(vec![
@@ -377,6 +373,12 @@ async fn forcegline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     let parsed = parse_mask(&target)?;
     let (check, affected, nuh) = checked(cx, &parsed, secs)?;
     let notes = forcegline_refusal(&check, fu, smt, || oper_ip_step(cx, &target, &nuh))?;
+    // FORCEGLINECommand.cc:119, 283: `FORCEGLINE [-fu ]<mask> <the words after the mask>`, once set.
+    let flag = if fu { "-fu " } else { "" };
+    cx.chan_log(&format!(
+        "FORCEGLINE {flag}{target} {}",
+        cx.args[at + 1..].join(" ")
+    ));
     Ok(send_gline(
         cx,
         notes,
@@ -414,11 +416,6 @@ async fn sgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
         }
         (mask, hits.count)
     } else {
-        if target.starts_with('$') {
-            return Err(vec![
-                "Please use SGLINE -rn to set a realname gline".to_owned(),
-            ]);
-        }
         if target.contains('#') {
             return Err(vec![
                 "I don't think glining that host is such a good idea".to_owned(),
@@ -429,6 +426,8 @@ async fn sgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
                 "GLINE: Please specify gline mask in the format of user@host".to_owned(),
             ]);
         }
+        // checkSGline4 rewrites an IPv4 host as GLINE's does (ccontrol.cc:3111-3125).
+        let target = crate::gline::fix_ipv4_mask(&target);
         let parsed = parse_mask(&target)?;
         let refusal = sgline_refusal(&parsed);
         if !refusal.is_empty() {
@@ -444,9 +443,12 @@ async fn sgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     let Some(reason) = reason_from(cx, reason_at).map(str::to_owned) else {
         return Err(syntax(cx));
     };
-    if let Some(line) = too_long(secs) {
-        return Err(vec![line]);
-    }
+    // SGLINECommand.cc:246-250: `SGLINE [-rn ]<mask> <the words after the mask>`.
+    let flag = if rn { "-rn " } else { "" };
+    cx.chan_log(&format!(
+        "SGLINE {flag}{mask} {}",
+        cx.args[at + 1..].join(" ")
+    ));
     Ok(send_gline(
         cx,
         Vec::new(),
@@ -472,6 +474,12 @@ async fn remgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     if let Some(refusal) = removal_refusal(&mask) {
         return Err(vec![refusal.reason().to_owned()]);
     }
+    // REMGLINECommand.cc:78: `REMGLINE <mask> <the words after it>`.
+    cx.chan_log(&format!(
+        "REMGLINE {} {}",
+        arg(cx, 0),
+        cx.args.get(1..).unwrap_or_default().join(" ")
+    ));
     Ok(remove_glines(
         cx,
         vec![mask.clone()],
@@ -482,8 +490,7 @@ async fn remgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     ))
 }
 
-/// REMSGLINE [-fr] <mask>: removes the G-line on exactly `mask`, or with `-fr` the stored G-lines `mask` matches, at
-/// most [`MAX_FORCED_REMOVALS`] at a time.
+/// REMSGLINE [-fr] <mask>: removes the G-line on exactly `mask`, or with `-fr` every stored G-line `mask` matches.
 pub fn remsgline_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { remsgline(cx).await.unwrap_or_else(|r| r) })
 }
@@ -499,19 +506,16 @@ async fn remsgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
         ]);
     }
     let mask = canonical_block(&target);
-    let mut more = false;
+    // REMSGLINECommand.cc:76.
+    let flag = if fr { "-fr " } else { "" };
+    cx.chan_log(&format!("REMSGLINE {flag}{mask}"));
     let masks = if fr {
         match cx.store.glines().await {
-            Ok(rows) => {
-                let mut masks: Vec<String> = rows
-                    .into_iter()
-                    .map(|g| g.mask)
-                    .filter(|m| glob_match(&mask, m))
-                    .collect();
-                more = masks.len() > MAX_FORCED_REMOVALS;
-                masks.truncate(MAX_FORCED_REMOVALS);
-                masks
-            }
+            Ok(rows) => rows
+                .into_iter()
+                .map(|g| g.mask)
+                .filter(|m| glob_match(&mask, m))
+                .collect(),
             Err(e) => {
                 log_failure(cx, &mask, &e);
                 return Err(vec!["Error while reading the G-lines".to_owned()]);
@@ -520,22 +524,12 @@ async fn remsgline(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
     } else {
         vec![mask.clone()]
     };
-    let more_line = format!(
-        "More G-lines match {mask}; only {MAX_FORCED_REMOVALS} were removed, run the command again for the rest"
-    );
     Ok(remove_glines(cx, masks, move |results| {
-        let mut failed: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+        let failed: Vec<String> = results.into_iter().filter_map(Result::err).collect();
         if !failed.is_empty() {
-            if more {
-                failed.push(more_line);
-            }
             return failed;
         }
-        let mut lines = vec![format!("Removal of gline ({mask}) succeeded")];
-        if more {
-            lines.push(more_line);
-        }
-        lines
+        vec![format!("Removal of gline ({mask}) succeeded")]
     }))
 }
 
@@ -569,6 +563,8 @@ fn scan_line(g: &GlineRecord, now: i64) -> String {
 }
 
 async fn scangline(cx: &mut CommandCtx<'_>) -> Reply {
+    // SCANGLINECommand.cc:41.
+    cx.chan_log_command();
     let now = now_ms();
     let rows = match cx.store.glines().await {
         Ok(rows) => rows,
@@ -577,9 +573,10 @@ async fn scangline(cx: &mut CommandCtx<'_>) -> Reply {
             return vec!["Error while reading the G-lines".to_owned()];
         }
     };
+    // ccontrol.cc:4143, 4176: only G-lines whose expiry is ahead; a permanent channel G-line (GNUWorld's 0) is not.
     let live = rows
         .into_iter()
-        .filter(|g| g.expires_at.is_none_or(|at| at > now));
+        .filter(|g| g.expires_at.is_some_and(|at| at > now));
     if arg(cx, 0).eq_ignore_ascii_case("ID")
         && let Some(id) = cx.args.get(1)
     {
@@ -609,6 +606,8 @@ pub fn gchan_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
 }
 
 async fn gchan(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
+    // GCHANCommand.cc:58.
+    cx.chan_log_command();
     let channel = arg(cx, 0).to_owned();
     if !valid_channel(&channel) {
         return Err(vec![format!(
@@ -621,9 +620,6 @@ async fn gchan(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
         (PERM_SECS, true, 2)
     } else {
         let (secs, at) = length_and_reason_at(cx, 1)?;
-        if let Some(line) = too_long(secs) {
-            return Err(vec![line]);
-        }
         if at == 1 {
             lines.push(format!(
                 "No duration was set, using {secs} seconds by default"
@@ -672,6 +668,8 @@ async fn remgchan(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
             "Invalid channel name. It must begin with # and can't be more than {CHANNEL_MAX} characters in length."
         )]);
     }
+    // REMGCHANCommand.cc:54.
+    cx.chan_log_command();
     Ok(remove_glines(
         cx,
         vec![channel.clone()],

@@ -11,14 +11,14 @@ enum Mask {
 
 use Mask::{Access, SAccess};
 
-/// Every command and the GNUWorld mask bit that holds its right.
+/// Every right and the GNUWorld mask bit that holds it.
 ///
 /// GNUWorld keeps an oper's rights in two 32-bit masks. Each command is registered with one flag value and a choice
 /// of mask, and an oper may run it when that bit is set in that mask. The values here are GNUWorld's flag constants
-/// with the mask each command is registered against. Some commands share a bit, so they move together: GCHAN and
-/// REMGCHAN, SAY and DO, LIST and LISTUSERS. GNUWorld registers TOPIC and REOP against the `access` mask with flag
-/// values meant for `saccess`; in `access` those bits are CLEARCHAN's and TRANSLATE's, so that is what an oper's
-/// TOPIC and REOP rights actually followed there, and what is read here.
+/// with the mask each command is registered against. Commands that share a bit share a right here too
+/// ([`right_name`](crate::access::right_name)): LISTUSERS holds LIST's, DO SAY's, REMGCHAN GCHAN's, LASTCOMM
+/// LASTCOM's, and TOPIC and REOP, registered against the `access` mask with flag values meant for `saccess`, hold
+/// CLEARCHAN's and TRANSLATE's.
 const RIGHT_BITS: &[(&str, Mask, u32)] = &[
     ("HELP", Access, 0x02),
     ("MODE", Access, 0x10),
@@ -36,14 +36,13 @@ const RIGHT_BITS: &[(&str, Mask, u32)] = &[
     ("ADDUSER", Access, 0x8_0000),
     ("REMUSER", Access, 0x10_0000),
     ("MODUSER", Access, 0x20_0000),
-    ("REOP", Access, 0x40_0000),
+    ("TRANSLATE", Access, 0x40_0000),
     ("KICK", Access, 0x80_0000),
     ("ADDCOMMAND", Access, 0x100_0000),
     ("REMCOMMAND", Access, 0x200_0000),
     ("SUSPEND", Access, 0x400_0000),
     ("UNSUSPEND", Access, 0x800_0000),
     ("CLEARCHAN", Access, 0x1000_0000),
-    ("TOPIC", Access, 0x1000_0000),
     ("ADDSERVER", Access, 0x4000_0000),
     ("REMSERVER", SAccess, 0x02),
     ("CHECKNET", SAccess, 0x04),
@@ -52,10 +51,8 @@ const RIGHT_BITS: &[(&str, Mask, u32)] = &[
     ("LISTIGNORES", SAccess, 0x40),
     ("REMIGNORE", SAccess, 0x80),
     ("LIST", SAccess, 0x100),
-    ("LISTUSERS", SAccess, 0x100),
     ("COMMANDS", SAccess, 0x200),
     ("GCHAN", SAccess, 0x800),
-    ("REMGCHAN", SAccess, 0x800),
     ("USERINFO", SAccess, 0x2000),
     ("STATUS", SAccess, 0x4000),
     ("SHUTDOWN", SAccess, 0x8000),
@@ -64,7 +61,6 @@ const RIGHT_BITS: &[(&str, Mask, u32)] = &[
     ("MAXUSERS", SAccess, 0x4_0000),
     ("CONFIG", SAccess, 0x8_0000),
     ("SAY", SAccess, 0x10_0000),
-    ("DO", SAccess, 0x10_0000),
     ("NOMODE", SAccess, 0x20_0000),
     ("SGLINE", SAccess, 0x80_0000),
     ("REMSGLINE", SAccess, 0x100_0000),
@@ -161,7 +157,7 @@ mod tests {
     use super::default_masks::*;
     use super::*;
 
-    /// Every right has one bit; LASTCOMM checks LASTCOM's, as in GNUWorld.
+    /// Every right has one bit; the commands sharing a bit share a right, as in GNUWorld.
     #[test]
     fn every_right_has_a_bit() {
         let rights: std::collections::BTreeSet<&str> = crate::access::COMMANDS
@@ -176,7 +172,9 @@ mod tests {
             assert_eq!(n, 1, "{right}");
         }
         assert_eq!(RIGHT_BITS.len(), rights.len());
-        assert!(!rights.contains("LASTCOMM"));
+        for shared in ["LASTCOMM", "LISTUSERS", "DO", "REMGCHAN", "TOPIC", "REOP"] {
+            assert!(!rights.contains(shared), "{shared}");
+        }
     }
 
     #[test]
@@ -197,17 +195,9 @@ mod tests {
         // An OPER without KICK (access) and with CONFIG (saccess).
         let got = right_overrides(Level::Oper, OPER & !0x800000, SOPER | 0x80000);
         assert_eq!(got, vec![("KICK", false), ("CONFIG", true)]);
-        // A bit shared by two commands moves both: GCHAN and REMGCHAN, SAY and DO.
+        // A bit shared by two commands is one right, held by both: GCHAN and REMGCHAN, SAY and DO.
         let got = right_overrides(Level::Admin, ADMIN, SADMIN | 0x800 | 0x100000);
-        assert_eq!(
-            got,
-            vec![
-                ("GCHAN", true),
-                ("REMGCHAN", true),
-                ("SAY", true),
-                ("DO", true)
-            ]
-        );
+        assert_eq!(got, vec![("GCHAN", true), ("SAY", true)]);
         // An empty mask takes every right of the level away.
         let got = right_overrides(Level::Uhs, 0, 0);
         assert_eq!(got, vec![("HELP", false), ("ANNOUNCE", false)]);

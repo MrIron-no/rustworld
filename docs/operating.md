@@ -192,8 +192,8 @@ scopes = [
     "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
     "channel.invite",     # ccontrol: INVITE
-    "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks
-    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE, the oper channels' +ns and opping IRC operators there
+    "channel.kick",       # ccontrol: KICK and CLEARCHAN -d
+    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
     "channel.opmode",     # ccontrol: REOP
     "channel.topic",      # ccontrol: TOPIC by the server
     "gline",              # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines

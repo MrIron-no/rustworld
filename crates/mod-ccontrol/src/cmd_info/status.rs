@@ -3,20 +3,20 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rustworld_core::{AuditEntry, AuditError, BoxFuture, Ctx, StateSeq};
+use rustworld_core::{AuditEntry, AuditError, BoxFuture, Ctx};
 use rustworld_mesh::State;
 use rustworld_util::text::sanitize;
-use rustworld_util::time::{format_ago, format_duration, format_time, now_unix_ms, time_and_age};
+use rustworld_util::time::{format_ago, format_duration, now_unix_ms};
 use tracing::Level as LogLevel;
 
 use super::{clean, now_ms, unsigned_ms};
 use crate::CControl;
 use crate::commands::{CommandCtx, Reply};
+use crate::gnutime::asc_time;
 use crate::store::{MaxUsers, Store};
 
-/// LASTCOM's line count without an argument, and the most it shows.
-const LASTCOM_DEFAULT: usize = 20;
-const LASTCOM_MAX: usize = 100;
+/// LASTCOM's line count without an argument.
+const LASTCOM_DEFAULT: u32 = 20;
 
 /// What the information commands keep between messages.
 #[derive(Debug, Default)]
@@ -60,23 +60,19 @@ pub(crate) fn maxusers_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, 
     })
 }
 
-/// The MAXUSERS reply for `current` users and the recorded maximum `max`.
+/// The MAXUSERS reply for `current` users and the recorded maximum `max` (MAXUSERSCommand.cc:34-40). Before any
+/// maximum is recorded GNUWorld shows 0 recorded at the epoch.
 pub(crate) fn maxusers_lines(current: usize, max: Option<&MaxUsers>, now: u64) -> Reply {
-    let mut out = vec![format!("Current number of users is: {current}")];
-    match max {
-        Some(m) => {
-            out.push(format!(
-                "Maximum number of users ever recorded is: {}",
-                m.count
-            ));
-            out.push(format!(
-                "Recorded on {}",
-                time_and_age(unsigned_ms(m.at), now)
-            ));
-        }
-        None => out.push("No maximum number of users has been recorded yet".to_owned()),
-    }
-    out
+    let (count, at) = max.map_or((0, 0), |m| (m.count, m.at / 1000));
+    vec![
+        format!("Current number of users is: {current}"),
+        format!("Maximum number of users ever recorded is: {count}"),
+        format!(
+            "Recorded on {} ({} ago)",
+            asc_time(at),
+            format_ago(unsigned_ms(at * 1000), now / 1000 * 1000)
+        ),
+    ]
 }
 
 /// Reads the recorded maximum user count into `info` (on load), so a connect never waits for the table. A failure is
@@ -192,134 +188,136 @@ impl MaxUsersWriter {
     }
 }
 
-/// What STATUS reports.
+/// What STATUS reports, as GNUWorld's `showStatus` (ccontrol.cc:4466-4481) names it.
 pub(crate) struct StatusFacts {
     /// When the instance was initialised (unix ms; 0 when unknown).
     pub(crate) started_ms: u64,
-    pub(crate) opers: usize,
-    /// Active G-lines on the network.
+    /// The addresses connected users come from (GNUWorld's clone hosts map).
+    pub(crate) clone_hosts: usize,
+    /// G-lines sent and waiting for the network's answer (GNUWorld's G-line queue).
+    pub(crate) queued_glines: usize,
+    /// The tracked servers (`ccServer`).
+    pub(crate) servers: usize,
+    /// The stored G-lines (`ccGline`).
     pub(crate) glines: usize,
+    /// The opers (`ccUser`, and the users map).
+    pub(crate) opers: usize,
+    /// The limit groups (`ccIpLisp`).
     pub(crate) groups: usize,
+    /// The netblocks (`ccIpLnb`).
     pub(crate) netblocks: usize,
-    pub(crate) nomode: usize,
-    /// Users on the network.
-    pub(crate) users: usize,
     pub(crate) burst_count: u32,
     pub(crate) burst_interval: Duration,
-    /// Whether the audit log can be read.
-    pub(crate) audit: Result<(), AuditError>,
-    /// The core's current state.
-    pub(crate) core: CoreState,
-}
-
-/// The core's state as STATUS shows it.
-pub(crate) enum CoreState {
-    /// The instance does not have core control.
-    NoControl,
-    /// The core did not answer; the error is logged.
-    Unavailable,
-    /// The core has no state yet.
-    NoState,
-    /// The core's current state number.
-    Seq(StateSeq),
+    pub(crate) cclones_time: Duration,
+    /// Whether G-lines are saved (`-SGline`).
+    pub(crate) save_glines: bool,
 }
 
 /// STATUS: the module's diagnostics.
 pub(crate) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move {
+        // STATUSCommand.cc:36.
+        cx.chan_log("STATUS");
         let net = cx.ctx.net();
-        let now = now_unix_ms();
-        let store = cx.store.snapshot();
-        let audit = cx.ctx.audit_recent(1).await.map(|_| ());
-        if let Err(e @ AuditError::Db(_)) = &audit {
-            let text = format!("STATUS: reading the audit log failed: {e}");
-            cx.ctx.log_event(LogLevel::WARN, None, &text);
-        }
-        let core = match cx.ctx.control() {
-            None => CoreState::NoControl,
-            Some(control) => match control.status().await {
-                Ok(status) => status.seq.map_or(CoreState::NoState, CoreState::Seq),
-                Err(e) => {
-                    let text = format!("STATUS: reading the core state failed: {e}");
-                    cx.ctx.log_event(LogLevel::WARN, None, &text);
-                    CoreState::Unavailable
-                }
-            },
+        let servers = match cx.store.servers().await {
+            Ok(servers) => servers.len(),
+            Err(e) => {
+                let text = format!("STATUS: reading the servers failed: {e}");
+                cx.ctx.log_event(LogLevel::WARN, None, &text);
+                0
+            }
         };
+        let glines = match cx.store.glines().await {
+            Ok(glines) => glines.len(),
+            Err(e) => {
+                let text = format!("STATUS: reading the G-lines failed: {e}");
+                cx.ctx.log_event(LogLevel::WARN, None, &text);
+                0
+            }
+        };
+        let store = cx.store.snapshot();
+        let clone_hosts = net
+            .state()
+            .users
+            .values()
+            .map(|u| u.ip.as_str())
+            .filter(|ip| !ip.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         let facts = StatusFacts {
             started_ms: cx.info.started_ms,
+            clone_hosts,
+            queued_glines: cx.pending_glines.len(),
+            servers,
+            glines,
             opers: store.opers.len(),
-            glines: net
-                .glines()
-                .iter()
-                .filter(|g| g.active && g.expire_ms > now)
-                .count(),
             groups: store.limit_groups.len(),
             netblocks: store.netblocks.len(),
-            nomode: store.nomode.len(),
-            users: net.state().users.len(),
             burst_count: store.settings.gline_burst_count,
             burst_interval: store.settings.gline_burst_interval,
-            audit,
-            core,
+            cclones_time: store.settings.cclones_time,
+            save_glines: store.settings.sync_network_glines,
         };
-        status_lines(&facts, now)
+        status_lines(&facts, now_unix_ms())
     })
 }
 
-/// The STATUS reply for `f`.
+/// The STATUS reply for `f`, GNUWorld's lines (ccontrol.cc:4466-4481). The version line names RustWorld's version;
+/// RustWorld does not burst, so `Currently Bursting` is always NO.
 pub(crate) fn status_lines(f: &StatusFacts, now: u64) -> Reply {
     let uptime = if f.started_ms == 0 {
-        "unknown".to_owned()
+        "0s".to_owned()
     } else {
-        format!(
-            "{} [since {}]",
-            format_ago(f.started_ms, now),
-            format_time(f.started_ms)
-        )
-    };
-    let audit = match &f.audit {
-        Ok(()) => "available".to_owned(),
-        Err(AuditError::NotConfigured) => "not configured".to_owned(),
-        Err(AuditError::NotReady) => "not ready".to_owned(),
-        Err(AuditError::Disabled) => "disabled".to_owned(),
-        Err(_) => "unreadable (see the log)".to_owned(),
-    };
-    let core = match &f.core {
-        CoreState::NoControl => "not available (the instance does not have control)".to_owned(),
-        CoreState::Seq(seq) => format!("seq {}", seq.0),
-        CoreState::NoState => "no state yet".to_owned(),
-        CoreState::Unavailable => "unavailable (see the log)".to_owned(),
+        format_ago(f.started_ms, now)
     };
     vec![
-        format!("Service uptime: {uptime}"),
-        format!("Users on the network: {}", f.users),
         format!(
-            "Opers: {}, Active G-lines: {}, Limit groups: {}, Netblocks: {}, NOMODE channels: {}",
-            f.opers, f.glines, f.groups, f.netblocks, f.nomode
+            "CControl version {}.{} [RustWorld {}]",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION")
         ),
+        format!("Service Uptime: {uptime}"),
+        format!("Monitoring {} different clones hosts", f.clone_hosts),
+        format!("{} glines are waiting in the gline queue", f.queued_glines),
+        "Allocated Structures:".to_owned(),
         format!(
-            "(Gline Burst) - GBCount: {}, GBInterval: {}",
+            "ccServer: {}, ccGline: {}, ccUser: {}, ccIpLisp: {}, ccIpLnb: {}",
+            f.servers, f.glines, f.opers, f.groups, f.netblocks
+        ),
+        format!("Total of {} users in the map", f.opers),
+        format!(
+            "(Gline Burst) - GBCount: {} , GBInterval: {}",
             f.burst_count,
-            format_duration(f.burst_interval)
+            f.burst_interval.as_secs()
         ),
-        format!("Audit log: {audit}"),
-        format!("Core state: {core}"),
+        format!(
+            "  ({} between announcements per block)",
+            format_duration(f.cclones_time)
+        ),
+        format!(
+            "Save gline is: {}",
+            if f.save_glines { "Enabled" } else { "Disabled" }
+        ),
+        "Currently Bursting: NO".to_owned(),
     ]
 }
 
-/// LASTCOM [lines] [days]: the instance's audited commands. Without `days`, the latest ones, oldest first; with it,
-/// the first ones from that many days back on, newest first. GNUWorld prints its query's rows in reverse either way:
-/// the latest come newest first and the ones from `days` back oldest first.
+/// LASTCOM [lines] [days]: the instance's audited commands, as LASTCOMCommand.cc:47-101 lists GNUWorld's command
+/// log. Without `days`, the latest ones, oldest first; with it, the first ones from that many days back on, newest
+/// first: GNUWorld prints its query's rows in reverse either way.
 pub(crate) fn lastcom_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move {
+        // LASTCOMCommand.cc:49.
+        cx.chan_log("LASTCOM");
         let wanted = match lastcom_args(cx.args) {
             Ok(wanted) => wanted,
             Err(refusal) => return vec![refusal],
         };
+        let count = usize::try_from(wanted.count).unwrap_or(usize::MAX);
         let result = match lastcom_since(wanted, now_unix_ms()) {
-            Some(since) => cx.ctx.audit_since(wanted.count, since).await,
-            None => cx.ctx.audit_recent(wanted.count).await,
+            Some(since) => cx.ctx.audit_since(count, since).await,
+            None => cx.ctx.audit_recent(count).await,
         }
         .map(reversed);
         if let Err(AuditError::Db(e)) = &result {
@@ -336,10 +334,11 @@ fn reversed(mut entries: Vec<AuditEntry>) -> Vec<AuditEntry> {
     entries
 }
 
-/// Where LASTCOM's list starts when `wanted` asks for it at `now` (unix ms): `days` back, or `None` for the latest
-/// records.
+/// Where LASTCOM's list starts when `wanted` asks for it at `now` (unix ms): `days` back when days were given, or
+/// `None` for the latest records.
 pub(crate) fn lastcom_since(wanted: LastcomArgs, now: u64) -> Option<i64> {
-    (wanted.days > 0)
+    wanted
+        .days_given
         .then(|| now.saturating_sub(u64::from(wanted.days) * 86_400_000))
         .and_then(|ms| i64::try_from(ms).ok())
 }
@@ -351,39 +350,43 @@ const LASTCOM_MAX_DAYS: u32 = 365;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LastcomArgs {
     /// How many records at most.
-    pub count: usize,
-    /// How many days back, at most; 0 for no limit.
+    pub count: u32,
+    /// How many days back.
     pub days: u32,
+    /// Whether the days were given (GNUWorld's query then starts that many days back, even at 0).
+    pub days_given: bool,
 }
 
-/// What LASTCOM with `args` shows: [`LASTCOM_DEFAULT`] records without an argument, at most [`LASTCOM_MAX`], from
-/// at most [`LASTCOM_MAX_DAYS`] days back.
+/// GNUWorld's `atoi`: the leading digits of `s`, 0 when there are none.
+fn atoi(s: &str) -> u32 {
+    let digits: String = s
+        .trim_start()
+        .trim_start_matches('+')
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits
+        .parse()
+        .unwrap_or(if digits.is_empty() { 0 } else { u32::MAX })
+}
+
+/// What LASTCOM with `args` shows (LASTCOMCommand.cc:54-77): [`LASTCOM_DEFAULT`] records without an argument, else
+/// the number given (read as `atoi`), from at most [`LASTCOM_MAX_DAYS`] days back.
 pub(crate) fn lastcom_args(args: &[String]) -> Result<LastcomArgs, String> {
-    let count = match args.first().map(|w| w.parse::<usize>()) {
-        None => LASTCOM_DEFAULT,
-        Some(Ok(n)) if n > 0 => n.min(LASTCOM_MAX),
-        Some(_) => {
-            return Err(format!(
-                "The number of lines must be a number from 1 to {LASTCOM_MAX}"
-            ));
-        }
-    };
-    let days = match args.get(1).map(|w| w.parse::<u32>()) {
-        None => 0,
-        Some(Ok(d)) if d > LASTCOM_MAX_DAYS => {
-            return Err("You can't see the log for more than a year ago".to_owned());
-        }
-        Some(Ok(d)) => d,
-        Some(Err(_)) => {
-            return Err(format!(
-                "The number of days must be a number from 0 to {LASTCOM_MAX_DAYS}"
-            ));
-        }
-    };
-    Ok(LastcomArgs { count, days })
+    let count = args.first().map_or(LASTCOM_DEFAULT, |w| atoi(w));
+    let days = args.get(1).map_or(0, |w| atoi(w));
+    if days > LASTCOM_MAX_DAYS {
+        return Err("You can't see the log for more than a year ago".to_owned());
+    }
+    Ok(LastcomArgs {
+        count,
+        days,
+        days_given: args.len() > 1,
+    })
 }
 
-/// The LASTCOM reply for the records read (in the order shown) or the failure to read them, `wanted` asking for them.
+/// The LASTCOM reply for the records read (in the order shown) or the failure to read them, `wanted` asking for them:
+/// `[ <time> - <account> (<nick!user@host>) ] <command line>` per record, as GNUWorld's command log has them.
 pub(crate) fn lastcom_lines(
     result: Result<Vec<AuditEntry>, AuditError>,
     wanted: LastcomArgs,
@@ -403,16 +406,16 @@ pub(crate) fn lastcom_lines(
     )];
     out.extend(entries.iter().map(|e| {
         let line = format!(
-            "[{}] ({}) {}: {} {}",
-            format_time(unsigned_ms(e.ts_unix_ms)),
-            clean(e.actor_account.as_deref().unwrap_or("-")),
+            "[ {} - {} ({}) ] {} {}",
+            asc_time(e.ts_unix_ms / 1000),
+            clean(e.actor_account.as_deref().unwrap_or("Unknown")),
             clean(&e.actor),
             sanitize(&e.command),
             clean(&e.args)
         );
         line.trim_end().to_owned()
     }));
-    out.push("End of command log".to_owned());
+    out.push("End of debug log".to_owned());
     out
 }
 
@@ -429,6 +432,7 @@ mod tests {
     use super::*;
     use crate::commands::tests::Fixture;
 
+    /// MAXUSERSCommand.cc:34-40 with convertToAscTime (ccontrol.cc:2615-2621) and Ago (ccontrol_generic.cc:67-73).
     #[test]
     fn maxusers_lines_with_and_without_a_record() {
         let at = i64::try_from(NOW).unwrap() - 7_200_000;
@@ -437,71 +441,58 @@ mod tests {
             strs(&[
                 "Current number of users is: 3",
                 "Maximum number of users ever recorded is: 10",
-                "Recorded on 2026-12-15 10:34:56 UTC (2h ago)",
+                "Recorded on Tue Dec 15 10:34:56 2026 (2h ago)",
             ])
         );
         assert_eq!(
             maxusers_lines(3, None, NOW),
             strs(&[
                 "Current number of users is: 3",
-                "No maximum number of users has been recorded yet",
+                "Maximum number of users ever recorded is: 0",
+                "Recorded on Thu Jan  1 00:00:00 1970 (20802d12h34m56s ago)",
             ])
         );
     }
 
+    /// ccontrol.cc:4466-4481: GNUWorld's eleven STATUS lines.
     #[test]
     fn status_lines_show_the_facts() {
         let facts = StatusFacts {
             started_ms: NOW - 90_000,
-            opers: 2,
+            clone_hosts: 7,
+            queued_glines: 2,
+            servers: 3,
             glines: 4,
+            opers: 2,
             groups: 3,
             netblocks: 5,
-            nomode: 1,
-            users: 42,
             burst_count: 5,
             burst_interval: Duration::from_secs(5),
-            audit: Ok(()),
-            core: CoreState::Seq(StateSeq(17)),
+            cclones_time: Duration::from_secs(60),
+            save_glines: true,
         };
+        let version = format!(
+            "CControl version {}.{} [RustWorld {}]",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            env!("CARGO_PKG_VERSION")
+        );
+        let lines = status_lines(&facts, NOW);
+        assert_eq!(lines[0], version);
         assert_eq!(
-            status_lines(&facts, NOW),
+            lines[1..],
             strs(&[
-                "Service uptime: 1m30s [since 2026-12-15 12:33:26 UTC]",
-                "Users on the network: 42",
-                "Opers: 2, Active G-lines: 4, Limit groups: 3, Netblocks: 5, NOMODE channels: 1",
-                "(Gline Burst) - GBCount: 5, GBInterval: 5s",
-                "Audit log: available",
-                "Core state: seq 17",
+                "Service Uptime: 1m30s",
+                "Monitoring 7 different clones hosts",
+                "2 glines are waiting in the gline queue",
+                "Allocated Structures:",
+                "ccServer: 3, ccGline: 4, ccUser: 2, ccIpLisp: 3, ccIpLnb: 5",
+                "Total of 2 users in the map",
+                "(Gline Burst) - GBCount: 5 , GBInterval: 5",
+                "  (1m between announcements per block)",
+                "Save gline is: Enabled",
+                "Currently Bursting: NO",
             ])
-        );
-        let facts = StatusFacts {
-            audit: Err(AuditError::NotReady),
-            core: CoreState::NoControl,
-            ..facts
-        };
-        let lines = status_lines(&facts, NOW);
-        assert_eq!(lines[4], "Audit log: not ready");
-        assert_eq!(
-            lines[5],
-            "Core state: not available (the instance does not have control)"
-        );
-        let facts = StatusFacts {
-            audit: Err(AuditError::Disabled),
-            core: CoreState::NoState,
-            ..facts
-        };
-        let lines = status_lines(&facts, NOW);
-        assert_eq!(lines[4], "Audit log: disabled");
-        assert_eq!(lines[5], "Core state: no state yet");
-        // The core's error goes to the log, not to the reply.
-        let facts = StatusFacts {
-            core: CoreState::Unavailable,
-            ..facts
-        };
-        assert_eq!(
-            status_lines(&facts, NOW)[5],
-            "Core state: unavailable (see the log)"
         );
     }
 
@@ -517,8 +508,13 @@ mod tests {
         }
     }
 
-    const ALL: LastcomArgs = LastcomArgs { count: 20, days: 0 };
+    const ALL: LastcomArgs = LastcomArgs {
+        count: 20,
+        days: 0,
+        days_given: false,
+    };
 
+    /// LASTCOMCommand.cc:83-99: `[ <asctime> - <oper> (<nick!user@host>) ] <line>`, `End of debug log`.
     #[test]
     fn lastcom_lines_oldest_first() {
         let entries = vec![
@@ -529,14 +525,14 @@ mod tests {
             lastcom_lines(Ok(entries), ALL),
             strs(&[
                 "Listing last 20 messages from day 0",
-                "[2026-12-15 12:33:56 UTC] (-) alice!a@a.example: GLINE *@x 1h spam",
-                "[2026-12-15 12:34:56 UTC] (alice) alice!a@a.example: MAXUSERS",
-                "End of command log",
+                "[ Tue Dec 15 12:33:56 2026 - Unknown (alice!a@a.example) ] GLINE *@x 1h spam",
+                "[ Tue Dec 15 12:34:56 2026 - alice (alice!a@a.example) ] MAXUSERS",
+                "End of debug log",
             ])
         );
         assert_eq!(
             lastcom_lines(Ok(Vec::new()), ALL),
-            ["Listing last 20 messages from day 0", "End of command log"]
+            ["Listing last 20 messages from day 0", "End of debug log"]
         );
     }
 
@@ -545,22 +541,24 @@ mod tests {
     fn lastcom_days_start_the_list_that_many_days_back() {
         const DAY: u64 = 86_400_000;
         assert_eq!(lastcom_since(ALL, NOW), None);
-        let one_day = LastcomArgs { count: 5, days: 1 };
+        let one_day = LastcomArgs {
+            count: 5,
+            days: 1,
+            days_given: true,
+        };
         assert_eq!(
             lastcom_since(one_day, NOW),
             Some(i64::try_from(NOW - DAY).unwrap())
         );
-        let year = LastcomArgs {
+        let zero = LastcomArgs {
             count: 5,
-            days: 365,
+            days: 0,
+            days_given: true,
         };
-        assert_eq!(
-            lastcom_since(year, NOW),
-            Some(i64::try_from(NOW - 365 * DAY).unwrap())
-        );
+        assert_eq!(lastcom_since(zero, NOW), Some(i64::try_from(NOW).unwrap()));
         assert_eq!(
             lastcom_lines(Ok(Vec::new()), one_day),
-            ["Listing last 5 messages from day 1", "End of command log"]
+            ["Listing last 5 messages from day 1", "End of debug log"]
         );
     }
 
@@ -584,30 +582,28 @@ mod tests {
         );
     }
 
+    /// LASTCOMCommand.cc:54-77: the numbers read as `atoi`, no cap on the count, more than 365 days refused.
     #[test]
     fn lastcom_counts_and_days() {
-        let ok = |count, days| Ok(LastcomArgs { count, days });
-        assert_eq!(lastcom_args(&[]), ok(20, 0));
-        assert_eq!(lastcom_args(&args("5")), ok(5, 0));
-        assert_eq!(lastcom_args(&args("500")), ok(100, 0));
-        assert_eq!(lastcom_args(&args("5 3")), ok(5, 3));
-        assert_eq!(lastcom_args(&args("5 365")), ok(5, 365));
-        for bad in ["0", "-1", "x", "x 3"] {
-            assert_eq!(
-                lastcom_args(&args(bad)),
-                Err("The number of lines must be a number from 1 to 100".to_owned())
-            );
-        }
+        let ok = |count, days, days_given| {
+            Ok(LastcomArgs {
+                count,
+                days,
+                days_given,
+            })
+        };
+        assert_eq!(lastcom_args(&[]), ok(20, 0, false));
+        assert_eq!(lastcom_args(&args("5")), ok(5, 0, false));
+        assert_eq!(lastcom_args(&args("500")), ok(500, 0, false));
+        assert_eq!(lastcom_args(&args("x")), ok(0, 0, false));
+        assert_eq!(lastcom_args(&args("7x")), ok(7, 0, false));
+        assert_eq!(lastcom_args(&args("5 3")), ok(5, 3, true));
+        assert_eq!(lastcom_args(&args("5 x")), ok(5, 0, true));
+        assert_eq!(lastcom_args(&args("5 365")), ok(5, 365, true));
         assert_eq!(
             lastcom_args(&args("5 366")),
             Err("You can't see the log for more than a year ago".to_owned())
         );
-        for bad in ["5 x", "5 -1"] {
-            assert_eq!(
-                lastcom_args(&args(bad)),
-                Err("The number of days must be a number from 0 to 365".to_owned())
-            );
-        }
     }
 
     #[tokio::test]
@@ -619,10 +615,8 @@ mod tests {
             f.notices(1, "LASTCOM").await,
             ["The audit log is not configured"]
         );
-        assert_eq!(
-            f.notices(1, "LASTCOM 0").await,
-            ["The number of lines must be a number from 1 to 100"]
-        );
+        // LASTCOMCommand.cc:49.
+        assert_eq!(f.take_logs().1, ["LASTCOM"]);
     }
 
     #[tokio::test]
@@ -630,16 +624,14 @@ mod tests {
         let Some(mut f) = Fixture::new("maxusers_and_status_through_dispatch").await else {
             return;
         };
-        assert_eq!(
-            f.notices(1, "MAXUSERS").await,
-            [
-                "Current number of users is: 16",
-                "No maximum number of users has been recorded yet",
-            ]
-        );
+        let maxusers = f.notices(1, "MAXUSERS").await;
+        assert_eq!(maxusers[0], "Current number of users is: 16");
+        assert_eq!(maxusers[1], "Maximum number of users ever recorded is: 0");
         let status = f.notices(1, "STATUS").await;
-        assert_eq!(status[4], "Audit log: not configured");
-        assert_eq!(status.len(), 6);
+        assert_eq!(status.len(), 11);
+        assert_eq!(status[3], "0 glines are waiting in the gline queue");
+        // STATUSCommand.cc:36; MAXUSERS logs nothing.
+        assert_eq!(f.take_logs().1, ["STATUS"]);
     }
 
     /// The module of `f`'s database with the stored maximum read, as after a load.
@@ -777,7 +769,7 @@ mod tests {
         let entries = vec![entry(NOW, Some("\x02alice"), "GLINE", "*@x 1h \x034spam")];
         assert_eq!(
             lastcom_lines(Ok(entries), ALL)[1],
-            "[2026-12-15 12:34:56 UTC] (alice) alice!a@a.example: GLINE *@x 1h spam"
+            "[ Tue Dec 15 12:34:56 2026 - alice (alice!a@a.example) ] GLINE *@x 1h spam"
         );
     }
 }

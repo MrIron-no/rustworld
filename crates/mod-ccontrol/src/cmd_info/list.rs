@@ -3,16 +3,17 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rustworld_core::{BoxFuture, GlineInfo, NetQuery, ServerInfo};
+use rustworld_core::{BoxFuture, NetQuery, ServerInfo};
+use rustworld_mesh::State;
 use rustworld_util::mask::glob_match;
 use rustworld_util::text::{columns, sanitize};
-use rustworld_util::time::{format_duration, format_time, now_unix_ms, time_and_age};
+use rustworld_util::time::{format_duration, now_unix_ms};
 use tracing::Level as LogLevel;
 
-use super::{MAX_SHOWN, clean, level_of, more_not_shown, unsigned_ms};
-use crate::access::Level;
+use super::translate::member_numeric;
+use super::{MAX_SHOWN, clean, more_not_shown};
 use crate::commands::{CommandCtx, Reply};
-use crate::store::{Snapshot, TrackedServer};
+use crate::store::{GlineRecord, Snapshot, TrackedServer};
 
 /// The mode letters LIST channels modes accepts, besides the signs.
 const LIST_MODE_LETTERS: &str = "klimnpstrD";
@@ -22,14 +23,25 @@ pub(crate) fn list_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
     Box::pin(async move { list_reply(cx).await })
 }
 
-/// The work of LIST.
+/// The work of LIST, as LISTCommand.cc:40-280.
 async fn list_reply(cx: &mut CommandCtx<'_>) -> Reply {
+    // LISTCommand.cc:57.
+    cx.chan_log_command();
     let net = cx.ctx.net();
     let kind = cx.args.first().map(|k| k.to_ascii_lowercase());
     match kind.as_deref() {
-        Some("glines") => list_glines(&net.glines(), now_unix_ms()),
+        Some("glines") => match cx.store.glines().await {
+            Ok(glines) => list_glines(&glines, now_unix_ms()),
+            Err(e) => {
+                let text = format!("LIST glines: {e}");
+                cx.ctx.log_event(LogLevel::WARN, None, &text);
+                vec!["Error while reading the G-line list".to_owned()]
+            }
+        },
+        // GNUWorld's `listSuspended` does nothing (ccontrol.cc:4201).
+        Some("suspended") => Vec::new(),
         Some("servers") => match cx.store.servers().await {
-            Ok(tracked) => list_servers(&tracked, &net.servers(), now_unix_ms()),
+            Ok(tracked) => list_servers(&tracked, &net.servers(), net.state()),
             Err(e) => {
                 let text = format!("LIST servers: {e}");
                 cx.ctx.log_event(LogLevel::WARN, None, &text);
@@ -42,112 +54,81 @@ async fn list_reply(cx: &mut CommandCtx<'_>) -> Reply {
         ],
         Some("nomodechannels") => list_nomode(cx.store.snapshot()),
         Some("limits") => list_limits(cx.store.snapshot(), &net),
-        Some("channels") => {
-            let coder = level_of(cx.oper) == Level::Coder;
-            list_channels(&net, &cx.args[1..], cx.rest(2), coder)
-        }
+        Some("channels") => list_channels(&net, &cx.args[1..]),
         _ => vec!["Unknown list type - see HELP".to_owned()],
     }
 }
 
-/// When a G-line expiring at `expire_ms` ends, seen at `now`.
-fn expiry(expire_ms: u64, now: u64) -> String {
-    // ircu3 marks a G-line that never expires with the largest time.
-    if expire_ms == u64::MAX {
-        return "never".to_owned();
-    }
-    format!(
-        "{} (in {})",
-        format_time(expire_ms),
-        format_duration(Duration::from_millis(expire_ms.saturating_sub(now)))
-    )
-}
-
-/// LIST glines: the active G-lines of the network, user@host and channel ones first, then the realname ones; at most
-/// [`MAX_SHOWN`] in all.
-pub(crate) fn list_glines(glines: &[GlineInfo], now: u64) -> Reply {
-    let live = |realname: bool| {
-        glines
-            .iter()
-            .filter(move |g| g.active && g.expire_ms > now && g.mask.starts_with("$R") == realname)
-    };
+/// LIST glines: the stored G-lines that have not expired, as GNUWorld's `listGlines` (ccontrol.cc:4135-4162) shows
+/// them: user@host and channel G-lines, then the realname ones (whose lines end in a `.`). A permanent channel G-line
+/// (no expiry, GNUWorld's 0) is left out, as there.
+pub(crate) fn list_glines(glines: &[GlineRecord], now: u64) -> Reply {
+    let now_s = i64::try_from(now / 1000).unwrap_or(i64::MAX);
     let mut out = Vec::new();
-    let mut shown = 0;
-    let mut hidden = 0;
-    for (header, realname) in [
-        ("-= Gline List =-", false),
-        ("-= RealName Gline List =-", true),
+    for (header, realname, end) in [
+        ("-= Gline List =-", false, ""),
+        ("-= RealName Gline List =-", true, "."),
     ] {
         out.push(header.to_owned());
-        for g in live(realname) {
-            if shown == MAX_SHOWN {
-                hidden += 1;
+        for g in glines
+            .iter()
+            .filter(|g| g.mask.starts_with("$R") == realname)
+        {
+            let Some(expires) = g.expires_at.map(|t| t / 1000).filter(|t| *t > now_s) else {
                 continue;
-            }
-            shown += 1;
+            };
+            let added = g.set_at / 1000;
             out.push(format!(
-                "Host: {}, Expires: {}, Added by {}",
+                "Host: {}, Expires: [{expires}] {}, Added by {} at [{added}] {} ago{end}",
                 clean(&g.mask),
-                expiry(g.expire_ms, now),
-                clean(&g.set_by)
+                duration(expires - now_s),
+                clean(&g.set_by),
+                duration(now_s - added)
             ));
         }
-    }
-    if hidden > 0 {
-        out.push(format!(
-            "{hidden} more G-lines are not shown; use SCANGLINE to search them"
-        ));
     }
     out.push("-= End Of Gline List =-".to_owned());
     out
 }
 
-/// LIST servers: the tracked servers with their state on the network, then the network members not tracked.
-pub(crate) fn list_servers(tracked: &[TrackedServer], members: &[ServerInfo], now: u64) -> Reply {
-    let member = |name: &str| members.iter().find(|m| m.name.eq_ignore_ascii_case(name));
+/// GNUWorld's `Duration` (ccontrol_generic.cc:29-65) of `secs`.
+fn duration(secs: i64) -> String {
+    format_duration(Duration::from_secs(u64::try_from(secs).unwrap_or(0)))
+}
+
+/// LIST servers: the tracked servers as GNUWorld's `listServers` (ccontrol.cc:4203-4241) shows them: the server's
+/// P10 numeric and its value (empty and 0 without a P10 border), its name and version, `*MISSING*` for a missing
+/// server whose reports are on. RustWorld polls no versions and pings no servers, so the version is empty and no lag
+/// is shown.
+pub(crate) fn list_servers(
+    tracked: &[TrackedServer],
+    members: &[ServerInfo],
+    state: &State,
+) -> Reply {
     let mut out = Vec::new();
     for t in tracked {
         let name = sanitize(&t.name);
-        out.push(match member(&t.name) {
-            None => format!("Name: {name} (not a network member)"),
-            Some(m) if m.linked => {
-                format!("Name: {name} Role: {} Users: {} (linked)", m.role, m.users)
+        let member = members
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(&t.name));
+        let (yy, n) = member
+            .and_then(|m| member_numeric(state, m.id))
+            .unwrap_or_default();
+        out.push(match member {
+            Some(m) if m.linked => format!("{yy:>3} ({n:4}) Name: {name} Version: "),
+            _ if t.report_missing => {
+                format!("{yy:>3} ({n:4}) Name: {name} Version:  (\u{2}*MISSING*\u{2})")
             }
-            Some(m) => {
-                let state = if t.report_missing {
-                    let since = m
-                        .absent_since_ms
-                        .or(t.last_split.map(unsigned_ms))
-                        .map(|at| format!(" since {}", time_and_age(at, now)))
-                        .unwrap_or_default();
-                    format!("\u{2}*MISSING*\u{2}{since}")
-                } else {
-                    "split".to_owned()
-                };
-                format!("Name: {name} Role: {} ({state})", m.role)
-            }
+            _ => format!("           Name: {name} Version: "),
         });
     }
-    for m in members {
-        if tracked.iter().any(|t| t.name.eq_ignore_ascii_case(&m.name)) {
-            continue;
-        }
-        out.push(format!(
-            "Name: {} Role: {} Users: {} ({}, not tracked)",
-            sanitize(&m.name),
-            m.role,
-            m.users,
-            if m.linked { "linked" } else { "split" }
-        ));
-    }
-    out.push("End of server list".to_owned());
     out
 }
 
-/// LIST nomodechannels: the channels mode commands refuse, at most [`MAX_SHOWN`].
+/// LIST nomodechannels: the channels mode commands refuse (ccontrol.cc:4243-4252).
 pub(crate) fn list_nomode(store: &Snapshot) -> Reply {
     let mut out = vec!["-= Bad Channels (NOMODE) List =-".to_owned()];
-    out.extend(store.nomode.values().take(MAX_SHOWN).map(|c| {
+    out.extend(store.nomode.values().map(|c| {
         format!(
             "Channel: {} - Reason: {} - AddedBy: {}",
             sanitize(&c.name),
@@ -155,9 +136,6 @@ pub(crate) fn list_nomode(store: &Snapshot) -> Reply {
             clean(&c.added_by)
         )
     }));
-    if store.nomode.len() > MAX_SHOWN {
-        out.push(more_not_shown(store.nomode.len() - MAX_SHOWN, "channels"));
-    }
     out.push("-= End of Bad Channels (NOMODE) List =-".to_owned());
     out
 }
@@ -224,21 +202,14 @@ pub(crate) fn list_limits(store: &Snapshot, net: &NetQuery) -> Reply {
 /// The text of LIST channels without a known subcommand.
 const LIST_CHANNELS_USAGE: &str = "'list channels' requires 'key', 'modes', 'topic' or 'topicby'";
 
-/// LIST channels key|modes|topic|topicby <pattern>: `args` are the words after `channels`, `rest` the line from the
-/// pattern on (a topic pattern may hold spaces). Searching by key is for a `coder` only (GNUWorld lets every level
-/// search by key).
-pub(crate) fn list_channels(
-    net: &NetQuery,
-    args: &[String],
-    rest: Option<&str>,
-    coder: bool,
-) -> Reply {
+/// LIST channels key|modes|topic|topicby <pattern>: `args` are the words after `channels`, as LISTCommand.cc:74-269
+/// takes them (every level may search, each pattern is one word).
+pub(crate) fn list_channels(net: &NetQuery, args: &[String]) -> Reply {
     let Some(sub) = args.first().map(|s| s.to_ascii_lowercase()) else {
         return vec![LIST_CHANNELS_USAGE.to_owned()];
     };
     let pattern = args.get(1).map(String::as_str);
     match sub.as_str() {
-        "key" if !coder => vec!["You must be a CODER to list channel keys".to_owned()],
         "key" => {
             let Some(key) = pattern else {
                 return vec![
@@ -253,6 +224,7 @@ pub(crate) fn list_channels(
                 &format!("a key matching '{key}'"),
                 &format!("Channels matching key '{key}'"),
                 &format!("'list channels key {key}'"),
+                MAX_SHOWN,
             )
         }
         "modes" => {
@@ -302,10 +274,12 @@ pub(crate) fn list_channels(
                 &format!("modes matching '{modes}'"),
                 &format!("Channels matching modes '{modes}'"),
                 &format!("'list channels modes {modes}'"),
+                // LISTCommand.cc:156: GNUWorld's loop runs while `count < 16`.
+                MAX_SHOWN + 1,
             )
         }
         "topic" => {
-            let Some(topic) = rest else {
+            let Some(topic) = pattern else {
                 return vec![
                     "for 'list channels topic', you must supply the topic to search for!"
                         .to_owned(),
@@ -320,6 +294,7 @@ pub(crate) fn list_channels(
                 &format!("a topic matching '{topic}'"),
                 &format!("Channels matching topic '{topic}'"),
                 &format!("'list channels topic '{topic}'"),
+                MAX_SHOWN,
             )
         }
         "topicby" => {
@@ -337,6 +312,7 @@ pub(crate) fn list_channels(
                 &format!("a topic matching '{mask}'"),
                 &format!("Channels with topics set by '{mask}'"),
                 &format!("'list channels topicby '{mask}'"),
+                MAX_SHOWN,
             ));
             out
         }
@@ -377,9 +353,16 @@ fn modes_match(filter: &str, is_set: impl Fn(char) -> Option<bool>) -> bool {
     true
 }
 
-/// The reply listing the channels `found` (casefolded names) of a LIST channels search: the first [`MAX_SHOWN`] with
-/// their member counts, between a header and a footer; `none` completes the "no channels have ..." line.
-fn channel_list(net: &NetQuery, found: &[String], none: &str, header: &str, footer: &str) -> Reply {
+/// The reply listing the channels `found` (casefolded names) of a LIST channels search: the first `shown` with their
+/// member counts, between a header and a footer; `none` completes the "no channels have ..." line.
+fn channel_list(
+    net: &NetQuery,
+    found: &[String],
+    none: &str,
+    header: &str,
+    footer: &str,
+    shown: usize,
+) -> Reply {
     if found.is_empty() {
         return vec![sanitize(&format!("I'm sorry, no channels have {none}"))];
     }
@@ -394,7 +377,7 @@ fn channel_list(net: &NetQuery, found: &[String], none: &str, header: &str, foot
         found
             .iter()
             .filter_map(|key| state.channels.get(key))
-            .take(MAX_SHOWN)
+            .take(shown)
             .map(|c| format!("Channel: [{:4}] {}", c.members.len(), sanitize(&c.name))),
     );
     out.push(sanitize(&format!(
@@ -418,55 +401,52 @@ mod tests {
     use crate::commands::tests::Fixture;
     use crate::store::{LimitGroup, Netblock, NomodeChannel, Settings};
 
-    fn gline(mask: &str, expire_ms: u64, active: bool) -> GlineInfo {
-        GlineInfo {
+    fn gline(mask: &str, expires_at: Option<i64>, set_at: i64) -> GlineRecord {
+        GlineRecord {
+            id: 1,
             mask: mask.to_owned(),
             reason: "r".to_owned(),
             set_by: "oper".to_owned(),
-            expire_ms,
-            lifetime_ms: expire_ms,
-            active,
+            set_at,
+            expires_at,
+            tracking_id: String::new(),
+            updated_at: set_at,
         }
     }
 
+    /// ccontrol.cc:4135-4162: the stored G-lines, expiry `[<unix time>] <left>` and `Added by <who> at [<unix time>]
+    /// <age> ago`, the realname ones ending with `.`; expired and permanent (expiry 0) ones left out; no cap.
     #[test]
-    fn list_glines_skips_inactive_and_expired() {
-        let glines = [
-            gline("*@a.example", NOW + 3_600_000, true),
-            gline("$Rbad*", u64::MAX, true),
-            gline("*@old.example", NOW - 1, true),
-            gline("*@off.example", NOW + 1000, false),
-        ];
-        assert_eq!(
-            list_glines(&glines, NOW),
-            strs(&[
-                "-= Gline List =-",
-                "Host: *@a.example, Expires: 2026-12-15 13:34:56 UTC (in 1h), Added by oper",
-                "-= RealName Gline List =-",
-                "Host: $Rbad*, Expires: never, Added by oper",
-                "-= End Of Gline List =-",
-            ])
-        );
-    }
-
-    #[test]
-    fn list_glines_shows_15() {
-        let glines: Vec<GlineInfo> = (0..20)
-            .map(|i| gline(&format!("*@h{i:02}.example"), u64::MAX, true))
-            .chain([gline("$Rx", u64::MAX, true)])
-            .collect();
+    fn list_glines_lists_the_stored_glines() {
+        let now = i64::try_from(NOW).unwrap();
+        let glines: Vec<GlineRecord> = vec![
+            gline("*@a.example", Some(now + 3_600_000), now - 60_000),
+            gline("$Rbad*", Some(now + 7_200_000), now - 120_000),
+            gline("*@old.example", Some(now - 1), now - 120_000),
+            gline("#perm", None, now - 120_000),
+        ]
+        .into_iter()
+        .chain((0..20).map(|i| gline(&format!("*@h{i:02}.example"), Some(now + 1000), now)))
+        .collect();
         let lines = list_glines(&glines, NOW);
-        assert_eq!(lines.len(), 1 + 15 + 1 + 1 + 1);
+        let exp = (now + 3_600_000) / 1000;
+        let set = (now - 60_000) / 1000;
+        assert_eq!(lines[0], "-= Gline List =-");
         assert_eq!(
-            lines[15],
-            "Host: *@h14.example, Expires: never, Added by oper"
+            lines[1],
+            format!("Host: *@a.example, Expires: [{exp}] 1h, Added by oper at [{set}] 1m ago")
         );
-        assert_eq!(lines[16], "-= RealName Gline List =-");
+        assert_eq!(lines.len(), 1 + 21 + 1 + 1 + 1);
+        assert_eq!(lines[22], "-= RealName Gline List =-");
         assert_eq!(
-            lines[17],
-            "6 more G-lines are not shown; use SCANGLINE to search them"
+            lines[23],
+            format!(
+                "Host: $Rbad*, Expires: [{}] 2h, Added by oper at [{}] 2m ago.",
+                (now + 7_200_000) / 1000,
+                (now - 120_000) / 1000
+            )
         );
-        assert_eq!(lines[18], "-= End Of Gline List =-");
+        assert_eq!(lines[24], "-= End Of Gline List =-");
     }
 
     fn tracked(name: &str, report_missing: bool) -> TrackedServer {
@@ -504,15 +484,14 @@ mod tests {
             tracked("quiet.example.net", false),
             tracked("gone.example.net", true),
         ];
+        // ccontrol.cc:4203-4241: tracked servers only; without a P10 border the numeric is empty and 0.
         assert_eq!(
-            list_servers(&tracked, &members, NOW),
+            list_servers(&tracked, &members, &rustworld_mesh::State::default()),
             strs(&[
-                "Name: Hub.example.net Role: leaf Users: 12 (linked)",
-                "Name: leaf.example.net Role: leaf (\u{2}*MISSING*\u{2} since 2026-12-15 12:33:56 UTC (1m ago))",
-                "Name: quiet.example.net Role: leaf (split)",
-                "Name: gone.example.net (not a network member)",
-                "Name: new.example.net Role: leaf Users: 3 (linked, not tracked)",
-                "End of server list",
+                "    (   0) Name: Hub.example.net Version: ",
+                "    (   0) Name: leaf.example.net Version:  (\u{2}*MISSING*\u{2})",
+                "           Name: quiet.example.net Version: ",
+                "    (   0) Name: gone.example.net Version:  (\u{2}*MISSING*\u{2})",
             ])
         );
     }
@@ -636,16 +615,12 @@ mod tests {
             ),
         ] {
             let a = args(line);
-            assert_eq!(
-                list_channels(&n, &a, a.get(1).map(String::as_str), true),
-                [reply],
-                "{line}"
-            );
+            assert_eq!(list_channels(&n, &a), [reply], "{line}");
         }
-        let lines = list_channels(&n, &args("modes"), None, true);
+        let lines = list_channels(&n, &args("modes"));
         assert_eq!(lines.len(), 3);
         assert_eq!(
-            list_channels(&n, &args("topicby"), None, true),
+            list_channels(&n, &args("topicby")),
             ["for 'list channels topicby', you must supply the nick!user@host mask to search for!"]
         );
     }
@@ -654,7 +629,7 @@ mod tests {
     fn list_channels_matches() {
         let n = net();
         assert_eq!(
-            list_channels(&n, &args("key ses*"), Some("ses*"), true),
+            list_channels(&n, &args("key ses*")),
             strs(&[
                 "--==[ Channels matching key 'ses*' ]==--",
                 "Channel: [   3] #pub",
@@ -662,7 +637,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            list_channels(&n, &args("modes -k"), Some("-k"), true),
+            list_channels(&n, &args("modes -k")),
             strs(&[
                 "--==[ Channels matching modes '-k' ]==--",
                 "Channel: [   1] #plain",
@@ -671,7 +646,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            list_channels(&n, &args("topic *all"), Some("*all"), true),
+            list_channels(&n, &args("topic *all")),
             strs(&[
                 "--==[ Channels matching topic '*all' ]==--",
                 "Channel: [   3] #pub",
@@ -679,7 +654,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            list_channels(&n, &args("topicby carol"), Some("carol"), true),
+            list_channels(&n, &args("topicby carol")),
             strs(&[
                 "Mask was not in nick!user@host format, re-writing mask to 'carol!*@*'.  This may not be what you want!",
                 "--==[ Channels with topics set by 'carol!*@*' ]==--",
@@ -688,29 +663,32 @@ mod tests {
             ])
         );
         assert_eq!(
-            list_channels(&n, &args("topicby carol!"), Some("carol!"), true)[0],
+            list_channels(&n, &args("topicby carol!"))[0],
             "Mask was not in nick!user@host format, re-writing mask to 'carol!*@*'.  This may not be what you want!"
         );
     }
 
     #[test]
-    fn list_channels_shows_15() {
+    fn list_channels_shows_15_or_16_for_modes() {
         let mut b = StateBuilder::new().user(1, "u", "u", "h", "10.0.0.1");
         for i in 0..20 {
             b = b.member(&format!("#c{i:02}"), 1, false, false);
         }
         let n = NetQuery::new(Arc::new(b.build()));
-        let lines = list_channels(&n, &args("modes +"), Some("+"), true);
-        assert_eq!(lines.len(), 1 + 15 + 1);
+        // LISTCommand.cc:156: the modes search runs while `count < 16`, so 16 are shown.
+        let lines = list_channels(&n, &args("modes +"));
+        assert_eq!(lines.len(), 1 + 16 + 1);
         assert_eq!(
             lines[0],
             "--==[ Channels matching modes '+' - showing first 15 only]==--"
         );
-        assert_eq!(lines[15], "Channel: [   1] #c14");
+        assert_eq!(lines[16], "Channel: [   1] #c15");
         assert_eq!(
-            lines[16],
+            lines[17],
             "--==[ End of 'list channels modes +' - 20 found ]==--"
         );
+        let lines = list_channels(&n, &args("topic *"));
+        assert!(lines.len() <= 1 + 15 + 1, "{lines:?}");
     }
 
     #[tokio::test]
@@ -728,7 +706,11 @@ mod tests {
                 "Please use LIST nomodechannels to get a list of the channels which are marked as no mode"
             ]
         );
-        assert_eq!(f.notices(1, "LIST servers").await, ["End of server list"]);
+        // No tracked server: nothing (ccontrol.cc:4203-4241); LIST suspended does nothing (ccontrol.cc:4201).
+        assert!(f.notices(1, "LIST servers").await.is_empty());
+        assert!(f.notices(1, "LIST suspended").await.is_empty());
+        // LISTCommand.cc:57.
+        assert!(f.take_logs().1.contains(&"LIST suspended".to_owned()));
         assert_eq!(
             f.notices(1, "LIST glines").await,
             [
@@ -739,21 +721,21 @@ mod tests {
         );
     }
 
+    /// LISTCommand.cc:84-110: every level may search by key.
     #[test]
-    fn list_channels_key_needs_a_coder() {
+    fn list_channels_key_is_for_every_level() {
         let n = net();
-        for line in ["key ses*", "key"] {
-            let a = args(line);
-            assert_eq!(
-                list_channels(&n, &a, a.get(1).map(String::as_str), false),
-                ["You must be a CODER to list channel keys"],
-                "{line}"
-            );
-        }
-        // Other searches are open to every oper.
         assert_eq!(
-            list_channels(&n, &args("topic *all"), Some("*all"), false).len(),
-            3
+            list_channels(&n, &args("key ses*")),
+            strs(&[
+                "--==[ Channels matching key 'ses*' ]==--",
+                "Channel: [   3] #pub",
+                "--==[ End of 'list channels key ses*' - 1 found ]==--",
+            ])
+        );
+        assert_eq!(
+            list_channels(&n, &args("key")),
+            ["for 'list channels key', you must supply the key to search for!"]
         );
     }
 
@@ -767,18 +749,18 @@ mod tests {
     }
 
     #[test]
-    fn list_nomode_shows_15_and_strips_formatting() {
+    fn list_nomode_shows_every_channel_and_strips_formatting() {
         let mut s = Snapshot::default();
         for i in 0..20 {
             let name = format!("#c{i:02}");
             s.nomode
                 .insert(name.clone(), nomode(&name, "\x02abuse\x02"));
         }
+        // ccontrol.cc:4243-4252: every entry.
         let lines = list_nomode(&s);
-        assert_eq!(lines.len(), 1 + 15 + 1 + 1);
+        assert_eq!(lines.len(), 1 + 20 + 1);
         assert_eq!(lines[1], "Channel: #c00 - Reason: abuse - AddedBy: alice");
-        assert_eq!(lines[16], "5 more channels not shown");
-        assert_eq!(lines[17], "-= End of Bad Channels (NOMODE) List =-");
+        assert_eq!(lines[21], "-= End of Bad Channels (NOMODE) List =-");
     }
 
     #[test]
@@ -805,7 +787,7 @@ mod tests {
         f.notices(1, "ADDUSER dave smt").await;
         assert_eq!(
             f.notices(4, "LIST channels key *").await,
-            ["You must be a CODER to list channel keys"]
+            ["I'm sorry, no channels have a key matching '*'"]
         );
         assert_eq!(
             f.notices(1, "LIST channels key *").await,

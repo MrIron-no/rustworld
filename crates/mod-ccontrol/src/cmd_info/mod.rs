@@ -1,4 +1,4 @@
-//! The information commands: WHOIS, USERINFO, SCAN, CHANINFO, LIST, MAXUSERS, STATUS and LASTCOM.
+//! The information commands: WHOIS, USERINFO, SCAN, CHANINFO, LIST, MAXUSERS, STATUS, LASTCOM and TRANSLATE.
 //!
 //! They read the live network state ([`rustworld_core::Ctx::net`]), the store and the audit log, and change nothing.
 //! Each reply is built by a plain function of what it shows (`*_lines`), so the texts can be checked against fixed
@@ -15,6 +15,7 @@
 mod list;
 mod lookup;
 mod status;
+mod translate;
 
 use std::collections::BTreeSet;
 
@@ -31,14 +32,11 @@ pub(crate) use lookup::{chaninfo_command, scan_command, userinfo_command, whois_
 pub(crate) use status::{
     InfoState, lastcom_command, maxusers_command, prime_max_users, status_command, user_connected,
 };
+pub(crate) use translate::translate_command;
 
 /// The most entries a list reply shows before it ends with a "more not shown" line: the users of SCAN `-v`, the opers
 /// of a USERINFO pattern, and the entries of LIST glines, channels, limits and nomodechannels (GNUWorld's limit of 15).
 const MAX_SHOWN: usize = 15;
-
-/// The most members CHANINFO lists. Larger than [`MAX_SHOWN`] because a channel's members are what a CODER asks
-/// CHANINFO for, and 50 lines is still a reply a client shows without trouble.
-const MAX_MEMBERS: usize = 50;
 
 /// The current time in unix ms, signed as the store has it.
 fn now_ms() -> i64 {
@@ -85,7 +83,8 @@ fn user_modes(u: &User) -> String {
 }
 
 /// The channels (casefolded names) of user `session` as WHOIS and SCAN `-v` list them: `!` for a secret or private
-/// channel, then the member's `@`/`+` prefix, then the name; in casefolded order.
+/// channel, then the member's `@`/`+` prefix, then the name as the network has it (control characters left for the
+/// caller); in casefolded order.
 fn channel_entries(state: &State, session: SessionId, channels: &BTreeSet<String>) -> Vec<String> {
     channels
         .iter()
@@ -100,7 +99,7 @@ fn channel_entries(state: &State, session: SessionId, channels: &BTreeSet<String
                 .members
                 .get(&session)
                 .map_or("", |m| member_prefix(m.op, m.voice));
-            format!("{hidden}{prefix}{}", sanitize(&c.name))
+            format!("{hidden}{prefix}{}", c.name)
         })
         .collect()
 }

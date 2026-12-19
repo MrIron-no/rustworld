@@ -1,7 +1,9 @@
 //! COMMANDS: changes a command's settings (disabled, need-op, no-log, name, minimum level) in the `commands` table.
 //!
-//! `-na` renames a command as GNUWorld does: the command answers to its new name only, and renaming it back to its
-//! canonical name drops the new name. The new name is kept in the `alias` column. Replies are GNUWorld's.
+//! `-na` renames a command as GNUWorld does (COMMANDSCommand.cc:138-158, ccontrol.cc:4297-4345): the command answers to
+//! its new name and, as GNUWorld's command map keeps the old key, to its canonical name too; COMMANDS, ADDCOMMAND,
+//! REMCOMMAND and HELP know it by its new name only. Renaming it back to its canonical name drops the new name. The new
+//! name is kept in the `alias` column. Replies are GNUWorld's, word for word (COMMANDSCommand.cc:38-196).
 
 use rustworld_core::BoxFuture;
 use tracing::Level;
@@ -10,11 +12,8 @@ use crate::access::{Level as OperLevel, current_name, resolve, usage};
 use crate::commands::{CommandCtx, Reply};
 use crate::store::CommandPatch;
 
-/// The longest name COMMANDS `-na` accepts.
-const MAX_ALIAS: usize = 32;
-
-/// The options COMMANDS knows.
-const OPTIONS: [&str; 6] = ["-ds", "-en", "-no", "-nl", "-na", "-ml"];
+/// The longest command name COMMANDS takes (COMMANDSCommand.cc:46, 143).
+const MAX_NAME: usize = 128;
 
 /// COMMANDS <-ds|-en|-no|-nl|-na|-ml> <command> [value]: changes a command's settings in the `commands` table.
 pub(crate) fn commands_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
@@ -28,12 +27,6 @@ fn on_off(value: &str) -> Option<bool> {
         "off" => Some(false),
         _ => None,
     }
-}
-
-/// Whether `alias` may be a command's new name: 1 to [`MAX_ALIAS`] ASCII letters or digits (so it can never look like
-/// an option or carry a control character).
-fn valid_alias(alias: &str) -> bool {
-    (1..=MAX_ALIAS).contains(&alias.len()) && alias.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// The texts of an on/off option (`-no` or `-nl`): what it changes as GNUWorld names it in its error replies and in
@@ -79,28 +72,26 @@ async fn commands_reply(cx: &mut CommandCtx<'_>) -> String {
     let (Some(option), Some(name)) = (args.first(), args.get(1)) else {
         return usage(cx.command, cx.store.snapshot());
     };
-    let option = option.to_ascii_lowercase();
-    if !OPTIONS.contains(&option.as_str()) {
-        return "Unknown option for commands, must be -en,-ds,-no,-nl,-na,-ml".to_owned();
+    // GNUWorld checks the option word's length here (COMMANDSCommand.cc:46-49).
+    if option.len() > MAX_NAME {
+        return "Command name can't be more than 128 characters.".to_owned();
     }
+    // COMMANDSCommand.cc:51.
+    cx.chan_log_command();
+    let option = option.to_ascii_lowercase();
     let value = args.get(2);
     let Some(target) = resolve(name, cx.store.snapshot()) else {
         return format!("Can't find command name '{name}'");
     };
     let planned = match option.as_str() {
-        "-ds" => {
-            if matches!(target.name, "HELP" | "COMMANDS") {
-                return format!("The {} command can't be disabled", target.name);
-            }
-            Ok((
-                CommandPatch {
-                    disabled: Some(true),
-                    ..CommandPatch::default()
-                },
-                "Command has been disabled".to_owned(),
-                "Error while disabling command".to_owned(),
-            ))
-        }
+        "-ds" => Ok((
+            CommandPatch {
+                disabled: Some(true),
+                ..CommandPatch::default()
+            },
+            "Command has been disabled".to_owned(),
+            "Error while disabling command".to_owned(),
+        )),
         "-en" => Ok((
             CommandPatch {
                 disabled: Some(false),
@@ -121,40 +112,28 @@ async fn commands_reply(cx: &mut CommandCtx<'_>) -> String {
                 ..CommandPatch::default()
             },
         ),
-        "-nl" => {
-            // Changes to the command settings must stay in the audit log.
-            if target.name == "COMMANDS" {
-                return "The COMMANDS command must always be logged".to_owned();
-            }
-            on_off_patch(
-                &OnOffTexts {
-                    option: "-nl",
-                    error_name: "no log",
-                    done_name: "no log",
-                },
-                value,
-                |on| CommandPatch {
-                    no_log: Some(Some(on)),
-                    ..CommandPatch::default()
-                },
-            )
-        }
+        "-nl" => on_off_patch(
+            &OnOffTexts {
+                option: "-nl",
+                error_name: "no log",
+                done_name: "no log",
+            },
+            value,
+            |on| CommandPatch {
+                no_log: Some(Some(on)),
+                ..CommandPatch::default()
+            },
+        ),
         "-na" => {
             let Some(new) = value else {
                 return "-na must get a new command name".to_owned();
             };
-            if !valid_alias(new) {
-                return format!("Command name must be 1 to {MAX_ALIAS} letters or digits");
+            if new.len() > MAX_NAME {
+                return "Command name can't be more than 128 characters".to_owned();
             }
             let snapshot = cx.store.snapshot();
             if current_name(target, snapshot).eq_ignore_ascii_case(new) {
                 return "the command is already called like that".to_owned();
-            }
-            if resolve(new, snapshot).is_some() {
-                return format!(
-                    "There is already a command called {}",
-                    new.to_ascii_uppercase()
-                );
             }
             // Back to the canonical name: the new name is dropped.
             let alias = (!target.name.eq_ignore_ascii_case(new)).then(|| new.to_ascii_uppercase());
@@ -167,12 +146,7 @@ async fn commands_reply(cx: &mut CommandCtx<'_>) -> String {
                 "error while changing command name".to_owned(),
             ))
         }
-        // "-ml", the last of OPTIONS.
-        _ => {
-            // Every oper must be able to reach HELP.
-            if target.name == "HELP" {
-                return "The HELP command's min level can't be changed".to_owned();
-            }
+        "-ml" => {
             let Some(v) = value else {
                 return "-ml must get a new min level".to_owned();
             };
@@ -188,6 +162,7 @@ async fn commands_reply(cx: &mut CommandCtx<'_>) -> String {
                 "error while changing command min level".to_owned(),
             ))
         }
+        _ => return "Unknown option for commands, must be -en,-ds,-no,-nl".to_owned(),
     };
     let (patch, done, failed) = match planned {
         Ok(planned) => planned,
@@ -227,10 +202,10 @@ mod tests {
             f.notices(1, "GLINE *@x 1h spam").await,
             ["Sorry, this command is currently disabled"]
         );
-        // The option comes first.
+        // COMMANDSCommand.cc:53-57: the command is looked up before the option is read.
         assert_eq!(
             f.notices(1, "COMMANDS GLINE -en").await,
-            ["Unknown option for commands, must be -en,-ds,-no,-nl,-na,-ml"]
+            ["Can't find command name '-en'"]
         );
         assert!(f.command_row("GLINE").await.1);
         assert_eq!(
@@ -242,27 +217,30 @@ mod tests {
         assert!(gline_set(&reply), "{reply:?}");
     }
 
+    /// COMMANDSCommand.cc:58-77: any command may be disabled, HELP and COMMANDS included; the msgchan line is
+    /// `COMMANDS %s` (COMMANDSCommand.cc:51).
     #[tokio::test]
-    async fn commands_refuses_disabling_help_and_commands() {
-        let Some(mut f) = Fixture::new("commands_refuses_disabling_help_and_commands").await else {
+    async fn commands_disables_any_command() {
+        let Some(mut f) = Fixture::new("commands_disables_any_command").await else {
             return;
         };
+        f.take_logs();
         assert_eq!(
             f.notices(1, "COMMANDS -ds HELP").await,
-            ["The HELP command can't be disabled"]
+            ["Command has been disabled"]
+        );
+        assert_eq!(f.take_logs().1, ["COMMANDS -ds HELP"]);
+        assert_eq!(
+            f.notices(1, "HELP").await,
+            ["Sorry, this command is currently disabled"]
         );
         assert_eq!(
             f.notices(1, "COMMANDS -ds commands").await,
-            ["The COMMANDS command can't be disabled"]
+            ["Command has been disabled"]
         );
-        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ccontrol.commands")
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-        assert_eq!(rows, 0);
         assert_eq!(
-            f.notices(1, "HELP HELP").await[0],
-            "****** HELP COMMAND ******"
+            f.notices(1, "COMMANDS -en commands").await,
+            ["Sorry, this command is currently disabled"]
         );
     }
 
@@ -280,8 +258,13 @@ mod tests {
         assert!(gline_set(&reply), "{reply:?}");
         let (audit, _) = f.take_logs();
         assert_eq!(audit.last().unwrap()["command"], "GLINE");
-        // The old name stops working, as in GNUWorld.
-        assert_eq!(f.notices(1, "GLINE *@x 1h spam").await, ["Unknown command"]);
+        // GNUWorld's command map keeps the old key (ccontrol.cc:671-681, 4343): the canonical name still runs it.
+        let reply = f.notices(1, "GLINE *@x2 1h spam").await;
+        assert!(
+            reply[0].starts_with("G-line on *@x2 set for 1h, "),
+            "{reply:?}"
+        );
+        // COMMANDS finds it by its current name only (findCommandInMem, ccontrol.cc:4353-4358).
         assert_eq!(
             f.notices(1, "COMMANDS -na GLINE GL2").await,
             ["Can't find command name 'GLINE'"]
@@ -290,65 +273,31 @@ mod tests {
             f.notices(1, "COMMANDS -na GL gl").await,
             ["the command is already called like that"]
         );
-        // The freed name may be given to another command, and is then taken.
-        assert_eq!(
-            f.notices(1, "COMMANDS -na KICK gline").await,
-            ["command name has been changed"]
-        );
-        assert_eq!(
-            f.notices(1, "COMMANDS -na GL gline").await,
-            ["There is already a command called GLINE"]
-        );
-        assert_eq!(
-            f.notices(1, "COMMANDS -na gline KICK").await,
-            ["command name has been changed"]
-        );
-        assert_eq!(f.command_row("KICK").await.0, None);
         // Renaming back to the canonical name drops the new name.
         assert_eq!(
             f.notices(1, "COMMANDS -na GL GLINE").await,
             ["command name has been changed"]
         );
         assert_eq!(f.command_row("GLINE").await.0, None);
-        let reply = f.notices(1, "GLINE *@x 1h spam").await;
-        assert!(gline_set(&reply), "{reply:?}");
         assert_eq!(f.notices(1, "GL *@x 1h spam").await, ["Unknown command"]);
-        assert_eq!(
-            f.notices(1, "COMMANDS -na GLINE gline").await,
-            ["the command is already called like that"]
-        );
-        f.notices(1, "COMMANDS -na GLINE GL").await;
-        assert_eq!(
-            f.notices(1, "COMMANDS -na KICK gl").await,
-            ["There is already a command called GL"]
-        );
-        assert_eq!(
-            f.notices(1, "COMMANDS -na KICK op").await,
-            ["There is already a command called OP"]
-        );
         assert_eq!(
             f.notices(1, "COMMANDS -na KICK").await,
             ["-na must get a new command name"]
         );
-        // 1 to 32 letters or digits.
-        for bad in [
-            "X".repeat(33),
-            "-ds".to_owned(),
-            "gl!".to_owned(),
-            "k_ck".to_owned(),
-            "ki\u{e9}".to_owned(),
-        ] {
-            assert_eq!(
-                f.notices(1, &format!("COMMANDS -na KICK {bad}")).await,
-                ["Command name must be 1 to 32 letters or digits"],
-                "{bad}"
-            );
-        }
-        assert_eq!(f.command_row("GLINE").await.0.as_deref(), Some("GL"));
-        let longest = "K".repeat(31) + "9";
+        // COMMANDSCommand.cc:142-145: any name up to 128 characters, upper-cased.
         assert_eq!(
-            f.notices(1, &format!("COMMANDS -na KICK {longest}")).await,
+            f.notices(1, &format!("COMMANDS -na KICK {}", "k".repeat(129)))
+                .await,
+            ["Command name can't be more than 128 characters"]
+        );
+        assert_eq!(
+            f.notices(1, &format!("COMMANDS -na KICK k_ck{}", "x".repeat(124)))
+                .await,
             ["command name has been changed"]
+        );
+        assert_eq!(
+            f.command_row("KICK").await.0,
+            Some(format!("K_CK{}", "X".repeat(124)))
         );
     }
 
@@ -405,10 +354,11 @@ mod tests {
             f.notices(1, "LASTCOM").await,
             ["The audit log is not configured"]
         );
-        // Neither an audit record nor the module's log line of the command.
+        // No audit record (GNUWorld's DailyLog, ccontrol.cc:851); LASTCOM's own msgchan line stays
+        // (LASTCOMCommand.cc:49).
         let (audit, log) = f.take_logs();
         assert!(audit.is_empty(), "{audit:?}");
-        assert!(!log.iter().any(|l| l.contains("LASTCOM")), "{log:?}");
+        assert_eq!(log, ["LASTCOM"]);
         assert_eq!(
             f.notices(1, "COMMANDS -nl LASTCOM off").await,
             ["no log has been disabled"]
@@ -426,21 +376,12 @@ mod tests {
             f.notices(1, "COMMANDS -nl LASTCOM x").await,
             ["unknown option for -nl must be on/off"]
         );
-        // COMMANDS itself is always audited.
-        for value in ["on", "off"] {
-            assert_eq!(
-                f.notices(1, &format!("COMMANDS -nl commands {value}"))
-                    .await,
-                ["The COMMANDS command must always be logged"]
-            );
-        }
-        assert_eq!(f.command_row("LASTCOM").await.3, Some(false));
-        let rows: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM ccontrol.commands WHERE name = 'COMMANDS'")
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        assert_eq!(rows, 0);
+        // COMMANDSCommand.cc:105-133: COMMANDS itself may be left out of the audit log too.
+        assert_eq!(
+            f.notices(1, "COMMANDS -nl commands on").await,
+            ["no log has been enabled"]
+        );
+        assert_eq!(f.command_row("COMMANDS").await.3, Some(true));
     }
 
     #[tokio::test]
@@ -461,17 +402,12 @@ mod tests {
             f.notices(1, "COMMANDS -ml GLINE").await,
             ["-ml must get a new min level"]
         );
-        // HELP stays open to every oper.
+        // COMMANDSCommand.cc:159-186: any command's, HELP's included.
         assert_eq!(
             f.notices(1, "COMMANDS -ml HELP coder").await,
-            ["The HELP command's min level can't be changed"]
+            ["command min level has been changed"]
         );
-        let rows: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM ccontrol.commands WHERE name = 'HELP'")
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        assert_eq!(rows, 0);
+        assert_eq!(f.command_row("HELP").await.4, Some(5));
     }
 
     #[tokio::test]
@@ -483,9 +419,16 @@ mod tests {
             f.notices(1, "COMMANDS -ds NOPE").await,
             ["Can't find command name 'NOPE'"]
         );
+        // COMMANDSCommand.cc:188-190: four options named, two of the six left out.
         assert_eq!(
             f.notices(1, "COMMANDS -xx GLINE").await,
-            ["Unknown option for commands, must be -en,-ds,-no,-nl,-na,-ml"]
+            ["Unknown option for commands, must be -en,-ds,-no,-nl"]
+        );
+        // COMMANDSCommand.cc:46-49: the length check is on the option word.
+        let long = format!("COMMANDS -{} GLINE", "x".repeat(128));
+        assert_eq!(
+            f.notices(1, &long).await,
+            ["Command name can't be more than 128 characters."]
         );
         assert_eq!(
             f.notices(1, "COMMANDS -ds").await,
@@ -494,9 +437,7 @@ mod tests {
         // COMMANDS is a CODER command.
         f.notices(1, "MODUSER bob -op off").await;
         f.notices(1, "COMMANDS -no COMMANDS off").await;
-        assert_eq!(
-            f.send(2, "COMMANDS -ds GLINE").await[0].1,
-            "You don't have access to that command"
-        );
+        // bob is no IRC operator: refused in silence (ccontrol.cc:816-818).
+        assert!(f.send(2, "COMMANDS -ds GLINE").await.is_empty());
     }
 }

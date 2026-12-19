@@ -68,6 +68,9 @@ pub(super) fn name_refusal(name: &str, too_long: &str) -> Option<String> {
 /// The reply to a failed write.
 pub(super) const WRITE_FAILED: &str = "SQL insertion failed.";
 
+/// ADDISP's refusal of a failed insert (insertIpLisp, ccontrol.cc:5236-5240), with GNUWorld's capital I.
+pub(super) const INSERT_FAILED: &str = "SQL Insertion failed.";
+
 /// The current time in unix ms.
 pub(super) fn now_ms() -> i64 {
     i64::try_from(now_unix_ms()).unwrap_or(i64::MAX)
@@ -166,6 +169,8 @@ async fn limits(cx: &mut CommandCtx<'_>) -> Reply {
     let Some(sub) = cx.args.first() else {
         return vec![cx.usage()];
     };
+    // LIMITSCommand.cc:52.
+    cx.chan_log_command();
     let args: &[String] = cx.args.get(1..).unwrap_or_default();
     let one = |r: Result<String, String>| vec![r.unwrap_or_else(|e| e)];
     match sub.to_ascii_lowercase().as_str() {

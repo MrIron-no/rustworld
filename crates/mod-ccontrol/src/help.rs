@@ -113,17 +113,15 @@ pub static TOPICS: &[HelpTopic] = &[
         &[
             "****** CONFIG COMMAND ******",
             "Sets internal configuration options within the bot",
-            "Syntax: /msg $BOT$ config [<-GTime|-CClonesGTime|-GBCount|-GBInterval|-SGline> <value> ...]",
-            "Without options, lists the current values.",
+            "Syntax: /msg $BOT$ config <-CClonesTime|-CClonesGTime|-IClones|-GBCount|-GBInterval|-GTime|-SGline> <value> ...",
             "<option> may be:",
-            "-GTime <duration> - the automatic gline time for excess connections, as -CClonesGTime but from 300s \
-             (accepts friendly times e.g. 900s, 30m, 3h, 1d)",
+            "-GTime <duration> - default gline time (accepts friendly times e.g. 900s, 30m, 3h, 1d)",
             "-CClonesGTime <duration> - gline duration for CIDR clones (accepts friendly times)",
+            "-IClones <amount> - threshold for CIDR ident clones",
+            "-CClonesTime <duration> - time between clone warnings to msglog (accepts friendly times)",
             "-GBCount <count> - number of glines to set at once",
             "-GBInterval <duration> - time between setting gline bursts (accepts friendly times)",
             "-SGline <Yes|No> - Save glines flag",
-            "-CClonesTime and -IClones are not offered: each isp has its own ident limit (LIMITS chilimit), and \
-             unidented and ident clones are only reported when a client connects.",
         ],
     ),
     topic(
@@ -585,6 +583,16 @@ pub static TOPICS: &[HelpTopic] = &[
             "Note: topic is cleared if [topic] parameter is missing",
         ],
     ),
+    // GNUWorld's TRANSLATE help, word for word (doc/ccontrol.help.sql:345-348).
+    topic(
+        "TRANSLATE",
+        &[
+            "****** TRANSLATE COMMAND ******",
+            "Translates a numeric into a nick",
+            "Syntax: /msg $BOT$ translate <numeric>",
+            "<numeric> - the numeric you want to translate",
+        ],
+    ),
     topic(
         "UNJUPE",
         &[
@@ -748,7 +756,7 @@ mod tests {
         );
         has(
             "config",
-            "-GTime <duration> - the automatic gline time for excess connections",
+            "-GTime <duration> - default gline time (accepts friendly times e.g. 900s, 30m, 3h, 1d)",
         );
         has("lastcom", "[days] - Start the list this many days back");
     }

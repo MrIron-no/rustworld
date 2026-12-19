@@ -11,7 +11,7 @@ use rustworld_util::mask::UserHostMask;
 
 use super::{
     BAD_CIDR_LEN, BAD_HOST, FIX_ALL, MAX_FORCE_SECS, MAX_FU_SECS, MAX_GLINE_SECS, MAX_USERS,
-    MAX_WILD_NOID_SECS, MAX_WILD_SECS, OPER_IP, TOO_WIDE,
+    MAX_WILD_NOID_SECS, MAX_WILD_SECS, TOO_WIDE,
 };
 
 /// The widest IPv4 block GLINE and FORCEGLINE set, in bits.
@@ -53,8 +53,6 @@ pub struct GlineCheck {
     /// An IPv4 or host-name wildcard host (one with `*`, or a block) for longer than [`MAX_WILD_SECS`]
     /// ([`MAX_WILD_NOID_SECS`] when the user part is all wildcards).
     pub force_wild_time: bool,
-    /// The mask hits a user who is an IRC operator now: only FORCEGLINE may set it. Set by the caller.
-    pub oper_online: bool,
     /// The host covers an address an IRC operator opered from: the G-line is sent only when it is sent again (see
     /// [`OperIpStep`]). Set by the caller.
     pub oper_ip: bool,
@@ -70,7 +68,6 @@ impl GlineCheck {
             || self.fu_users
             || self.fu_time
             || self.force_wild_time
-            || self.oper_online
             || self.oper_ip
     }
 }
@@ -105,7 +102,9 @@ fn all_wildcards(s: &str, dots: bool) -> bool {
 /// The canonical form of the address block `host`, when it is written with `/` and otherwise: `10.1.2.3/24` is
 /// `10.1.2.0/24`. `None` for a canonical block, a host without `/` and anything that is no block.
 pub fn unwanted_cidr(host: &str) -> Option<(String, String)> {
-    if !host.contains('/') {
+    // GLINECommand.cc:233-239 runs after `checkGline4` has rewritten an IPv4 block (see `fix_ipv4_mask`), so only an
+    // IPv6 block can be refused.
+    if !host.contains('/') || !host.contains(':') {
         return None;
     }
     let canonical = Cidr::parse(host).ok()?.to_string();
@@ -118,7 +117,7 @@ fn unwanted_cidr_line((host, suggestion): &(String, String)) -> String {
 }
 
 /// Checks a G-line on `mask` for `secs` seconds that would hit `affected` users. The caller sets
-/// [`GlineCheck::oper_online`] and [`GlineCheck::oper_ip`].
+/// [`GlineCheck::oper_ip`].
 pub fn check_gline(mask: &UserHostMask, secs: u64, affected: usize) -> GlineCheck {
     let host = mask.host.as_str();
     let base = GlineCheck {
@@ -229,7 +228,8 @@ pub fn gline_refusal(
     c: &GlineCheck,
     oper_ip: impl FnOnce() -> OperIpStep,
 ) -> Result<Vec<String>, Vec<String>> {
-    let bad_time = format!("Glining for more than {MAX_FU_SECS} seconds is not allowed.");
+    // GLINECommand.cc:174-176: the text names MFGLINE_TIME, though the check is MFU_TIME's.
+    let bad_time = format!("Glining for more than {MAX_FORCE_SECS} seconds is not allowed.");
     let mut lines = hard_refusals(c, &bad_time);
     if lines.is_empty() {
         let first = [
@@ -253,7 +253,6 @@ pub fn gline_refusal(
                      ident), please use FORCEGLINE instead"
                 ),
             ),
-            (c.oper_online, OPER_IP.to_owned()),
         ]
         .into_iter()
         .find(|(set, _)| *set);
@@ -270,7 +269,8 @@ pub fn forcegline_refusal(
     smt: bool,
     oper_ip: impl FnOnce() -> OperIpStep,
 ) -> Result<Vec<String>, Vec<String>> {
-    let bad_time = format!("Glining for more than {MAX_FU_SECS} seconds is not allowed");
+    // FORCEGLINECommand.cc:147-149: the text names MFGLINE_TIME, though the check is MFU_TIME's.
+    let bad_time = format!("Glining for more than {MAX_FORCE_SECS} seconds is not allowed");
     let mut lines = hard_refusals(c, &bad_time);
     if lines.is_empty() && c.fu_users && !fu {
         lines.push(if smt {

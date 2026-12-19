@@ -8,7 +8,7 @@
 //!
 //! A right is a command name. An oper holds the rights of its level (every command whose [`CommandInfo::level`] is at
 //! or below the oper's level), then its per-oper overrides (`oper_rights`) grant or deny single commands on top.
-//! LASTCOMM checks LASTCOM's right, as in GNUWorld (see [`right_name`]).
+//! Some commands check another command's right, as in GNUWorld (see [`right_name`]).
 //!
 //! # Identification
 //!
@@ -132,8 +132,8 @@ use Level::{Admin, Coder, Oper as Op, Smt, Uhs};
 /// USERINFO, SCAN, MAXUSERS, LASTCOM, LASTCOMM, REOP, UNJUPE and TOPIC; ADMIN adds JUPE, ADDUSER,
 /// REMUSER, ADDCOMMAND, REMCOMMAND, SUSPEND, UNSUSPEND, FORCEGLINE, REMIGNORE and FORCECHANGLINE; SMT adds ADDSERVER,
 /// REMSERVER, LEARNNET and NOMODE; CODER adds COMMANDS, GCHAN, REMGCHAN, STATUS, SHUTDOWN, CONFIG, SAY, DO, SGLINE,
-/// REMSGLINE, SCHANGLINE and LIMITS. (GNUWorld checks TOPIC, REOP and LISTUSERS against the `access` mask with bits
-/// that belong to other commands there, which happens to make all three OPER commands; here they simply are.)
+/// REMSGLINE, SCHANGLINE and LIMITS. TRANSLATE is an OPER command (`flg_TRANS` in the OPER mask). Six commands check
+/// another command's right ([`right_name`]).
 ///
 /// `need_op`, `no_log` and `min_level` are GNUWorld's registration defaults: every command needs an IRC operator
 /// except HELP and ANNOUNCE, only HELP is left out of the logs, and the grant floor is OPER except for SGLINE,
@@ -253,8 +253,8 @@ pub static COMMANDS: &[CommandInfo] = &[
         "CONFIG",
         Coder,
         Coder,
-        0,
-        "CONFIG [<-GTime|-CClonesGTime|-GBCount|-GBInterval|-SGline> <value> ...]",
+        2,
+        "CONFIG <-CClonesTime|-CClonesGTime|-IClones|-GBCount|-GBInterval|-GTime|-SGline> <value> ...",
     ),
     cmd("ADDSERVER", Smt, Op, 1, "ADDSERVER <server> [-nr]"),
     cmd("REMSERVER", Smt, Op, 1, "REMSERVER <server>"),
@@ -269,6 +269,7 @@ pub static COMMANDS: &[CommandInfo] = &[
     cmd("KICK", Op, Op, 3, "KICK <#channel> <nick> <reason>"),
     cmd("TOPIC", Op, Op, 1, "TOPIC <#channel> [topic]"),
     cmd("REOP", Op, Op, 2, "REOP <#channel> <nick>"),
+    cmd("TRANSLATE", Op, Op, 1, "TRANSLATE <numeric>"),
     cmd(
         "CLEARCHAN",
         Op,
@@ -323,11 +324,21 @@ pub static COMMANDS: &[CommandInfo] = &[
     cmd("UNJUPE", Op, Op, 1, "UNJUPE <server>"),
 ];
 
-/// Commands that hold another command's right, as GNUWorld registers them: LASTCOMM is a command of its own, with its
-/// own settings, but checks LASTCOM's right (`flg_LASTCOM`), so granting or removing either changes both.
-const SHARED_RIGHTS: [(&str, &str); 1] = [("LASTCOMM", "LASTCOM")];
+/// Commands that hold another command's right, as GNUWorld registers them (ccontrol.cc:224-547 with commLevels.h): each
+/// is a command of its own, with its own settings, but checks the bit of the other in the same mask, so granting or
+/// removing either changes both. LISTUSERS registers `flg_LIST`, DO `flg_SAY`, REMGCHAN `flg_GCHAN` and LASTCOMM
+/// `flg_LASTCOM`; TOPIC's `flg_TOPIC` (0x10000000) is checked against the access mask, where it is `flg_CLEARCHAN`,
+/// and REOP's `flg_REOP` (0x400000) likewise is `flg_TRANS`.
+const SHARED_RIGHTS: [(&str, &str); 6] = [
+    ("LASTCOMM", "LASTCOM"),
+    ("LISTUSERS", "LIST"),
+    ("DO", "SAY"),
+    ("REMGCHAN", "GCHAN"),
+    ("TOPIC", "CLEARCHAN"),
+    ("REOP", "TRANSLATE"),
+];
 
-/// The right `command` checks: its own name, or LASTCOM for LASTCOMM, which checks LASTCOM's right as in GNUWorld.
+/// The right `command` checks: its own name, or, for a command sharing another command's bit in GNUWorld, that command's.
 pub fn right_name(command: &'static CommandInfo) -> &'static str {
     SHARED_RIGHTS
         .iter()
@@ -340,9 +351,9 @@ pub fn command_info(name: &str) -> Option<&'static CommandInfo> {
     COMMANDS.iter().find(|c| c.name.eq_ignore_ascii_case(name))
 }
 
-/// The command `word` names (any case): the command renamed to `word` in the `commands` table (COMMANDS `-na`), else
-/// the command whose canonical name is `word` unless it has been renamed. As in GNUWorld a renamed command answers to
-/// its new name only. Disabled commands are returned too; the caller decides.
+/// The command `word` names (any case) by its current name, as GNUWorld's `findCommandInMem` (ccontrol.cc:4353-4358):
+/// the command renamed to `word` in the `commands` table (COMMANDS `-na`), else the command whose canonical name is
+/// `word` unless it has been renamed. Disabled commands are returned too; the caller decides.
 pub fn resolve(word: &str, store: &Snapshot) -> Option<&'static CommandInfo> {
     store
         .commands
@@ -354,6 +365,12 @@ pub fn resolve(word: &str, store: &Snapshot) -> Option<&'static CommandInfo> {
         })
         .and_then(|s| command_info(&s.name))
         .or_else(|| command_info(word).filter(|c| renamed(c, store).is_none()))
+}
+
+/// The command a message's first word runs, as GNUWorld's command map finds it (ccontrol.cc:778, 4343): by its current
+/// name ([`resolve`]) or, as the map keeps the key a command was registered under, by its canonical name.
+pub fn resolve_for_message(word: &str, store: &Snapshot) -> Option<&'static CommandInfo> {
+    resolve(word, store).or_else(|| command_info(word))
 }
 
 /// The name `command` was renamed to in the `commands` table, if any.
@@ -530,7 +547,8 @@ pub fn may_remuser(
     target_server: Option<&str>,
 ) -> Result<(), &'static str> {
     if actor.level < Level::Coder.as_i16() && actor.level <= target_level.as_i16() {
-        return Err("You can't remove an oper who has a higher or equal access level to you.");
+        // REMUSERCommand.cc:61-62: the two pieces join with two spaces.
+        return Err("You can't remove an oper who has a higher or equal  access level to you.");
     }
     if actor.level < Level::Smt.as_i16() && !same_server(actor.server.as_deref(), target_server) {
         return Err("You can't remove opers from other servers");
@@ -625,30 +643,20 @@ pub const NOT_AN_OPER: &str = "Sorry, you must be logged in to an oper account t
 const CTCP: char = '\u{1}';
 
 /// The gate every message to the pseudo-user passes before a command runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Gate {
-    /// The answer to CTCP VERSION.
-    pub version: String,
-}
-
-impl Default for Gate {
-    fn default() -> Self {
-        Gate {
-            version: format!("RustWorld ccontrol {}", env!("CARGO_PKG_VERSION")),
-        }
-    }
-}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gate;
 
 impl Gate {
     /// Checks `msg` against the network state `snapshot` and the cached tables `store` at `now` (unix ms).
     ///
     /// Only PRIVMSGs to the pseudo-user (directly or as `name@member`) are considered. A sender whose services
-    /// account matches no oper is ignored with flood points, unless it is an IRC operator: then an unknown command is
-    /// answered `Unknown command` and any other [`NOT_AN_OPER`], without flood points. For an oper, a CTCP is answered
-    /// (PING and VERSION only) and anything else ignored; then, in GNUWorld's order: an unknown command; a command
-    /// that needs an IRC operator from a sender that is not one (ignored with flood points); an oper whose own
-    /// `need_op` flag is set and who is not an IRC operator; a missing right; a suspension; a disabled command, each
-    /// refused with its notice; and too few arguments ([`GateResult::Usage`]).
+    /// account matches no oper is ignored with flood points (an empty line without), unless it is an IRC operator:
+    /// then an unknown command is answered `Unknown command` and any other [`NOT_AN_OPER`], without flood points. For
+    /// an oper, a CTCP is answered as [`ctcp_reply`] says; then, in GNUWorld's order (ccontrol.cc:778-829): an
+    /// unknown command; a command that needs an IRC operator from a sender that is not one (ignored with flood
+    /// points); an oper whose own `need_op` flag is set and who is not an IRC operator; a missing right; a suspension;
+    /// a disabled command, each refused with its notice to the senders GNUWorld tells and silently to the others;
+    /// and too few arguments ([`GateResult::Usage`]). A service (+k) is never told anything.
     pub fn check(
         &self,
         msg: &InboundMessage,
@@ -664,48 +672,77 @@ impl Gate {
             return GateResult::Ignore { flood: false };
         };
         let irc_operator = user.oper.is_some();
+        // A service (+k) is never answered (ccontrol.cc:779-829).
+        let service = user.umodes.chserv;
+        let silent = GateResult::Ignore { flood: false };
         // The account's ID must be the oper's (Snapshot::identify): a re-registered account is no oper.
         let oper = store.oper_of(user);
         let ctcp = msg.text.starts_with(CTCP);
         let mut words = msg.text.split_whitespace();
         let word = words.next();
         let Some(oper) = oper else {
-            // IRC operators are never charged flood points.
+            // IRC operators are never charged flood points; neither is an empty line (ccontrol.cc:755-758).
             return match word {
-                Some(word) if irc_operator && !ctcp => match resolve(word, store) {
+                Some(_) if service && !ctcp => silent,
+                Some(word) if irc_operator && !ctcp => match resolve_for_message(word, store) {
                     Some(_) => GateResult::Reply(NOT_AN_OPER.to_owned()),
                     None => GateResult::Reply("Unknown command".to_owned()),
                 },
-                _ => GateResult::Ignore {
+                Some(_) => GateResult::Ignore {
                     flood: !irc_operator,
                 },
+                None => silent,
             };
         };
         if let Some(body) = msg.text.strip_prefix(CTCP) {
-            return self.ctcp(body);
+            return ctcp_reply(body).map_or(silent, GateResult::Ctcp);
         }
         let Some(word) = word else {
-            return GateResult::Ignore { flood: false };
+            return silent;
         };
-        let Some(command) = resolve(word, store) else {
-            return GateResult::Reply("Unknown command".to_owned());
+        let reply = |text: &str| GateResult::Reply(text.to_owned());
+        let Some(command) = resolve_for_message(word, store) else {
+            // ccontrol.cc:781-786.
+            return if service {
+                silent
+            } else {
+                reply("Unknown command")
+            };
         };
         let setting = store.commands.get(command.name);
         let need_op = setting.and_then(|s| s.need_op).unwrap_or(command.need_op);
         if need_op && !irc_operator {
             return GateResult::Ignore { flood: true };
         }
+        // ccontrol.cc:810-829: each refusal goes only to the senders GNUWorld tells.
         if oper.need_op && !irc_operator {
-            return GateResult::Reply("You must be oper'd to use this command".to_owned());
+            return if service {
+                silent
+            } else {
+                reply("You must be oper'd to use this command")
+            };
         }
         if !has_right(oper, command.name, store) {
-            return GateResult::Reply("You don't have access to that command".to_owned());
+            return if !service && irc_operator {
+                reply("You don't have access to that command")
+            } else {
+                silent
+            };
         }
         if suspended(oper, now) {
-            return GateResult::Reply("Sorry, you are suspended".to_owned());
+            // GNUWorld's condition is inverted: only a service that is an IRC operator is told.
+            return if service && irc_operator {
+                reply("Sorry, you are suspended")
+            } else {
+                silent
+            };
         }
         if setting.is_some_and(|s| s.disabled) {
-            return GateResult::Reply("Sorry, this command is currently disabled".to_owned());
+            return if !service && irc_operator {
+                reply("Sorry, this command is currently disabled")
+            } else {
+                silent
+            };
         }
         let args: Vec<String> = words.map(str::to_owned).collect();
         let oper = Box::new(oper.clone());
@@ -725,26 +762,40 @@ impl Gate {
             no_log,
         }
     }
+}
 
-    /// The answer to a CTCP request from an oper (`body` is the text after the opening quote character).
-    fn ctcp(&self, body: &str) -> GateResult {
-        let body = body.strip_suffix(CTCP).unwrap_or(body);
-        let (name, rest) = body.split_once(' ').unwrap_or((body, ""));
-        if name.eq_ignore_ascii_case("PING") {
-            // A quote character in the echoed text would end the reply early.
-            let rest: String = rest.chars().filter(|&c| c != CTCP).collect();
-            let reply = if rest.is_empty() {
-                format!("{CTCP}PING{CTCP}")
-            } else {
-                format!("{CTCP}PING {rest}{CTCP}")
-            };
-            GateResult::Ctcp(reply)
-        } else if name.eq_ignore_ascii_case("VERSION") {
-            GateResult::Ctcp(format!("{CTCP}VERSION {}{CTCP}", self.version))
-        } else {
-            GateResult::Ignore { flood: false }
-        }
-    }
+/// The answer to a CTCP request from an oper or an IRC operator, as GNUWorld's `ccontrol::OnCTCP` (ccontrol.cc:1023-1046)
+/// gives it: `body` is the text after the opening quote character. As in `msg_P` (msg_P.cc:243-264) the CTCP is the
+/// text up to the next quote character and its message the text after the one following; the command is the CTCP's
+/// first word, compared case-sensitively. The reply is a CTCP of the whole CTCP followed by the answer
+/// (`xClient::ctcpText`, client.cc:268-276). `None`: no answer.
+pub fn ctcp_reply(body: &str) -> Option<String> {
+    let pieces: Vec<&str> = body.split(CTCP).filter(|p| !p.is_empty()).collect();
+    // msg_P.cc:247-250: nothing between the quotes reaches no handler.
+    let ctcp = *pieces.first()?;
+    let message = pieces
+        .get(2..)
+        .map_or_else(String::new, |p| p.join("\u{1}"));
+    let answer = match ctcp.split_whitespace().next() {
+        None => "Error Aren't we missing something?".to_owned(),
+        Some("PING") => message,
+        Some("GENDER") => "Thats a question i am still trying to find the answer to".to_owned(),
+        Some("SEX") => "Sorry i am booked till the end of the year".to_owned(),
+        Some("POLICE") => "Oh crap! where would i hide the drugs now?".to_owned(),
+        // GNUWorld's " CControl version 2.B1 release date: 11th December, 2013", naming RustWorld.
+        Some("VERSION") => version(),
+        Some(_) => return None,
+    };
+    Some(if answer.is_empty() {
+        format!("{CTCP}{ctcp}{CTCP}")
+    } else {
+        format!("{CTCP}{ctcp} {answer}{CTCP}")
+    })
+}
+
+/// The CTCP VERSION answer.
+pub fn version() -> String {
+    format!("RustWorld CControl {}", env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
@@ -855,7 +906,7 @@ mod tests {
     }
 
     fn check(store: &Snapshot, from: u128, text: &str) -> GateResult {
-        Gate::default().check(&msg(from, text), &net(), store, NOW)
+        Gate.check(&msg(from, text), &net(), store, NOW)
     }
 
     fn reply(text: &str) -> GateResult {
@@ -933,6 +984,7 @@ mod tests {
             "KICK",
             "TOPIC",
             "REOP",
+            "TRANSLATE",
             "CLEARCHAN",
             "NOMODE",
             "WHOIS",
@@ -961,7 +1013,7 @@ mod tests {
         }
         assert_eq!(command_info("gline").unwrap().name, "GLINE");
         assert!(command_info("LOGIN").is_none());
-        assert!(command_info("TRANSLATE").is_none());
+        assert_eq!(command_info("translate").unwrap().level, Level::Oper);
     }
 
     /// Spot checks of the default levels against GNUWorld's default masks: HELP is in the UHS access mask and
@@ -1133,50 +1185,63 @@ mod tests {
         let mut m = msg(1, "HELP");
         m.kind = MsgKind::Notice;
         assert_eq!(
-            Gate::default().check(&m, &net(), &store, NOW),
+            Gate.check(&m, &net(), &store, NOW),
             GateResult::Ignore { flood: false }
         );
         let mut m = msg(1, "HELP");
         m.target = InboundTarget::Channel("#opers".to_owned());
         assert_eq!(
-            Gate::default().check(&m, &net(), &store, NOW),
+            Gate.check(&m, &net(), &store, NOW),
             GateResult::Ignore { flood: false }
         );
         let mut m = msg(1, "HELP");
         m.target = InboundTarget::Stealth("uworld".to_owned());
         assert!(matches!(
-            Gate::default().check(&m, &net(), &store, NOW),
+            Gate.check(&m, &net(), &store, NOW),
             GateResult::Run { .. }
         ));
         assert_eq!(check(&store, 1, "   "), GateResult::Ignore { flood: false });
     }
 
+    /// ccontrol.cc:1023-1046 with msg_P.cc:243-264 and client.cc:268-276: PING echoed, GENDER, SEX, POLICE and
+    /// VERSION answered after the CTCP, an empty CTCP answered with the error text; case-sensitive; anything else
+    /// unanswered.
     #[test]
-    fn gate_answers_ctcp_ping_and_version_only() {
+    fn gate_answers_ctcps_as_gnuworld() {
         let store = opers();
+        let ctcp = |s: &str| GateResult::Ctcp(s.to_owned());
         assert_eq!(
             check(&store, 1, "\u{1}PING 12345\u{1}"),
-            GateResult::Ctcp("\u{1}PING 12345\u{1}".to_owned())
-        );
-        // A quote character inside the text is not echoed.
-        assert_eq!(
-            check(&store, 1, "\u{1}PING 1\u{1}2\u{1}3\u{1}"),
-            GateResult::Ctcp("\u{1}PING 123\u{1}".to_owned())
+            ctcp("\u{1}PING 12345\u{1}")
         );
         assert_eq!(
-            check(&store, 2, "\u{1}ping\u{1}"),
-            GateResult::Ctcp("\u{1}PING\u{1}".to_owned())
+            check(&store, 1, "\u{1}GENDER\u{1}"),
+            ctcp("\u{1}GENDER Thats a question i am still trying to find the answer to\u{1}")
         );
-        let gate = Gate {
-            version: "ccontrol test".to_owned(),
-        };
         assert_eq!(
-            gate.check(&msg(1, "\u{1}VERSION\u{1}"), &net(), &store, NOW),
-            GateResult::Ctcp("\u{1}VERSION ccontrol test\u{1}".to_owned())
+            check(&store, 1, "\u{1}SEX\u{1}"),
+            ctcp("\u{1}SEX Sorry i am booked till the end of the year\u{1}")
         );
-        assert!(Gate::default().version.starts_with("RustWorld ccontrol "));
+        assert_eq!(
+            check(&store, 1, "\u{1}POLICE\u{1}"),
+            ctcp("\u{1}POLICE Oh crap! where would i hide the drugs now?\u{1}")
+        );
+        // GNUWorld's text form, naming RustWorld (" CControl version 2.B1 release date: ...").
+        assert_eq!(
+            check(&store, 1, "\u{1}VERSION\u{1}"),
+            ctcp(&format!(
+                "\u{1}VERSION RustWorld CControl {}\u{1}",
+                env!("CARGO_PKG_VERSION")
+            ))
+        );
+        assert_eq!(
+            check(&store, 1, "\u{1} \u{1}"),
+            ctcp("\u{1}  Error Aren't we missing something?\u{1}")
+        );
         for other in [
             "\u{1}TIME\u{1}",
+            "\u{1}ping\u{1}",
+            "\u{1}version\u{1}",
             "\u{1}ACTION waves\u{1}",
             "\u{1}\u{1}",
             "\u{1}",
@@ -1196,24 +1261,62 @@ mod tests {
         store
     }
 
+    /// ccontrol.cc:822-824: GNUWorld's condition is inverted, so only a service (+k) that is an IRC operator is told
+    /// it is suspended; any other suspended oper is refused in silence, and charged nothing.
     #[test]
     fn gate_refuses_suspended_opers_until_the_suspension_ends() {
         let mut store = bob_without_need_op();
+        let silent = GateResult::Ignore { flood: false };
         store.opers.get_mut("bob").unwrap().suspended_until = Some(NOW + 60_000);
-        assert_eq!(check(&store, 2, "HELP"), reply("Sorry, you are suspended"));
+        assert_eq!(check(&store, 2, "HELP"), silent);
         // GNUWorld's order: an unknown command and a missing right come first.
         assert_eq!(check(&store, 2, "NOSUCH"), reply("Unknown command"));
+        assert_eq!(check(&store, 2, "ANNOUNCE x"), silent);
+        store.opers.get_mut("alice").unwrap().suspended_until = Some(NOW + 60_000);
+        assert_eq!(check(&store, 1, "WHOIS bob"), silent);
+        // A +k IRC operator is told.
+        let mut net = net();
+        net.users.get_mut(&SessionId(1)).unwrap().umodes.chserv = true;
         assert_eq!(
-            check(&store, 2, "ANNOUNCE x"),
+            Gate.check(&msg(1, "WHOIS bob"), &net, &store, NOW),
             reply("Sorry, you are suspended")
-        );
-        set_right(&mut store, 2, "ANNOUNCE", false);
-        assert_eq!(
-            check(&store, 2, "ANNOUNCE x"),
-            reply("You don't have access to that command")
         );
         store.opers.get_mut("bob").unwrap().suspended_until = Some(NOW - 1);
         assert!(matches!(check(&store, 2, "HELP"), GateResult::Run { .. }));
+    }
+
+    /// ccontrol.cc:778-786, 812-829: a service (+k) is never answered; `You must be oper'd`, `You don't have access`
+    /// and `currently disabled` go only to the senders GNUWorld tells: the last two to IRC operators only.
+    #[test]
+    fn gate_refusals_reach_only_whom_gnuworld_tells() {
+        let mut store = bob_without_need_op();
+        let silent = GateResult::Ignore { flood: false };
+        // bob is no IRC operator: refused without a word.
+        set_right(&mut store, 2, "ANNOUNCE", false);
+        assert_eq!(check(&store, 2, "ANNOUNCE x"), silent);
+        set_right(&mut store, 2, "ANNOUNCE", true);
+        set_command(
+            &mut store,
+            CommandSetting {
+                disabled: true,
+                ..setting("ANNOUNCE")
+            },
+        );
+        assert_eq!(check(&store, 2, "ANNOUNCE x"), silent);
+        // A +k service: nothing at all.
+        let mut net = net();
+        net.users.get_mut(&SessionId(1)).unwrap().umodes.chserv = true;
+        let gate =
+            |text: &str, store: &Snapshot, net: &State| Gate.check(&msg(1, text), net, store, NOW);
+        assert_eq!(gate("NOSUCH", &store, &net), silent);
+        assert_eq!(gate("ANNOUNCE x", &store, &net), silent);
+        set_right(&mut store, 1, "WHOIS", false);
+        assert_eq!(gate("WHOIS bob", &store, &net), silent);
+        store.opers.get_mut("alice").unwrap().need_op = true;
+        net.users.get_mut(&SessionId(1)).unwrap().oper = None;
+        assert_eq!(gate("HELP", &store, &net), silent);
+        // An empty line from a non-oper is not charged (ccontrol.cc:755-758).
+        assert_eq!(check(&store, 3, "   "), silent);
     }
 
     #[test]
@@ -1252,8 +1355,9 @@ mod tests {
             },
         );
         assert_eq!(run_args(check(&store, 1, "gl *@x 1h r")).0, "GLINE");
-        // The old name stops working, as in GNUWorld.
-        assert_eq!(check(&store, 1, "GLINE *@x 1h r"), reply("Unknown command"));
+        // GNUWorld's command map keeps the old key (ccontrol.cc:671-681, 4343): the canonical name still runs it.
+        assert_eq!(run_args(check(&store, 1, "GLINE *@x 1h r")).0, "GLINE");
+        assert_eq!(resolve_for_message("gline", &store).unwrap().name, "GLINE");
         assert_eq!(resolve("gl", &store).unwrap().name, "GLINE");
         assert!(resolve("gline", &store).is_none());
         assert!(resolve("nope", &store).is_none());
@@ -1306,6 +1410,35 @@ mod tests {
         assert!(has_right(&store.opers["bob"], "LASTCOMM", &store));
     }
 
+    /// ccontrol.cc:224-547 with commLevels.h: LISTUSERS registers `flg_LIST`, DO `flg_SAY`, REMGCHAN `flg_GCHAN`;
+    /// TOPIC's flag is CLEARCHAN's bit and REOP's TRANSLATE's in the access mask. Each pair moves together.
+    #[test]
+    fn shared_rights_move_together() {
+        for (command, right) in [
+            ("LISTUSERS", "LIST"),
+            ("DO", "SAY"),
+            ("REMGCHAN", "GCHAN"),
+            ("TOPIC", "CLEARCHAN"),
+            ("REOP", "TRANSLATE"),
+            ("LASTCOMM", "LASTCOM"),
+        ] {
+            assert_eq!(right_name(command_info(command).unwrap()), right);
+            let mut store = opers();
+            assert!(has_right(&store.opers["alice"], command, &store));
+            set_right(&mut store, 1, right, false);
+            assert!(
+                !has_right(&store.opers["alice"], command, &store),
+                "{command}"
+            );
+            assert!(!has_right(&store.opers["alice"], right, &store), "{right}");
+            set_right(&mut store, 1, right, true);
+            assert!(
+                has_right(&store.opers["alice"], command, &store),
+                "{command}"
+            );
+        }
+    }
+
     #[test]
     fn gate_refuses_without_the_right() {
         let mut store = bob_without_need_op();
@@ -1322,7 +1455,11 @@ mod tests {
             },
         );
         let no_right = reply("You don't have access to that command");
-        assert_eq!(check(&store, 2, "ADDUSER x oper"), no_right);
+        // bob is no IRC operator: GNUWorld tells only IRC operators (ccontrol.cc:816-818).
+        assert_eq!(
+            check(&store, 2, "ADDUSER x oper"),
+            GateResult::Ignore { flood: false }
+        );
         set_right(&mut store, 1, "WHOIS", false);
         assert_eq!(check(&store, 1, "WHOIS bob"), no_right);
     }
@@ -1599,7 +1736,8 @@ mod tests {
     #[test]
     fn remuser_coders_remove_anyone() {
         let not_lower =
-            Err("You can't remove an oper who has a higher or equal access level to you.");
+            // REMUSERCommand.cc:61-62: the two pieces join with two spaces.
+            Err("You can't remove an oper who has a higher or equal  access level to you.");
         let server = Err("You can't remove opers from other servers");
         let admin = oper(1, "a", Level::Admin, Some("hub"));
         assert_eq!(may_remuser(&admin, Level::Oper, Some("hub")), Ok(()));

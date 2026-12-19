@@ -11,10 +11,11 @@
 //! itself.
 
 use rustworld_core::{BoxFuture, Ctx, ServerInfo};
-use rustworld_util::mask::{PickError, pick_by_name};
+use rustworld_util::mask::glob_match;
 use rustworld_util::time::{format_ago, now_unix_ms};
 use tracing::Level;
 
+use crate::cmd_opers::SERVER_MAX_NAME;
 use crate::commands::{CommandCtx, Reply};
 use crate::store::{Store, StoreError, TrackedServer};
 
@@ -34,20 +35,23 @@ fn tracked<'s>(servers: &'s [TrackedServer], name: &str) -> Option<&'s TrackedSe
     servers.iter().find(|s| s.name.eq_ignore_ascii_case(name))
 }
 
-/// The configured member `pattern` names ([`pick_by_name`]), or the refusal to reply; a mask matching several
-/// members is refused rather than taking the first.
+/// The configured member `pattern` names, or the refusal to reply: with a `*`, the first linked member it matches
+/// (GNUWorld's `findExpandedServerName`, ADDSERVERCommand.cc:52-62); else the member of that name, which GNUWorld
+/// does not check (only members of the network config are tracked here).
 fn pick_member(pattern: &str, members: &[ServerInfo]) -> Result<String, String> {
-    match pick_by_name(pattern, members.iter().map(|m| m.name.as_str())) {
-        Ok(name) => Ok(name.to_owned()),
-        Err(PickError::NotFound) if !pattern.contains(['*', '?']) => {
-            Err(format!("Server '{pattern}' is not a member of the network"))
-        }
-        Err(PickError::NotFound) => Err(format!("I can't find a server that matches {pattern}")),
-        Err(PickError::Ambiguous(several)) => Err(format!(
-            "'{pattern}' matches several servers: {}",
-            several.join(", ")
-        )),
+    if pattern.contains('*') {
+        return members
+            .iter()
+            .filter(|m| m.linked)
+            .find(|m| glob_match(pattern, &m.name))
+            .map(|m| m.name.clone())
+            .ok_or_else(|| format!("I can't find a linked server that matches {pattern}"));
     }
+    members
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(pattern))
+        .map(|m| m.name.clone())
+        .ok_or_else(|| format!("Server '{pattern}' is not a member of the network"))
 }
 
 /// ADDSERVER <server> [-nr]: starts tracking a member of the network; `-nr` keeps it out of the missing reports.
@@ -55,17 +59,19 @@ pub(crate) fn addserver_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a,
     Box::pin(async move { vec![addserver_reply(cx).await] })
 }
 
+/// ADDSERVER as ADDSERVERCommand.cc:36-108.
 async fn addserver_reply(cx: &mut CommandCtx<'_>) -> String {
     let Some(pattern) = cx.args.first() else {
         return cx.usage();
     };
+    if pattern.len() > SERVER_MAX_NAME {
+        return format!("Server name can't be more than {SERVER_MAX_NAME} characters in length.");
+    }
     let name = match pick_member(pattern, &cx.ctx.net().servers()) {
         Ok(name) => name,
         Err(refusal) => return refusal,
     };
-    if name.eq_ignore_ascii_case(cx.ctx.member_name()) {
-        return "That is me, I don't track myself".to_owned();
-    }
+    cx.chan_log(&format!("ADDSERVER {name}"));
     // As in GNUWorld, any second word but `-nr` is ignored.
     let report = !cx
         .args
@@ -90,6 +96,10 @@ async fn remserver_reply(cx: &mut CommandCtx<'_>) -> String {
     let Some(arg) = cx.args.first() else {
         return cx.usage();
     };
+    // REMSERVERCommand.cc:51-54.
+    if arg.len() > SERVER_MAX_NAME {
+        return format!("Server name can't be longer than {SERVER_MAX_NAME} characters");
+    }
     let servers = match cx.store.servers().await {
         Ok(servers) => servers,
         Err(e) => {
@@ -101,6 +111,8 @@ async fn remserver_reply(cx: &mut CommandCtx<'_>) -> String {
         return format!("Server {arg} is not in my database!");
     };
     let name = server.name.clone();
+    // REMSERVERCommand.cc:63.
+    cx.chan_log_command();
     let users = cx
         .store
         .opers()
@@ -113,6 +125,14 @@ async fn remserver_reply(cx: &mut CommandCtx<'_>) -> String {
     if users > 0 {
         return format!("There are {users} users added to that server, please remove them first");
     }
+    let by = cx
+        .net
+        .users
+        .get(&cx.msg.from)
+        .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str());
+    cx.chan_log(&format!(
+        "Removing server '{name}' from the database at the request of {by}"
+    ));
     match cx.store.remove_server(&name).await {
         Ok(()) => format!("Server \u{2}{name}\u{2} has been successfully removed"),
         Err(e) => {
@@ -127,7 +147,15 @@ pub(crate) fn learnnet_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, 
     Box::pin(async move { vec![learnnet_reply(cx).await] })
 }
 
+/// LEARNNET as LEARNNETCommand.cc:44-104, with GNUWorld's msgchan lines.
 async fn learnnet_reply(cx: &mut CommandCtx<'_>) -> String {
+    cx.chan_log("LEARNNET ");
+    let by = cx
+        .net
+        .users
+        .get(&cx.msg.from)
+        .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str());
+    cx.chan_log(&format!("Learning network status at the request of: {by}"));
     let own = cx.ctx.member_name();
     let mut added = 0;
     for member in cx.ctx.net().servers() {
@@ -139,33 +167,55 @@ async fn learnnet_reply(cx: &mut CommandCtx<'_>) -> String {
             Ok(_) => added += 1,
             Err(StoreError::Exists(_)) => {}
             Err(e) => {
-                let text = format!("Error while learning server: {} ({e})", member.name);
-                cx.ctx.log_event(Level::WARN, None, &text);
+                log_failure(cx, &member.name, &e);
+                cx.chan_log(&format!("Error while learning server: {}", member.name));
             }
         }
     }
     let text = format!("Finished learning the network. Learned a total of {added} servers");
-    cx.ctx.log_event(Level::INFO, None, &text);
+    cx.chan_log(&text);
     text
 }
 
-/// CHECKNET: lists the tracked servers whose missing reports are on and that are not linked, with how long ago they
-/// split, between GNUWorld's header and total.
+/// CHECKNET: lists the tracked servers whose missing reports are on and that are not linked, between GNUWorld's
+/// header and total (CHECKNETCommand.cc:38-127).
 pub(crate) fn checknet_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { checknet_reply(cx).await })
 }
 
+/// GNUWorld's line for a missing server (CHECKNETCommand.cc:55-80): `[<unix time>] <age> ago` for the last split and
+/// the last link, ` unknown ` for a time it does not have. The mesh gives no split reason, so that is empty.
+fn missing_line(name: &str, split: Option<u64>, linked: Option<u64>, now: u64) -> String {
+    let mut line = format!("Server \u{2}{name}\u{2} Is missing, Last split: ");
+    match split {
+        Some(t) => line.push_str(&format!(
+            "[{}] {} ago, Split Reason:",
+            t / 1000,
+            format_ago(t, now)
+        )),
+        None => line.push_str(" unknown "),
+    }
+    line.push_str(" Last connected: ");
+    match linked {
+        Some(t) => line.push_str(&format!("[{}] {} ago", t / 1000, format_ago(t, now))),
+        None => line.push_str(" unknown "),
+    }
+    line
+}
+
 async fn checknet_reply(cx: &mut CommandCtx<'_>) -> Reply {
+    let now = now_unix_ms();
+    let mut lines = vec![format!("Checking network status as at {}", now / 1000)];
+    cx.chan_log("CHECKNET");
     let servers = match cx.store.servers().await {
         Ok(servers) => servers,
         Err(e) => {
             log_failure(cx, "reading the servers", &e);
-            return vec!["Database error while checking the network".to_owned()];
+            lines.push("Database error while checking the network".to_owned());
+            return lines;
         }
     };
     let members = cx.ctx.net().servers();
-    let now = now_unix_ms();
-    let mut lines = vec![format!("Checking network status as at {}", now / 1000)];
     let mut missing = 0;
     for server in servers.iter().filter(|s| s.report_missing) {
         let member = members
@@ -176,17 +226,11 @@ async fn checknet_reply(cx: &mut CommandCtx<'_>) -> Reply {
             continue;
         }
         // The live state knows best since when a member is away; the table remembers the last split it saw.
-        let since = member
+        let split = member
             .and_then(|m| m.absent_since_ms)
             .or_else(|| server.last_split.and_then(|t| u64::try_from(t).ok()));
-        let split = since.map_or_else(
-            || "last split unknown".to_owned(),
-            |t| format!("last split {} ago", format_ago(t, now)),
-        );
-        lines.push(format!(
-            "Server \u{2}{}\u{2} is missing, {split}",
-            server.name
-        ));
+        let linked = server.last_linked.and_then(|t| u64::try_from(t).ok());
+        lines.push(missing_line(&server.name, split, linked, now));
         missing += 1;
     }
     lines.push("Finished checking the status of the network.".to_owned());
@@ -215,20 +259,13 @@ pub(crate) async fn on_linked(ctx: &Ctx, store: &Store, name: &str) {
     }
 }
 
-/// A member split: records the time it left (or now, when the state does not say) if the server is tracked, and
-/// reports it to the msgchan when its missing reports are on.
+/// A member split: records the time it left (or now, when the state does not say) if the server is tracked. As in
+/// GNUWorld (ccontrol.cc:1137-1160) nothing is logged.
 pub(crate) async fn on_split(ctx: &Ctx, store: &Store, name: &str, since_ms: Option<u64>) {
     let at = since_ms.map_or_else(now_ms, |t| i64::try_from(t).unwrap_or(i64::MAX));
-    match store.mark_split(name, at).await {
-        Ok(Some(server)) if server.report_missing => {
-            let text = format!("{} split from the network", server.name);
-            ctx.log_event(Level::INFO, None, &text);
-        }
-        Ok(_) => {}
-        Err(e) => {
-            let text = format!("recording the split of {name}: {e}");
-            ctx.log_event(Level::WARN, None, &text);
-        }
+    if let Err(e) = store.mark_split(name, at).await {
+        let text = format!("recording the split of {name}: {e}");
+        ctx.log_event(Level::WARN, None, &text);
     }
 }
 
@@ -366,22 +403,15 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
             texts(&mut f, 1, "ADDSERVER nosuch.example.net").await,
             ["Server 'nosuch.example.net' is not a member of the network"]
         );
+        // ADDSERVERCommand.cc:52-62: a mask takes the first linked server it matches.
         assert_eq!(
             texts(&mut f, 1, "ADDSERVER nosuch.*").await,
-            ["I can't find a server that matches nosuch.*"]
+            ["I can't find a linked server that matches nosuch.*"]
         );
+        // ADDSERVERCommand.cc:44-49.
         assert_eq!(
-            texts(&mut f, 1, "ADDSERVER *.example.net").await,
-            ["'*.example.net' matches several servers: hub.example.net, leaf.example.net"]
-        );
-        // RustWorld's own member is not tracked, by name or by mask.
-        assert_eq!(
-            texts(&mut f, 1, "ADDSERVER Test.Member").await,
-            ["That is me, I don't track myself"]
-        );
-        assert_eq!(
-            texts(&mut f, 1, "ADDSERVER test.*").await,
-            ["That is me, I don't track myself"]
+            texts(&mut f, 1, &format!("ADDSERVER {}.net", "s".repeat(60))).await,
+            ["Server name can't be more than 63 characters in length."]
         );
         assert!(rows(&f).await.is_empty());
         texts(&mut f, 1, "ADDSERVER hub.example.net").await;
@@ -521,8 +551,13 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         assert_eq!(
             checknet(&mut f).await,
             [
-                "Server \u{2}gone.example.net\u{2} is missing, last split 2h ago",
-                "Server \u{2}old.example.net\u{2} is missing, last split unknown",
+                // CHECKNETCommand.cc:55-80.
+                &format!(
+                    "Server \u{2}gone.example.net\u{2} Is missing, Last split: [{}] 2h ago, Split Reason: Last \
+                     connected:  unknown ",
+                    split / 1000
+                ),
+                "Server \u{2}old.example.net\u{2} Is missing, Last split:  unknown  Last connected:  unknown ",
                 "Finished checking the status of the network.",
                 "Found a total of 2 missing servers",
             ]
@@ -602,7 +637,8 @@ msgchan = "#opers"
             rows.into_iter().map(|s| (s.name.clone(), s)).collect()
         };
 
-        // A split of a reported server is logged under its tracked name, with the time the state gives.
+        // A split is recorded under its tracked name, with the time the state gives, and not logged
+        // (ccontrol.cc:1137-1160).
         let lines = deliver(
             &mut module,
             &ctx,
@@ -612,7 +648,7 @@ msgchan = "#opers"
             },
         )
         .await;
-        assert_eq!(lines, ["hub.example.net split from the network"]);
+        assert!(lines.is_empty(), "{lines:?}");
         // A server with reports off splits silently; without a time the split is recorded as now.
         let before = i64::try_from(now_unix_ms()).unwrap();
         let lines = deliver(

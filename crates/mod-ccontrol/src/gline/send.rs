@@ -18,8 +18,7 @@ pub(crate) struct GlineOrder {
     pub permanent: bool,
     /// The reason, without the user count or the tracking id.
     pub reason: String,
-    /// The number of users it hits now, sent at the start of the reason as `[<n>] `; `None` for a channel G-line,
-    /// whose reason is sent as given.
+    /// The number of users it hits, sent at the start of the reason as `[<n>] `; `None` for a reason sent as given.
     pub user_count: Option<usize>,
     /// Who set it, as stored in the row.
     pub set_by: String,
@@ -30,7 +29,7 @@ pub(crate) struct GlineOrder {
 pub(crate) enum SetOutcome {
     /// Sent and stored; `confirmed` is false when the network did not answer in time (it may well be set).
     Set { confirmed: bool, row: GlineRecord },
-    /// The reason with the user count is longer than [`MAX_REASON_LEN`]; nothing was sent.
+    /// The reason is longer than [`MAX_REASON_LEN`]; nothing was sent.
     ReasonTooLong,
     /// The network refused it, for this reason; nothing was stored.
     Refused(String),
@@ -38,34 +37,30 @@ pub(crate) enum SetOutcome {
     StoreFailed { confirmed: bool, error: StoreError },
 }
 
-/// The reason with the user count is longer than [`MAX_REASON_LEN`]; nothing is sent.
+/// The reason is longer than [`MAX_REASON_LEN`]; nothing is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReasonTooLong;
 
-/// `reason` followed by ` - ID: <id>`, as every G-line the module sets carries its tracking id. When the whole is
-/// longer than [`MAX_REASON_LEN`] characters the reason is cut to fit; the id is always kept whole.
+/// `reason` followed by ` - ID: <id>`, as every G-line the module sets carries its tracking id (ccontrol.cc:1942); the
+/// whole is not cut, as in GNUWorld.
 pub(crate) fn reason_with_id(reason: &str, id: &str) -> String {
-    let suffix = format!(" - ID: {id}");
-    let room = MAX_REASON_LEN.saturating_sub(suffix.chars().count());
-    let mut out: String = reason.chars().take(room).collect();
-    out.push_str(&suffix);
-    out
+    format!("{reason} - ID: {id}")
 }
 
 /// The action that sets `order` at `now` (unix ms) from the member, and the row to store once the network confirms
-/// it, under a new tracking id that ends the reason; [`ReasonTooLong`] when the reason with the user count is longer
-/// than [`MAX_REASON_LEN`].
+/// it, under a new tracking id that ends the reason; [`ReasonTooLong`] when the reason as given is longer than
+/// [`MAX_REASON_LEN`] (GLINECommand.cc:249-255: the `[<n>] ` prefix and the id are not counted).
 pub(crate) fn build_gline(
     order: GlineOrder,
     now: i64,
 ) -> Result<(Action, NewGline), ReasonTooLong> {
+    if order.reason.chars().count() > MAX_REASON_LEN {
+        return Err(ReasonTooLong);
+    }
     let reason = match order.user_count {
         Some(n) => sent_reason(n, &order.reason),
         None => order.reason,
     };
-    if reason.chars().count() > MAX_REASON_LEN {
-        return Err(ReasonTooLong);
-    }
     let now_u = u64::try_from(now).unwrap_or(0);
     let id = tracking_id(now_u / 1000);
     let reason = reason_with_id(&reason, &id);

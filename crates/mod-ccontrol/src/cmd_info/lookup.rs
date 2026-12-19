@@ -5,20 +5,16 @@ use rustworld_mesh::{SessionId, State};
 use rustworld_util::command::Tokens;
 use rustworld_util::irc::{casefold, channel_mode_string};
 use rustworld_util::mask::{UserHostMask, glob_match};
-use rustworld_util::text::{sanitize, wrap};
-use rustworld_util::time::{format_ago, format_time, now_unix_ms, time_and_age};
+use rustworld_util::text::sanitize;
+use rustworld_util::time::{format_ago, now_unix_ms};
 
-use super::{
-    MAX_MEMBERS, MAX_SHOWN, channel_entries, clean, level_of, more_not_shown, server_name,
-    unsigned_ms, user_mask, user_modes,
-};
-use crate::access::{COMMANDS, Level, has_right, suspended};
+use super::translate::numeric_of;
+use super::{MAX_SHOWN, channel_entries, clean, level_of, server_name, user_mask, user_modes};
+use crate::access::{COMMANDS, Level, current_name, has_right, suspended};
 use crate::commands::{CommandCtx, Reply};
 use crate::gline::CHANNEL_MAX;
+use crate::gnutime::asc_time;
 use crate::store::{Oper, Snapshot};
-
-/// Longest `On channels:` line of WHOIS, in bytes.
-const CHANNELS_LINE_MAX: usize = 400;
 
 /// A command list line of USERINFO `-cl` is ended once it is longer than this, as GNUWorld does.
 const COMMAND_LINE_MIN: usize = 80;
@@ -33,10 +29,79 @@ pub(crate) fn whois_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Rep
     let net = cx.ctx.net();
     let nick = cx.args.first().map_or("", String::as_str);
     let lines = whois_lines(net.state(), nick, now_unix_ms());
+    // WHOISCommand.cc:51, once the nick is found.
+    let state = net.state();
+    let found = state
+        .nicks
+        .get(&casefold(nick))
+        .is_some_and(|s| state.users.contains_key(s));
+    if found {
+        cx.chan_log_command();
+    }
     Box::pin(async move { lines })
 }
 
-/// The WHOIS reply for `nick` in `state`, ages relative to `now` (unix ms).
+/// GNUWorld's names of the account flags WHOIS shows (WHOISCommand.cc:76-99, iClient.h:104-110).
+fn account_flags(flags: u64) -> String {
+    let mut out = String::new();
+    let (totp, req_ipr) = (flags & 0x001 != 0, flags & 0x002 != 0);
+    if totp || req_ipr {
+        out.push_str(if req_ipr { "TOTP_REQ_IPR " } else { "TOTP " });
+        let mut disabled = Vec::new();
+        if flags & 0x040 != 0 {
+            disabled.push("WEB");
+        }
+        if flags & 0x020 != 0 {
+            disabled.push("CERT");
+        }
+        if !disabled.is_empty() {
+            out.push_str(&format!("(DISABLE={}) ", disabled.join(",")));
+        }
+    }
+    for (bit, name) in [
+        (0x004, "SUSPENDED "),
+        (0x008, "FRAUD "),
+        (0x010, "CERTONLY "),
+    ] {
+        if flags & bit != 0 {
+            out.push_str(name);
+        }
+    }
+    out
+}
+
+/// A WHOIS channel entry with GNUWorld's control-code marking (WHOISCommand.cc:150-167): each byte 2, 3, 15, 22, 28
+/// to 32 and 160 becomes `\x16^<signed value>\x16` and the entry gets a leading `*`. Other control characters are
+/// replaced, as everywhere a reply echoes a name.
+fn mark_control_codes(entry: &str) -> (String, bool) {
+    let mut out: Vec<u8> = Vec::new();
+    let mut marked = false;
+    for &b in entry.as_bytes() {
+        if matches!(b, 2 | 3 | 15 | 22 | 28..=32 | 160) {
+            marked = true;
+            // A C `char` is signed: 160 prints as -96.
+            let value = i32::from(i8::from_ne_bytes([b]));
+            out.extend_from_slice(format!("\x16^{value}\x16").as_bytes());
+        } else {
+            out.push(b);
+        }
+    }
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let text = text.replace(|c: char| c.is_control() && c != '\x16', " ");
+    if marked {
+        (format!("*{text}"), true)
+    } else {
+        (text, false)
+    }
+}
+
+/// The longest `On channels:` list GNUWorld sends before it starts a new line (WHOISCommand.cc:176).
+const CHANNELS_MAX: usize = 410;
+
+/// The WHOIS reply for `nick` in `state`, ages relative to `now` (unix ms), as WHOISCommand.cc:40-190 gives it. GNUWorld
+/// shows the real host of a `+x` `+r` user too and a TLS user's fingerprint; the state has neither. A user without a
+/// P10 numeric (no P10 border) shows `unknown` for its numerics, and one whose connect time ircu3 does not know gets
+/// a line saying so.
 pub(crate) fn whois_lines(state: &State, nick: &str, now: u64) -> Reply {
     let found = state
         .nicks
@@ -45,129 +110,115 @@ pub(crate) fn whois_lines(state: &State, nick: &str, now: u64) -> Reply {
     let Some((session, u)) = found else {
         return vec![format!("Unable to find nick: {}", sanitize(nick))];
     };
-    let n = sanitize(&u.nick);
-    let mut out = vec![
-        format!("{n} is {} [{}]", user_mask(u), sanitize(&u.ip)),
-        format!("Realname: {}", clean(&u.realname)),
-    ];
+    let n = sanitize(nick);
+    let mut out = vec![format!("{n} is {} [{}]", user_mask(u), sanitize(&u.ip))];
+    let now_s = now / 1000;
+    let connected = u.connected_ms / 1000;
+    let nick_ts = u.nick_ts.wall_ms / 1000;
+    if u.connected_ms != 0 && nick_ts != 0 && nick_ts != connected {
+        out.push(format!(
+            "{n} has used its current nickname for {} [since {nick_ts}]",
+            format_ago(nick_ts * 1000, now_s * 1000)
+        ));
+    }
     // ircu3 keeps the connect time across nick changes; 0 means it does not know it.
     out.push(if u.connected_ms == 0 {
         format!("{n}'s connect time is unknown")
     } else {
         format!(
-            "{n} has been connected since {}",
-            time_and_age(u.connected_ms, now)
+            "{n} has been connected for {} [since {connected}]",
+            format_ago(connected * 1000, now_s * 1000)
         )
     });
     if let Some(account) = &u.account {
         out.push(format!("{n} is authed as [{}]", clean(account)));
-        // The flags are numbers the account service gives; ircu3 does not name them.
-        if u.account_meta.flags != 0 {
-            out.push(format!("   Account flags: 0x{:x}", u.account_meta.flags));
+        let flags = account_flags(u.account_meta.flags);
+        if !flags.is_empty() {
+            out.push(format!("   Flags: {flags}"));
         }
     }
+    let (numeric, server_numeric) =
+        numeric_of(state, session).unwrap_or_else(|| ("unknown".to_owned(), "unknown".to_owned()));
     out.push(format!(
-        "UserModes: {}, Server: {}",
+        "Numeric: {numeric}, UserModes: {}, Server Numeric: {server_numeric} ({})",
         user_modes(u),
         server_name(state, u.owner.server)
     ));
     if u.umodes.tls {
         out.push(format!("{n} is connected using TLS"));
     }
-    if let Some(grant) = &u.oper {
-        out.push(format!(
-            "{n} is an IRC operator (class {})",
-            sanitize(grant.class())
-        ));
+    if u.oper.is_some() {
+        out.push(format!("{n} is an IRCoperator"));
     }
-    out.push(match &u.hydra {
-        None => "Hydra: none".to_owned(),
-        Some(h) => format!(
-            "Hydra: primary {} with {} standbys ({} acked)",
-            h.primary,
-            h.standbys.len(),
-            h.standbys.values().filter(|s| s.acked).count()
-        ),
-    });
     // As GNUWorld, the channels of a service (+k) are not listed.
     if u.umodes.chserv {
         return out;
     }
-    let channels = channel_entries(state, session, &u.channels);
+    let channels: Vec<String> = channel_entries(state, session, &u.channels)
+        .into_iter()
+        .map(|c| mark_control_codes(&c).0)
+        .collect();
     if channels.is_empty() {
         return out;
     }
-    out.extend(wrap(
-        "On channels:",
-        "On channels:",
-        &channels,
-        CHANNELS_LINE_MAX,
-    ));
+    let mut names = String::new();
+    for (i, channel) in channels.iter().enumerate() {
+        if names.len() + channel.len() > CHANNELS_MAX {
+            out.push(format!("On channels: {names}"));
+            names.clear();
+        }
+        names.push_str(channel);
+        if i + 1 < channels.len() {
+            names.push_str(", ");
+        }
+    }
+    out.push(format!("On channels: {names}"));
+    out.push("* - Channel contains control codes".to_owned());
     out.push("! - Channel is +s or +p".to_owned());
     out
 }
 
 /// USERINFO <account|server mask> [-cl]: the opers whose account or server matches, and who is logged in to them.
 pub(crate) fn userinfo_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
+    // USERINFOCommand.cc:49.
+    cx.chan_log_command();
     let net = cx.ctx.net();
-    let viewer = level_of(cx.oper);
-    let lines = userinfo_lines(
-        cx.store.snapshot(),
-        net.state(),
-        cx.args,
-        viewer,
-        now_unix_ms(),
-    );
+    let lines = userinfo_lines(cx.store.snapshot(), net.state(), cx.args, now_unix_ms());
     Box::pin(async move { lines })
 }
 
-/// The USERINFO reply for `args` over the opers of `store`, the clients logged in taken from `state`, as an oper of
-/// level `viewer` sees it: the e-mail addresses only from ADMIN up. A pattern with a wildcard shows at most
-/// [`MAX_SHOWN`] opers.
-pub(crate) fn userinfo_lines(
-    store: &Snapshot,
-    state: &State,
-    args: &[String],
-    viewer: Level,
-    now: u64,
-) -> Reply {
+/// The USERINFO reply for `args` over the opers of `store`, the clients logged in taken from `state`, as
+/// USERINFOCommand.cc:40-200 gives it. GNUWorld's GetLag and Single Sign On flags and the password age of `-cl` are
+/// left out with the features; the account is the oper's name.
+pub(crate) fn userinfo_lines(store: &Snapshot, state: &State, args: &[String], now: u64) -> Reply {
     let pattern = args.first().map_or("", String::as_str);
     let list_commands = args.get(1).is_some_and(|a| a.eq_ignore_ascii_case("-cl"));
-    let limit = if pattern.contains(['*', '?']) {
-        MAX_SHOWN
-    } else {
-        usize::MAX
-    };
     let now = i64::try_from(now).unwrap_or(i64::MAX);
     let mut out = Vec::new();
-    let matching: Vec<&Oper> = store
-        .opers
-        .values()
-        .filter(|o| {
-            glob_match(pattern, &o.account)
-                || glob_match(pattern, o.server.as_deref().unwrap_or(""))
-        })
-        .collect();
-    for oper in matching.iter().take(limit) {
-        oper_info(&mut out, oper, store, state, viewer >= Level::Admin, now);
+    let matching = store.opers.values().filter(|o| {
+        glob_match(pattern, &o.account) || glob_match(pattern, o.server.as_deref().unwrap_or(""))
+    });
+    for oper in matching {
+        oper_info(&mut out, oper, state, now);
         if list_commands {
+            // USERINFOCommand.cc:170-186: the commands it holds, by GNUWorld's command map (canonical names), each
+            // followed by a space, a line sent once it is longer than 80 characters.
             out.push("Commands available to this user:".to_owned());
+            let mut by_key: Vec<_> = COMMANDS.iter().collect();
+            by_key.sort_by_key(|c| c.name);
             let mut line = String::new();
-            for c in COMMANDS {
-                if store.commands.get(c.name).is_some_and(|s| s.disabled)
-                    || !has_right(oper, c.name, store)
-                {
-                    continue;
-                }
-                line.push_str(c.name);
+            for c in by_key
+                .into_iter()
+                .filter(|c| has_right(oper, c.name, store))
+            {
+                line.push_str(current_name(c, store));
                 line.push(' ');
                 if line.len() > COMMAND_LINE_MIN {
-                    out.push(line.trim_end().to_owned());
-                    line.clear();
+                    out.push(std::mem::take(&mut line));
                 }
             }
             if !line.is_empty() {
-                out.push(line.trim_end().to_owned());
+                out.push(line);
             }
         }
         out.push(format!(
@@ -175,23 +226,13 @@ pub(crate) fn userinfo_lines(
             clean(&oper.account)
         ));
     }
-    if matching.len() > limit {
-        out.push(more_not_shown(matching.len() - limit, "opers"));
-    }
     out.push("End of userinfo".to_owned());
     out
 }
 
-/// The record lines of `oper` for USERINFO: its clients, level (and e-mail with `show_email`), server, suspension,
-/// flags and right overrides.
-fn oper_info(
-    out: &mut Reply,
-    oper: &Oper,
-    store: &Snapshot,
-    state: &State,
-    show_email: bool,
-    now: i64,
-) {
+/// The record lines of `oper` for USERINFO (USERINFOCommand.cc:136-168): its clients, level and e-mail, server,
+/// suspension, flags and account.
+fn oper_info(out: &mut Reply, oper: &Oper, state: &State, now: i64) {
     let clients: Vec<String> = state
         .users
         .values()
@@ -219,55 +260,51 @@ fn oper_info(
         ));
         out.extend(clients);
     }
-    out.push(if show_email {
-        format!(
-            "Level: {}   E-mail: {}",
-            level_of(oper),
-            oper.email
-                .as_deref()
-                .map_or("Not assigned".to_owned(), clean)
-        )
-    } else {
-        format!("Level: {}", level_of(oper))
-    });
+    out.push(format!(
+        "Level: {}   E-mail: {}",
+        level_of(oper),
+        oper.email
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .map_or("Not assigned".to_owned(), clean)
+    ));
     out.push(format!(
         "Server: {}",
         oper.server
             .as_deref()
+            .filter(|s| !s.is_empty())
             .map_or("Not assigned".to_owned(), clean)
     ));
     if suspended(oper, now) {
         out.push(format!(
             "User was suspended by: {} until {}",
-            clean(oper.suspended_by.as_deref().unwrap_or("unknown")),
-            format_time(unsigned_ms(oper.suspended_until.unwrap_or(0)))
+            clean(oper.suspended_by.as_deref().unwrap_or("")),
+            asc_time(oper.suspended_until.unwrap_or(0) / 1000)
         ));
         out.push(format!(
             "Reason: {}",
             clean(oper.suspend_reason.as_deref().unwrap_or(""))
         ));
-        if let Some(level) = oper.suspend_level.and_then(Level::from_i16) {
-            out.push(format!("Level: {level}"));
-        }
+        out.push(format!(
+            "Level: {}",
+            oper.suspend_level
+                .and_then(Level::from_i16)
+                .map_or("", Level::name)
+        ));
     }
     out.push(format!(
-        "User Flags: GetLogs {} NeedOp {} AutoOp {} UseNotice {}",
+        "User Flags: GetLogs {} NeedOp {}",
         yes_no(oper.get_logs),
-        yes_no(oper.need_op),
-        yes_no(oper.auto_op),
-        yes_no(oper.use_notice)
+        yes_no(oper.need_op)
     ));
-    if let Some(rights) = store.rights.get(&oper.id).filter(|r| !r.is_empty()) {
-        let list: Vec<String> = rights
-            .values()
-            .map(|r| format!("{}{}", if r.granted { '+' } else { '-' }, r.command))
-            .collect();
-        out.push(format!("Rights: {}", list.join(" ")));
-    }
+    out.push(format!("AutoOp: {}", yes_no(oper.auto_op)));
+    out.push(format!("Account associated: {}", clean(&oper.account)));
 }
 
 /// SCAN -h|-fh <host> | -n <realname> [-v] [-i]: how many users match, optionally listed and with an ident report.
 pub(crate) fn scan_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
+    // SCANCommand.cc:51, before the options are read.
+    cx.chan_log_command();
     let lines = scan_lines(&cx.ctx.net(), cx.rest(0).unwrap_or(""));
     Box::pin(async move { lines })
 }
@@ -282,10 +319,9 @@ enum ScanBy {
     Realname(String),
 }
 
-/// The SCAN reply for `line`, the words after the command, over `net`.
-///
-/// `-n` takes the rest of the line as the realname, so a realname with spaces can be searched for; `-v` and `-i` must
-/// come before it. (GNUWorld takes one word after `-n`.)
+/// The SCAN reply for `line`, the words after the command, over `net`, as SCANCommand.cc:54-200 gives it: every
+/// option takes one word; giving one of `-h`, `-fh` and `-n` after another is refused, the same one twice takes the
+/// last.
 pub(crate) fn scan_lines(net: &NetQuery, line: &str) -> Reply {
     let words = Tokens::new(line);
     let mut show_users = false;
@@ -294,7 +330,7 @@ pub(crate) fn scan_lines(net: &NetQuery, line: &str) -> Reply {
     let mut i = 0;
     while let Some(word) = words.get(i) {
         let option = word.to_ascii_lowercase();
-        let make: fn(String) -> ScanBy = match option.as_str() {
+        let (make, kind): (fn(String) -> ScanBy, u8) = match option.as_str() {
             "-v" => {
                 show_users = true;
                 i += 1;
@@ -305,30 +341,30 @@ pub(crate) fn scan_lines(net: &NetQuery, line: &str) -> Reply {
                 i += 1;
                 continue;
             }
-            "-h" => ScanBy::Host,
-            "-fh" => ScanBy::FullHost,
-            "-n" => ScanBy::Realname,
+            "-h" => (ScanBy::Host, 0),
+            "-fh" => (ScanBy::FullHost, 1),
+            "-n" => (ScanBy::Realname, 2),
             _ => {
                 return vec![
                     "SCAN command can only get -h <host>, -fh <host> or -n <real name>".to_owned(),
                 ];
             }
         };
-        let realname = option == "-n";
-        let value = if realname {
-            words.rest(i + 1)
-        } else {
-            words.get(i + 1)
-        };
-        let Some(value) = value else {
-            let what = if realname { "a real name" } else { "a host" };
+        let Some(value) = words.get(i + 1) else {
+            let what = if kind == 2 { "a real name" } else { "a host" };
             return vec![format!("{option} must get {what} to scan for")];
         };
-        if by.is_some() {
+        let other = match &by {
+            Some(ScanBy::Host(_)) => kind != 0,
+            Some(ScanBy::FullHost(_)) => kind != 1,
+            Some(ScanBy::Realname(_)) => kind != 2,
+            None => false,
+        };
+        if other {
             return vec!["You can't specify more than one scanning option".to_owned()];
         }
         by = Some(make(value.to_owned()));
-        i = if realname { words.len() } else { i + 2 };
+        i += 2;
     }
     let with_user = |host: String| {
         if host.contains('@') {
@@ -375,14 +411,19 @@ pub(crate) fn scan_lines(net: &NetQuery, line: &str) -> Reply {
         .iter()
         .filter_map(|s| state.users.get(s).map(|u| (*s, u)));
     if show_users {
-        for (session, u) in users.clone().take(MAX_SHOWN) {
+        // SCANCommand.cc:150-174: a service (+k) is shown without its channels and not counted towards the 15.
+        let mut shown = 0;
+        for (session, u) in users.clone() {
+            if shown >= MAX_SHOWN {
+                break;
+            }
             let mut line = user_mask(u);
-            // As GNUWorld, the channels of a service (+k) are not listed.
             if !u.umodes.chserv {
                 for c in channel_entries(state, session, &u.channels) {
                     line.push(' ');
-                    line.push_str(&c);
+                    line.push_str(&sanitize(&c));
                 }
+                shown += 1;
             }
             out.push(line);
         }
@@ -410,15 +451,18 @@ pub(crate) fn scan_lines(net: &NetQuery, line: &str) -> Reply {
 pub(crate) fn chaninfo_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let net = cx.ctx.net();
     let name = cx.args.first().map_or("", String::as_str);
+    // CHANINFOCommand.cc:56, after the length check.
+    if name.len() <= CHANNEL_MAX {
+        cx.chan_log(&format!("CHANINFO {name}"));
+    }
     let coder = level_of(cx.oper) == Level::Coder;
     let lines = chaninfo_lines(net.state(), name, coder, now_unix_ms());
     Box::pin(async move { lines })
 }
 
-/// The CHANINFO reply for channel `name` in `state`; `coder` shows the member list (at most [`MAX_MEMBERS`]
-/// members).
+/// The CHANINFO reply for channel `name` in `state` (CHANINFOCommand.cc:39-107); `coder` shows every member.
 pub(crate) fn chaninfo_lines(state: &State, name: &str, coder: bool, now: u64) -> Reply {
-    if name.chars().count() > CHANNEL_MAX {
+    if name.len() > CHANNEL_MAX {
         return vec![format!(
             "Channel name can't be more than {CHANNEL_MAX} characters"
         )];
@@ -426,16 +470,20 @@ pub(crate) fn chaninfo_lines(state: &State, name: &str, coder: bool, now: u64) -
     let Some(c) = state.channels.get(&casefold(name)) else {
         return vec![format!("Unable to find channel {}", sanitize(name))];
     };
+    let created = c.created.wall_ms / 1000;
     let mut out = vec![
         format!(
             "Channel {} is mode {}",
-            sanitize(&c.name),
+            sanitize(name),
             clean(&channel_mode_string(&c.modes, true))
         ),
-        format!("Created at time: {}", time_and_age(c.created.wall_ms, now)),
+        format!(
+            "Created at time: {created} ({} ago)",
+            format_ago(created * 1000, now / 1000 * 1000)
+        ),
     ];
     if coder {
-        for (session, m) in c.members.iter().take(MAX_MEMBERS) {
+        for (session, m) in &c.members {
             let modes = match (m.op, m.voice) {
                 (true, true) => "+o+v: ",
                 (true, false) => "+o:   ",
@@ -448,9 +496,6 @@ pub(crate) fn chaninfo_lines(state: &State, name: &str, coder: bool, now: u64) -
                 .map_or_else(|| format!("{:032x}", session.0), user_mask);
             out.push(format!("{modes}{who}"));
         }
-        if c.members.len() > MAX_MEMBERS {
-            out.push(more_not_shown(c.members.len() - MAX_MEMBERS, "members"));
-        }
     }
     let ops = c.members.values().filter(|m| m.op).count();
     let voices = c.members.values().filter(|m| m.voice).count();
@@ -458,17 +503,20 @@ pub(crate) fn chaninfo_lines(state: &State, name: &str, coder: bool, now: u64) -
         "Number of channel users: {} ({ops} ops, {voices} voice)",
         c.members.len()
     ));
-    match &c.topic {
-        Some(t) => {
-            out.push(format!("Topic: {}", clean(&t.text)));
-            out.push(format!(
-                "Topic set {} ago [{}] by {}",
-                format_ago(t.set_at.wall_ms, now),
-                format_time(t.set_at.wall_ms),
-                clean(&t.set_by)
-            ));
-        }
-        None => out.push("Topic: (none)".to_owned()),
+    // TOPIC_TRACK (gnuworld_config.h:100): the topic, empty when there is none, and who set it when.
+    out.push(format!(
+        "Topic: {}",
+        c.topic
+            .as_ref()
+            .map_or_else(String::new, |t| clean(&t.text))
+    ));
+    if let Some(t) = c.topic.as_ref().filter(|t| t.set_at.wall_ms / 1000 != 0) {
+        let set = t.set_at.wall_ms / 1000;
+        out.push(format!(
+            "Topic set {} ago [{set}] by {}",
+            format_ago(set * 1000, now / 1000 * 1000),
+            clean(&t.set_by)
+        ));
     }
     out
 }
@@ -485,23 +533,27 @@ mod tests {
     use super::*;
     use crate::store::OperRight;
 
+    /// WHOISCommand.cc:58-190: the nick as typed, `has been connected for <age> [since <unix time>]`, the account and
+    /// GNUWorld's account flag names, the numerics (unknown without a P10 border) with the modes and server, TLS,
+    /// `is an IRCoperator`, the channels split past 410 characters with both footers.
     #[test]
     fn whois_shows_everything() {
+        let connected = (NOW - 93_661_000) / 1000;
         assert_eq!(
             whois_lines(&state(), "ALICE", NOW),
-            strs(&[
-                "alice is alice!al@a.example [10.0.0.1]",
-                "Realname: Alice Liddell",
-                "alice has been connected since 2026-12-14 10:33:55 UTC (1d2h1m1s ago)",
-                "alice is authed as [alice]",
-                "   Account flags: 0x1f",
-                "UserModes: +owz, Server: hub.example.net",
-                "alice is connected using TLS",
-                "alice is an IRC operator (class opers)",
-                "Hydra: none",
-                "On channels: #plain @+#pub !+#Secret",
-                "! - Channel is +s or +p",
-            ])
+            [
+                "ALICE is alice!al@a.example [10.0.0.1]".to_owned(),
+                format!("ALICE has been connected for 1d2h1m1s [since {connected}]"),
+                "ALICE is authed as [alice]".to_owned(),
+                "   Flags: TOTP_REQ_IPR SUSPENDED FRAUD CERTONLY ".to_owned(),
+                "Numeric: unknown, UserModes: +owz, Server Numeric: unknown (hub.example.net)"
+                    .to_owned(),
+                "ALICE is connected using TLS".to_owned(),
+                "ALICE is an IRCoperator".to_owned(),
+                "On channels: #plain, @+#pub, !+#Secret".to_owned(),
+                "* - Channel contains control codes".to_owned(),
+                "! - Channel is +s or +p".to_owned(),
+            ]
         );
     }
 
@@ -511,18 +563,37 @@ mod tests {
             whois_lines(&state(), "bob", NOW),
             strs(&[
                 "bob is bob!~bob@b.example [10.0.0.2]",
-                "Realname: Bob B",
                 "bob's connect time is unknown",
-                "UserModes: +, Server: hub.example.net",
-                "Hydra: none",
+                "Numeric: unknown, UserModes: +, Server Numeric: unknown (hub.example.net)",
                 "On channels: #pub",
+                "* - Channel contains control codes",
                 "! - Channel is +s or +p",
             ])
         );
-        // A service's channels are not listed, as GNUWorld does.
+        // A service's channels are not listed (WHOISCommand.cc:121-123).
         let svc = whois_lines(&state(), "svc", NOW);
-        assert_eq!(svc.last().unwrap(), "Hydra: none");
-        assert_eq!(svc[3], "UserModes: +k, Server: hub.example.net");
+        assert_eq!(
+            svc.last().unwrap(),
+            "Numeric: unknown, UserModes: +k, Server Numeric: unknown (hub.example.net)"
+        );
+    }
+
+    /// WHOISCommand.cc:150-167: control codes in a channel name are shown as `^<value>` between \x16 and the entry is
+    /// marked with `*`; 160 is a negative C char.
+    #[test]
+    fn whois_marks_channels_with_control_codes() {
+        assert_eq!(
+            mark_control_codes("#a\u{2}b"),
+            ("*#a\u{16}^2\u{16}b".to_owned(), true)
+        );
+        assert_eq!(
+            mark_control_codes("#a\u{a0}"),
+            // U+00A0 is the bytes 0xC2 0xA0: only 0xA0 is marked, the lone 0xC2 is no longer UTF-8.
+            ("*#a\u{fffd}\u{16}^-96\u{16}".to_owned(), true)
+        );
+        assert_eq!(mark_control_codes("@#plain"), ("@#plain".to_owned(), false));
+        assert_eq!(account_flags(0x1 | 0x20 | 0x40), "TOTP (DISABLE=WEB,CERT) ");
+        assert_eq!(account_flags(0), "");
     }
 
     #[test]
@@ -540,8 +611,10 @@ mod tests {
             )
             .build();
         let lines = whois_lines(&s, "h", NOW);
-        assert_eq!(lines[4], "UserModes: +, Server: 9");
-        assert_eq!(lines[5], "Hydra: primary 9:7/1 with 2 standbys (1 acked)");
+        assert_eq!(
+            lines[3],
+            "Numeric: unknown, UserModes: +, Server Numeric: unknown (9)"
+        );
     }
 
     #[test]
@@ -552,52 +625,54 @@ mod tests {
         );
     }
 
+    /// CHANINFOCommand.cc:63-105: the name as typed, `Created at time: <unix time> (<age> ago)`, the topic and `Topic set
+    /// <age> ago [<unix time>] by <who>`.
     #[test]
     fn chaninfo_shows_the_key_to_every_level() {
+        let created = (NOW - 86_400_000) / 1000;
+        let topic = (NOW - 3_600_000) / 1000;
         assert_eq!(
             chaninfo_lines(&state(), "#PUB", false, NOW),
-            strs(&[
-                "Channel #pub is mode +ntkl sesame 50",
-                "Created at time: 2026-12-14 12:34:56 UTC (1d ago)",
-                "Number of channel users: 3 (2 ops, 1 voice)",
-                "Topic: Welcome all",
-                "Topic set 1h ago [2026-12-15 11:34:56 UTC] by carol!c@c.example",
-            ])
+            [
+                "Channel #PUB is mode +ntkl sesame 50".to_owned(),
+                format!("Created at time: {created} (1d ago)"),
+                "Number of channel users: 3 (2 ops, 1 voice)".to_owned(),
+                "Topic: Welcome all".to_owned(),
+                format!("Topic set 1h ago [{topic}] by carol!c@c.example"),
+            ]
         );
     }
 
     #[test]
     fn chaninfo_shows_key_and_members_to_coders() {
+        let lines = chaninfo_lines(&state(), "#pub", true, NOW);
         assert_eq!(
-            chaninfo_lines(&state(), "#pub", true, NOW),
+            lines[2..5],
             strs(&[
-                "Channel #pub is mode +ntkl sesame 50",
-                "Created at time: 2026-12-14 12:34:56 UTC (1d ago)",
                 "+o+v: alice!al@a.example",
                 "none: bob!~bob@b.example",
                 "+o:   svc!svc@services.example",
-                "Number of channel users: 3 (2 ops, 1 voice)",
-                "Topic: Welcome all",
-                "Topic set 1h ago [2026-12-15 11:34:56 UTC] by carol!c@c.example",
             ])
         );
+        assert_eq!(lines.len(), 8);
     }
 
     #[test]
     fn chaninfo_without_topic_and_unknown() {
         let lines = chaninfo_lines(&state(), "#plain", false, NOW);
         assert_eq!(lines[0], "Channel #plain is mode +");
-        assert_eq!(lines.last().unwrap(), "Topic: (none)");
+        // TOPIC_TRACK: an empty topic, and no `Topic set` line.
+        assert_eq!(lines.last().unwrap(), "Topic: ");
         assert_eq!(
             chaninfo_lines(&state(), "#none", true, NOW),
             ["Unable to find channel #none"]
         );
-        let long = format!("#{}", "c".repeat(200));
+        let long = format!("#{}", "c".repeat(300));
         assert_eq!(
             chaninfo_lines(&state(), &long, true, NOW),
-            ["Channel name can't be more than 200 characters"]
+            ["Channel name can't be more than 300 characters"]
         );
-        let at_limit = format!("#{}", "c".repeat(199));
+        let at_limit = format!("#{}", "c".repeat(299));
         assert_eq!(
             chaninfo_lines(&state(), &at_limit, true, NOW),
             [format!("Unable to find channel {at_limit}")]
@@ -762,13 +837,16 @@ mod tests {
     #[test]
     fn userinfo_of_a_logged_in_oper() {
         assert_eq!(
-            userinfo_lines(&opers(), &state(), &args("ALICE"), Level::Coder, NOW),
+            userinfo_lines(&opers(), &state(), &args("ALICE"), NOW),
             strs(&[
                 "User Name: alice   Currently logged in from:",
                 "    alice!al@a.example (hub.*)",
                 "Level: CODER   E-mail: alice@example.org",
                 "Server: hub.example.net",
-                "User Flags: GetLogs \u{2}NO\u{2} NeedOp \u{2}YES\u{2} AutoOp \u{2}NO\u{2} UseNotice \u{2}YES\u{2}",
+                // USERINFOCommand.cc:157-166 without GetLag and Single Sign On, which are not ported.
+                "User Flags: GetLogs \u{2}NO\u{2} NeedOp \u{2}YES\u{2}",
+                "AutoOp: \u{2}NO\u{2}",
+                "Account associated: alice",
                 "-----===== End of userinfo for alice =====-----",
                 "End of userinfo",
             ])
@@ -777,29 +855,25 @@ mod tests {
 
     #[test]
     fn userinfo_of_a_suspended_oper_with_rights_and_commands() {
-        let lines = userinfo_lines(&opers(), &state(), &args("e* -CL"), Level::Coder, NOW);
+        let lines = userinfo_lines(&opers(), &state(), &args("e* -CL"), NOW);
         assert_eq!(
             lines[..10],
             strs(&[
                 "User Name: erin   Not logged in",
                 "Level: UHS   E-mail: Not assigned",
                 "Server: Not assigned",
-                "User was suspended by: alice until 2026-12-15 13:34:56 UTC",
+                // USERINFOCommand.cc:150-153: convertToAscTime.
+                "User was suspended by: alice until Tue Dec 15 13:34:56 2026",
                 "Reason: testing",
                 "Level: UHS",
-                "User Flags: GetLogs \u{2}NO\u{2} NeedOp \u{2}YES\u{2} AutoOp \u{2}YES\u{2} UseNotice \u{2}YES\u{2}",
-                "Rights: -CHANINFO +GLINE",
+                "User Flags: GetLogs \u{2}NO\u{2} NeedOp \u{2}YES\u{2}",
+                "AutoOp: \u{2}YES\u{2}",
+                "Account associated: erin",
                 "Commands available to this user:",
-                lines[9].as_str(),
             ])
         );
-        let words: Vec<&str> = lines[9..lines.len() - 2]
-            .iter()
-            .flat_map(|l| l.split_whitespace())
-            .collect();
-        assert!(words.contains(&"GLINE") && words.contains(&"HELP"));
-        assert!(!words.contains(&"CHANINFO") && !words.contains(&"WHOIS"));
-        assert!(lines[9..lines.len() - 2].iter().all(|l| l.len() <= 100));
+        // USERINFOCommand.cc:170-186: each name followed by a space, by the command map's order.
+        assert_eq!(lines[10], "ANNOUNCE GLINE HELP ");
         assert_eq!(
             lines[lines.len() - 2..],
             strs(&[
@@ -811,10 +885,10 @@ mod tests {
 
     #[test]
     fn userinfo_matches_the_server_too() {
-        let lines = userinfo_lines(&opers(), &state(), &args("hub.*"), Level::Coder, NOW);
+        let lines = userinfo_lines(&opers(), &state(), &args("hub.*"), NOW);
         assert_eq!(lines[0], "User Name: alice   Currently logged in from:");
         assert_eq!(
-            userinfo_lines(&opers(), &state(), &args("nobody"), Level::Coder, NOW),
+            userinfo_lines(&opers(), &state(), &args("nobody"), NOW),
             ["End of userinfo"]
         );
     }
@@ -836,8 +910,7 @@ mod tests {
     fn whois_strips_formatting_from_user_fields() {
         let lines = whois_lines(&formatted(), "x", NOW);
         assert_eq!(lines[0], "x is x!id@h.example [10.0.0.9]");
-        assert_eq!(lines[1], "Realname: Real Name");
-        assert_eq!(lines[3], "x is authed as [acct]");
+        assert_eq!(lines[2], "x is authed as [acct]");
     }
 
     #[test]
@@ -846,72 +919,71 @@ mod tests {
         assert_eq!(lines[0], "Channel #f is mode +k k");
         assert_eq!(lines[2], "none: x!id@h.example");
         assert_eq!(lines[4], "Topic: loud topic");
-        assert!(lines[5].ends_with("by x!id@h.example"), "{}", lines[5]);
+        // CHANINFOCommand.cc:101: no `Topic set` line for a topic without a time.
+        assert_eq!(lines.len(), 5);
     }
 
+    /// CHANINFOCommand.cc:74-93: every member, without a cap.
     #[test]
-    fn chaninfo_lists_at_most_50_members() {
+    fn chaninfo_lists_every_member() {
         let mut b = StateBuilder::new();
         for i in 0..60u128 {
             b = b.user(i + 1, &format!("n{i:02}"), "u", "h", "10.0.0.1");
             b = b.member("#big", i + 1, false, false);
         }
         let lines = chaninfo_lines(&b.build(), "#big", true, NOW);
-        assert_eq!(lines.len(), 2 + 50 + 1 + 1 + 1);
-        assert_eq!(lines[51], "none: n49!u@h");
-        assert_eq!(lines[52], "10 more members not shown");
-        assert_eq!(lines[53], "Number of channel users: 60 (0 ops, 0 voice)");
+        assert_eq!(lines.len(), 2 + 60 + 1 + 1);
+        assert_eq!(lines[61], "none: n59!u@h");
+        assert_eq!(lines[62], "Number of channel users: 60 (0 ops, 0 voice)");
     }
 
+    /// SCANCommand.cc:107-118: `-n` takes one word; later options are read as options.
     #[test]
-    fn scan_by_realname_takes_the_rest_of_the_line() {
+    fn scan_by_realname_takes_one_word() {
         let n = net();
         assert_eq!(
-            scan_lines(&n, "-v -n Alice Liddell"),
+            scan_lines(&n, "-v -n Alice*"),
             strs(&[
                 "There were 1 users matching this search",
                 "alice!al@a.example #plain @+#pub !+#Secret",
             ])
         );
-        // Options after -n are part of the realname.
         assert_eq!(
-            scan_lines(&n, "-n Bob B -v"),
-            ["There were 0 users matching this search"]
+            scan_lines(&n, "-n Bob B"),
+            ["SCAN command can only get -h <host>, -fh <host> or -n <real name>"]
+        );
+        // The same option twice takes the last; another one is refused.
+        assert_eq!(
+            scan_lines(&n, "-n x -n Alice*"),
+            ["There were 1 users matching this search"]
+        );
+        assert_eq!(
+            scan_lines(&n, "-n x -h y"),
+            ["You can't specify more than one scanning option"]
         );
     }
 
+    /// USERINFOCommand.cc:154: the e-mail address is shown to every level.
     #[test]
-    fn userinfo_hides_the_email_below_admin() {
+    fn userinfo_shows_the_email_to_every_level() {
         assert_eq!(
-            userinfo_lines(&opers(), &state(), &args("alice"), Level::Smt, NOW)[2],
+            userinfo_lines(&opers(), &state(), &args("alice"), NOW)[2],
             "Level: CODER   E-mail: alice@example.org"
-        );
-        assert_eq!(
-            userinfo_lines(&opers(), &state(), &args("alice"), Level::Admin, NOW)[2],
-            "Level: CODER   E-mail: alice@example.org"
-        );
-        assert_eq!(
-            userinfo_lines(&opers(), &state(), &args("alice"), Level::Oper, NOW)[2],
-            "Level: CODER"
         );
     }
 
+    /// USERINFOCommand.cc:69-195: every oper a pattern matches, without a cap.
     #[test]
-    fn userinfo_with_a_wildcard_shows_at_most_15_opers() {
+    fn userinfo_with_a_wildcard_shows_every_oper() {
         let mut store = Snapshot::default();
         for i in 0..20 {
             let account = format!("op{i:02}");
             store.opers.insert(account.clone(), oper(i, &account, 2));
         }
-        let lines = userinfo_lines(&store, &state(), &args("op*"), Level::Coder, NOW);
+        let lines = userinfo_lines(&store, &state(), &args("op*"), NOW);
         let ends = lines.iter().filter(|l| l.starts_with("-----=====")).count();
-        assert_eq!(ends, 15);
-        assert_eq!(
-            lines[lines.len() - 2..],
-            strs(&["5 more opers not shown", "End of userinfo"])
-        );
-        assert!(lines.iter().any(|l| l.contains("op14")));
-        assert!(!lines.iter().any(|l| l.contains("op15")));
+        assert_eq!(ends, 20);
+        assert_eq!(lines.last().unwrap(), "End of userinfo");
     }
 
     #[test]
@@ -920,10 +992,10 @@ mod tests {
         let erin = store.opers.get_mut("erin").unwrap();
         erin.suspended_by = Some("\x02alice".to_owned());
         erin.suspend_reason = Some("\x034bad\x0f".to_owned());
-        let lines = userinfo_lines(&store, &state(), &args("erin"), Level::Coder, NOW);
+        let lines = userinfo_lines(&store, &state(), &args("erin"), NOW);
         assert_eq!(
             lines[3],
-            "User was suspended by: alice until 2026-12-15 13:34:56 UTC"
+            "User was suspended by: alice until Tue Dec 15 13:34:56 2026"
         );
         assert_eq!(lines[4], "Reason: bad");
     }

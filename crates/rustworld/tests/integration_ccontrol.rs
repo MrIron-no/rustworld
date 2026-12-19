@@ -810,11 +810,13 @@ async fn gline_by_an_oper_goes_everywhere() {
             .any(|l| l.contains("GLINE *@bad.example 1h spam bot")),
         "{last:?}"
     );
-    assert_eq!(last.last().map(String::as_str), Some("End of command log"));
+    // LASTCOMCommand.cc:98.
+    assert_eq!(last.last().map(String::as_str), Some("End of debug log"));
 
     // The msgchan sink: the log line reached the channel as the module's pseudo-user.
     env.wait_channel_line(MSGCHAN, "the GLINE log line", |l| {
-        l.contains("alice (alice) GLINE *@bad.example 1h spam bot")
+        // GLINECommand.cc:285.
+        l.contains("GLINE *@bad.example 1h spam bot")
     })
     .await;
     let me = env.pseudo();
@@ -920,23 +922,19 @@ async fn connection_limit_refuses_the_third_client_and_reports_to_the_limits_cha
     assert!(
         !env.channel_lines(MSGCHAN)
             .iter()
-            .any(|l| l.contains("192.0.2.7") && !l.contains("alice (alice)")),
+            .any(|l| l.contains("192.0.2.7") && !l.contains("LIMITS ")),
         "a limits report leaked to the msgchan: {:?}",
         env.channel_lines(MSGCHAN)
     );
 
-    // Allowed-but-unfinished checks count as pending: two from .50 pass, the third is refused, and when one of the
-    // pending checks ends, a new one passes again.
+    // As GNUWorld drops its check client once answered (ccontrol.cc:6210), checks still being answered do not count:
+    // three from .50 pass while none is connected.
     env.check(10, 200, "p1", "192.0.2.50");
     assert_eq!(env.check_reply(10).await, "OK");
     env.check(11, 201, "p2", "192.0.2.50");
     assert_eq!(env.check_reply(11).await, "OK");
     env.check(12, 202, "p3", "192.0.2.50");
-    assert!(
-        env.check_reply(12)
-            .await
-            .starts_with("NO Connection limit exceeded")
-    );
+    assert_eq!(env.check_reply(12).await, "OK");
     env.fake.query(InboundQuery {
         id: QueryId(13),
         from: DEFAULT_OWNER,
@@ -949,8 +947,8 @@ async fn connection_limit_refuses_the_third_client_and_reports_to_the_limits_cha
     assert_eq!(env.check_reply(14).await, "OK");
     let text = env.metrics.render(rustworld_metrics::ScrapeView::default());
     for want in [
-        r#"rustworld_module_ccontrol_registration_checks_total{instance="ccontrol",answer="deny"} 2"#,
-        r#"rustworld_module_ccontrol_registration_checks_total{instance="ccontrol",answer="allow"} 5"#,
+        r#"rustworld_module_ccontrol_registration_checks_total{instance="ccontrol",answer="deny"} 1"#,
+        r#"rustworld_module_ccontrol_registration_checks_total{instance="ccontrol",answer="allow"} 6"#,
     ] {
         assert!(text.contains(want), "missing {want}:\n{text}");
     }
@@ -987,7 +985,8 @@ async fn announce_is_sent_from_the_temporary_nick() {
         .expect("the temporary user was never introduced");
     assert_eq!(
         (spec.ident.as_str(), spec.host.as_str()),
-        ("uworld", "uworld.example.net")
+        // ccontrol.cc:5010-5013: ident `announce`, the bot's host.
+        ("announce", "uworld.example.net")
     );
     assert_ne!(spec.session, me);
     let at = |f: &dyn Fn(&Action) -> bool| actions.iter().position(f).unwrap();
@@ -1015,9 +1014,10 @@ async fn announce_falls_back_to_the_module_nick_when_the_temp_nick_is_taken() {
     };
     let me = env.pseudo();
     let reply = env.alice("ANNOUNCE hello all").await;
+    // ccontrol.cc:5000-5007.
     assert_eq!(
         reply,
-        ["Nick A is not available for ANNOUNCE (it is in use); sending it as UWorld"]
+        ["Nick A is already in use for ANNOUNCE. Will use my own"]
     );
     let actions = env.actions();
     assert!(actions.iter().any(|a| matches!(
@@ -1044,7 +1044,10 @@ async fn announce_with_the_nick_in_use_falls_back() {
     let me = env.pseudo();
     let reply = env.alice("ANNOUNCE hi").await;
     assert_eq!(reply.len(), 1, "{reply:?}");
-    assert!(reply[0].starts_with("Nick A is not available for ANNOUNCE ("));
+    assert_eq!(
+        reply[0],
+        "Nick A is already in use for ANNOUNCE. Will use my own"
+    );
     assert!(env.actions().iter().any(|a| matches!(
         a,
         Action::Message { source: Source::Pseudo(s), target: MsgTarget::Broadcast, text, .. }
@@ -1104,17 +1107,25 @@ async fn a_tracked_member_that_splits_is_reported_and_listed_by_checknet() {
         },
     );
     env.fake.push_live(split, vec![]);
-    env.wait_channel_line(MSGCHAN, "the split report", |l| {
-        l.ends_with("leaf.example.net split from the network")
-    })
-    .await;
+    // A split is not logged (ccontrol.cc:1137-1160); wait for it to be recorded.
+    for _ in 0..4_000 {
+        if env
+            .count("SELECT count(*) FROM ccontrol.servers WHERE last_split IS NOT NULL")
+            .await
+            == 1
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 
     let net = env.alice("CHECKNET").await;
     assert_eq!(net.len(), 4, "{net:?}");
+    // CHECKNETCommand.cc:55-80.
     assert!(
         net[1].contains("leaf.example.net")
-            && net[1].contains("is missing")
-            && net[1].contains("last split 5m"),
+            && net[1].contains("Is missing, Last split: [")
+            && net[1].contains("5m ago, Split Reason:"),
         "{net:?}"
     );
     assert_eq!(net[3], "Found a total of 1 missing servers");
@@ -1210,10 +1221,8 @@ async fn jupe_and_unjupe_change_the_networks_jupes() {
         l.contains("alice is asking me to jupe Evil.Example.Net because: rogue server")
     })
     .await;
-    assert_eq!(
-        env.alice("JUPE evil.example.net again").await,
-        ["evil.example.net is already juped"]
-    );
+    // GNUWorld juped again without a word (JUPECommand.cc:82-95).
+    assert!(env.alice("JUPE evil.example.net again").await.is_empty());
 
     assert!(env.alice("UNJUPE EVIL.example.net").await.is_empty());
     assert!(env.actions().contains(&Action::Unjupe {
@@ -1351,9 +1360,10 @@ async fn a_user_removed_by_a_rewind_is_unknown_to_whois_and_nothing_else_happens
         l.contains("WHOIS phantom")
     })
     .await;
+    // WHOISCommand.cc:51: only the nick found is logged, as `WHOIS <nick>`.
     let new_lines: Vec<String> = env.channel_lines(MSGCHAN).split_off(lines_before);
     assert!(
-        new_lines.iter().all(|l| l.contains("alice (alice) WHOIS")),
+        new_lines.iter().all(|l| l.ends_with("WHOIS phantom")),
         "spurious log lines: {new_lines:?}"
     );
     env.finish().await;

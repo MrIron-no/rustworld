@@ -11,15 +11,16 @@
 //! at most): the reply says what was done once the network confirms it, and what went wrong when it refuses the
 //! action or does not answer in time.
 //!
-//! Channels and nicks are looked up, casefolded, in the network state the command arrived with. Every command takes
-//! a channel name with or without its leading `#`: `chan` means `#chan`. GNUWorld does this for INVITE, KICK and
-//! TOPIC only; here every channel command (NOMODE included) follows the one rule.
+//! Channels and nicks are looked up, casefolded, in the network state the command arrived with, under the name as
+//! typed. As in GNUWorld, only KICK adds a missing leading `#` (INVITE and TOPIC add it too, but look the channel up
+//! as typed, KICKCommand.cc:47, INVITECommand.cc:57-77, TOPICCommand.cc:54-68).
 //!
-//! The replies and checks are GNUWorld's. A channel on the NOMODE list refuses MODE, OP, DEOP, MODERATE, UNMODERATE,
-//! KICK, REOP and CLEARCHAN; INVITE and TOPIC still work there. Users with user mode `+k` (network services) are left
-//! alone: MODE refuses a `-o` of one, DEOP skips them, KICK refuses them and CLEARCHAN `-d` does not kick them. MODE
-//! checks its mode string before sending it (see [`rustworld_mesh::modes`]) and answers a malformed one with its
-//! usage line.
+//! The replies, checks, their order and the msgchan lines (`<NAME> <arguments>`) are GNUWorld's. A channel on the
+//! NOMODE list refuses MODE, OP, DEOP, MODERATE, UNMODERATE, KICK, REOP and CLEARCHAN; INVITE and TOPIC still work
+//! there. Users with user mode `+k` (network services) are left alone: DEOP skips them, KICK refuses them and
+//! CLEARCHAN `-d` does not kick them but tells them `OPERPART <channel>`. MODE passes its mode string to the network as
+//! given (MODECommand.cc:68-75). Unlike GNUWorld, each command but KICK says what it did once the network confirms it
+//! (a decision of the user).
 //!
 //! # CLEARCHAN
 //!
@@ -27,7 +28,8 @@
 //! letters to clear, each of which must be one ircu3's CLEARMODE clears ([`CLEAR_LETTERS`]); `R` (registered) is
 //! accepted too, but only when the module holds `channel.register`. `-d` ("desynch clearing") clears no mode, as in
 //! GNUWorld: it sets `+i` so nobody can come back in and kicks every member that is not `+k`, paced at
-//! `gline_burst_count` kicks per `gline_burst_interval`; the reply comes once the kicks are queued.
+//! `gline_burst_count` kicks per `gline_burst_interval`, and sends every other `+k` member a PRIVMSG `OPERPART
+//! <channel>` from the pseudo-user (CLEARCHANCommand.cc:93-107); the reply comes once the kicks are queued.
 //!
 //! # Oper channels
 //!
@@ -39,9 +41,8 @@
 use std::time::Duration;
 
 use rustworld_core::{BoxFuture, Ctx, Scope};
-use rustworld_mesh::modes::{self, ModeItem};
-use rustworld_mesh::{Action, Channel, Outcome, SessionId, Source, State};
-use rustworld_util::irc::{casefold, casefold_eq, valid_channel};
+use rustworld_mesh::{Action, Channel, MsgTarget, Outcome, SessionId, Source, State};
+use rustworld_util::irc::{casefold, casefold_eq};
 use rustworld_util::time::now_unix_ms;
 use tracing::Level;
 
@@ -109,6 +110,11 @@ impl<'a> Env<'a> {
             sender_nick,
             command: cx.command,
         }
+    }
+
+    /// Logs GNUWorld's msgchan line `<NAME> <arguments>` of a channel command.
+    fn chan_log(&self, name: &str, args: &[String]) {
+        crate::commands::chan_log(self.ctx, &format!("{name} {}", args.join(" ")));
     }
 
     /// The usage line of the running command.
@@ -210,42 +216,39 @@ pub(crate) fn mode_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
     Box::pin(async move { mode(&Env::of(cx), cx.args).await })
 }
 
+/// MODE as MODECommand.cc:42-75: the mode string is passed through as given; GNUWorld's length notice does not stop
+/// the command.
 async fn mode(env: &Env<'_>, args: &[String]) -> Reply {
     let (Some(name), Some(modes)) = (args.first(), args.get(1)) else {
         return env.syntax();
     };
+    let mut lines = Vec::new();
     if name_too_long(name) {
-        return vec![format!(
+        lines.push(format!(
             "Channel can't be more than {CHANNEL_MAX} characters"
-        )];
+        ));
     }
-    let name = with_prefix(name);
-    let Some(chan) = env.net.channels.get(&casefold(&name)) else {
-        return vec![format!("Unable to find channel '{name}'")];
+    let Some(chan) = env.net.channels.get(&casefold(name)) else {
+        lines.push(format!("Unable to find channel '{name}'"));
+        return lines;
     };
-    if let Some(refusal) = env.nomode(&name, CANT_CHANGE) {
-        return refusal;
+    env.chan_log("MODE", args);
+    if let Some(refusal) = env.nomode(name, CANT_CHANGE) {
+        lines.extend(refusal);
+        return lines;
     }
-    let Ok(items) = modes::parse_channel_modes(modes, &args[2..]) else {
-        return env.syntax();
-    };
-    // As DEOP, never take ops from a service; GNUWorld's reply is KICK's.
-    for item in &items {
-        if let ModeItem {
-            on: false,
-            letter: 'o',
-            arg: Some(nick),
-        } = item
-            && find_nick(env.net, nick).is_some_and(|t| t.service)
-        {
-            return vec![format!("Are you trying to get me in trouble with {nick}?")];
-        }
+    // A NUL, CR or LF cannot come in an IRC line; one that reaches the module here is not passed on.
+    if args[1..].iter().any(|a| a.contains(['\0', '\r', '\n'])) {
+        lines.extend(env.syntax());
+        return lines;
     }
     let action = mode_action(&chan.name, modes, args[2..].to_vec());
     if let Some(failed) = env.submit(&chan.name, action).await {
-        return vec![failed];
+        lines.push(failed);
+        return lines;
     }
-    vec![format!("Set mode {} on {}", args[1..].join(" "), chan.name)]
+    lines.push(format!("Set mode {} on {}", args[1..].join(" "), chan.name));
+    lines
 }
 
 /// OP <#channel> <nick> [nick] ...: ops the named members.
@@ -266,8 +269,11 @@ async fn deop(env: &Env<'_>, args: &[String]) -> Reply {
     set_ops(env, args, false).await
 }
 
-/// OP (`plus`) or DEOP: one mode change for every named nick on the channel; unknown nicks and non-members are
-/// skipped, as are `+k` users when deopping.
+/// The longest nick DEOP takes (DEOPCommand.cc:78).
+const DEOP_NICK_MAX: usize = 64;
+
+/// OP (`plus`, OPCommand.cc:42-98) or DEOP (DEOPCommand.cc:42-101): one mode change for every named nick on the
+/// channel; unknown nicks and non-members are skipped, as are `+k` users when deopping.
 async fn set_ops(env: &Env<'_>, args: &[String], plus: bool) -> Reply {
     let Some(name) = args.first() else {
         return env.syntax();
@@ -275,7 +281,6 @@ async fn set_ops(env: &Env<'_>, args: &[String], plus: bool) -> Reply {
     if name_too_long(name) {
         return vec![too_long()];
     }
-    let name = &with_prefix(name);
     let Some(chan) = env.net.channels.get(&casefold(name)) else {
         return vec![format!("Unable to find channel {name}")];
     };
@@ -287,9 +292,13 @@ async fn set_ops(env: &Env<'_>, args: &[String], plus: bool) -> Reply {
     if let Some(refusal) = env.nomode(name, nomode) {
         return refusal;
     }
+    env.chan_log(if plus { "OP" } else { "DEOP" }, args);
     let mut sessions = Vec::new();
     let mut nicks = Vec::new();
     for nick in &args[1..] {
+        if !plus && nick.len() > DEOP_NICK_MAX {
+            return vec!["Nick can't be more than 64 characters".to_owned()];
+        }
         let Some(t) = find_nick(env.net, nick) else {
             continue;
         };
@@ -322,7 +331,7 @@ async fn set_ops(env: &Env<'_>, args: &[String], plus: bool) -> Reply {
     vec![format!("{done} {listed} in {}", chan.name)]
 }
 
-/// MODERATE <#channel>: sets `+m`.
+/// MODERATE <#channel>: sets `+m` (MODERATECommand.cc:40-73).
 pub(crate) fn moderate_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { moderate(&Env::of(cx), cx.args).await })
 }
@@ -334,10 +343,10 @@ async fn moderate(env: &Env<'_>, args: &[String]) -> Reply {
     if name_too_long(name) {
         return vec![too_long()];
     }
-    let name = &with_prefix(name);
     let Some(chan) = env.net.channels.get(&casefold(name)) else {
         return vec![format!("Unable to find channel {name}")];
     };
+    env.chan_log("MODERATE", args);
     if let Some(refusal) = env.nomode(name, CANT_CHANGE) {
         return refusal;
     }
@@ -353,7 +362,7 @@ async fn moderate(env: &Env<'_>, args: &[String]) -> Reply {
     vec![format!("Channel {} is now moderated", chan.name)]
 }
 
-/// UNMODERATE <#channel>: removes `+m`.
+/// UNMODERATE <#channel>: removes `+m` (UNMODERATECommand.cc:38-70; its length notice does not stop the command).
 pub(crate) fn unmoderate_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { unmoderate(&Env::of(cx), cx.args).await })
 }
@@ -362,26 +371,32 @@ async fn unmoderate(env: &Env<'_>, args: &[String]) -> Reply {
     let Some(name) = args.first() else {
         return env.syntax();
     };
+    let mut lines = Vec::new();
     if name_too_long(name) {
-        return vec![too_long()];
+        lines.push(too_long());
     }
-    let name = &with_prefix(name);
+    env.chan_log("UNMODERATE", args);
     if let Some(refusal) = env.nomode(name, CANT_CHANGE) {
-        return refusal;
+        lines.extend(refusal);
+        return lines;
     }
     let Some(chan) = env.net.channels.get(&casefold(name)) else {
-        return vec![format!("Unable to find channel {name}")];
+        lines.push(format!("Unable to find channel {name}"));
+        return lines;
     };
     if !chan.modes.moderated {
-        return vec![format!("Channel {name} is not moderated")];
+        lines.push(format!("Channel {name} is not moderated"));
+        return lines;
     }
     if let Some(failed) = env
         .submit(&chan.name, mode_action(&chan.name, "-m", vec![]))
         .await
     {
-        return vec![failed];
+        lines.push(failed);
+        return lines;
     }
-    vec![format!("Channel {} is no longer moderated", chan.name)]
+    lines.push(format!("Channel {} is no longer moderated", chan.name));
+    lines
 }
 
 /// INVITE <#channel> [nick]: invites the sender, or `nick`, to the channel.
@@ -389,6 +404,8 @@ pub(crate) fn invite_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
     Box::pin(async move { invite(&Env::of(cx), cx.args).await })
 }
 
+/// INVITE as INVITECommand.cc:41-80: the channel is looked up as typed; the invite is to the name with a `#` added
+/// when it has none.
 async fn invite(env: &Env<'_>, args: &[String]) -> Reply {
     let Some(name) = args.first() else {
         return env.syntax();
@@ -396,6 +413,7 @@ async fn invite(env: &Env<'_>, args: &[String]) -> Reply {
     if name_too_long(name) {
         return vec![too_long()];
     }
+    env.chan_log("INVITE", args);
     let (target, nick) = match args.get(1) {
         Some(nick) => match find_nick(env.net, nick) {
             Some(t) => (t.session, t.nick),
@@ -403,8 +421,10 @@ async fn invite(env: &Env<'_>, args: &[String]) -> Reply {
         },
         None => (env.sender, env.sender_nick.to_owned()),
     };
-    let name = with_prefix(name);
-    let Some(chan) = env.net.channels.get(&casefold(&name)) else {
+    if !env.net.channels.contains_key(&casefold(name)) {
+        return vec![format!("Channel '{name}' does not exist!")];
+    }
+    let Some(chan) = env.net.channels.get(&casefold(&with_prefix(name))) else {
         return vec![format!("Channel '{name}' does not exist!")];
     };
     // An invite comes from a user: with the pseudo-user off the network there is no one to send it.
@@ -427,33 +447,42 @@ pub(crate) fn kick_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
     Box::pin(async move { kick(&Env::of(cx), cx.args, cx.rest(2)).await })
 }
 
-/// KICK, `reason` being the rest of the line from the third argument on.
+/// KICK as KICKCommand.cc:41-100, `reason` being the rest of the line from the third argument on: the channel is
+/// the name with a `#` added when it has none (its length notice does not stop the command); the NOMODE list is
+/// searched for the name as typed.
 async fn kick(env: &Env<'_>, args: &[String], reason: Option<&str>) -> Reply {
-    let (Some(name), Some(nick), Some(reason)) = (args.first(), args.get(1), reason) else {
+    let (Some(typed), Some(nick), Some(reason)) = (args.first(), args.get(1), reason) else {
         return env.syntax();
     };
-    // Counted with the `#` added, as GNUWorld does.
-    let name = with_prefix(name);
+    let name = with_prefix(typed);
+    let mut lines = Vec::new();
     if name_too_long(&name) {
-        return vec![too_long()];
+        lines.push(too_long());
     }
-    if let Some(refusal) = env.nomode(&name, "Sorry, you can't kick from this channel") {
-        return refusal;
+    env.chan_log("KICK", args);
+    if let Some(refusal) = env.nomode(typed, "Sorry, you can't kick from  this channel") {
+        lines.extend(refusal);
+        return lines;
     }
     let Some(chan) = env.net.channels.get(&casefold(&name)) else {
-        return vec![format!("Unable to find channel: {name}")];
+        lines.push(format!("Unable to find channel: {name}"));
+        return lines;
     };
     let Some(t) = find_nick(env.net, nick) else {
-        return vec![format!("Unable to find nick: {nick}")];
+        lines.push(format!("Unable to find nick: {nick}"));
+        return lines;
     };
     if !chan.members.contains_key(&t.session) {
-        return vec![format!(
-            "User {nick} was not found on channel {}",
+        // GNUWorld names the channel as typed where the nick belongs.
+        lines.push(format!(
+            "User {typed} was not found on channel {}",
             chan.name
-        )];
+        ));
+        return lines;
     }
     if t.service {
-        return vec![format!("Are you trying to get me in trouble with {nick}?")];
+        lines.push(format!("Are you trying to get me in trouble with {nick}?"));
+        return lines;
     }
     // On an oper channel the bot kicks, elsewhere the server, as in GNUWorld.
     let source = if env.is_oper_channel(&chan.name) {
@@ -461,19 +490,24 @@ async fn kick(env: &Env<'_>, args: &[String], reason: Option<&str>) -> Reply {
     } else {
         Source::Server
     };
+    // KICKCommand.cc:91-97: the words from the third on, joined by single spaces.
+    let _ = reason;
+    let reason = args[2..].join(" ");
     let action = Action::Kick {
         source,
         channel: chan.name.clone(),
         target: t.session,
-        reason: reason.to_owned(),
+        reason: reason.clone(),
     };
     if let Some(failed) = env.submit(&chan.name, action).await {
-        return vec![failed];
+        lines.push(failed);
+        return lines;
     }
-    vec![format!(
+    lines.push(format!(
         "Kicking {} from channel {name} because {reason}",
         t.nick
-    )]
+    ));
+    lines
 }
 
 /// TOPIC <#channel> [topic]: sets the topic as `(<nick>) <topic>`, or clears it.
@@ -481,9 +515,9 @@ pub(crate) fn topic_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Rep
     Box::pin(async move { topic(&Env::of(cx), cx.args, cx.rest(1)).await })
 }
 
-/// Whether the channel name `name`, as given, is longer than the network takes (ircu's `CHANNELLEN`).
+/// Whether the channel name `name`, as given, is longer than GNUWorld takes (`channel::MaxName`).
 fn name_too_long(name: &str) -> bool {
-    name.chars().count() > CHANNEL_MAX
+    name.len() > CHANNEL_MAX
 }
 
 /// GNUWorld's refusal of a channel name longer than [`CHANNEL_MAX`].
@@ -491,7 +525,8 @@ fn too_long() -> String {
     format!("Channel name can't be more than {CHANNEL_MAX} characters")
 }
 
-/// TOPIC, `text` being the rest of the line from the second argument on.
+/// TOPIC as TOPICCommand.cc:40-75, `text` being the rest of the line from the second argument on; the channel is
+/// looked up as typed.
 async fn topic(env: &Env<'_>, args: &[String], text: Option<&str>) -> Reply {
     let Some(name) = args.first() else {
         return env.syntax();
@@ -499,12 +534,15 @@ async fn topic(env: &Env<'_>, args: &[String], text: Option<&str>) -> Reply {
     if name_too_long(name) {
         return vec![too_long()];
     }
-    let topic = text.map_or_else(String::new, |t| format!("({}) {t}", env.sender_nick));
+    env.chan_log("TOPIC", args);
+    // TOPICCommand.cc:56-60: `(<nick>) ` and the words joined by single spaces.
+    let topic = text.map_or_else(String::new, |_| {
+        format!("({}) {}", env.sender_nick, args[1..].join(" "))
+    });
     if topic.len() > MAX_TOPIC_LENGTH {
         return vec![format!("Topic cannot exceed {MAX_TOPIC_LENGTH} characters")];
     }
-    let name = with_prefix(name);
-    let Some(chan) = env.net.channels.get(&casefold(&name)) else {
+    let Some(chan) = env.net.channels.get(&casefold(name)) else {
         return vec![format!("Channel '{name}' does not exist!")];
     };
     let action = Action::Topic {
@@ -518,7 +556,7 @@ async fn topic(env: &Env<'_>, args: &[String], text: Option<&str>) -> Reply {
     vec![format!("Topic of {} changed", chan.name)]
 }
 
-/// REOP <#channel> <nick>: deops everyone, then ops `nick`.
+/// REOP <#channel> <nick>: deops everyone, then ops `nick` (REOPCommand.cc:38-95).
 pub(crate) fn reop_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { reop(&Env::of(cx), cx.args).await })
 }
@@ -530,7 +568,6 @@ async fn reop(env: &Env<'_>, args: &[String]) -> Reply {
     if name_too_long(name) {
         return vec![too_long()];
     }
-    let name = &with_prefix(name);
     let Some(chan) = env.net.channels.get(&casefold(name)) else {
         return vec![format!("Unable to find channel {name}")];
     };
@@ -540,6 +577,7 @@ async fn reop(env: &Env<'_>, args: &[String]) -> Reply {
     let Some(t) = find_nick(env.net, nick) else {
         return vec![format!("I can't find {nick} online")];
     };
+    env.chan_log("REOP", args);
     if let Some(refusal) = env.nomode(name, CANT_CHANGE) {
         return refusal;
     }
@@ -571,6 +609,7 @@ pub(crate) fn clearchan_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a,
     Box::pin(async move { clearchan(&Env::of(cx), cx.args).await })
 }
 
+/// CLEARCHAN as CLEARCHANCommand.cc:40-116.
 async fn clearchan(env: &Env<'_>, args: &[String]) -> Reply {
     let Some(name) = args.first() else {
         return env.syntax();
@@ -580,13 +619,13 @@ async fn clearchan(env: &Env<'_>, args: &[String]) -> Reply {
             "Channel name can't be more than {CHANNEL_MAX} characters."
         )];
     }
-    let name = &with_prefix(name);
     let Some(chan) = env.net.channels.get(&casefold(name)) else {
         return vec![format!("Unable to find channel {name}")];
     };
     if env.is_oper_channel(name) {
         return vec!["C'mon, you know you can't clear an oper channel.".to_owned()];
     }
+    env.chan_log("CLEARCHAN", args);
     if let Some(refusal) = env.nomode(name, "Sorry, you can't change modes in this channel") {
         return refusal;
     }
@@ -610,13 +649,30 @@ async fn clearchan(env: &Env<'_>, args: &[String]) -> Reply {
     vec![format!("Cleared modes {modes} in {}", chan.name)]
 }
 
-/// CLEARCHAN `-d` on `chan`: sets `+i` and kicks every member that is not `+k`, paced; no mode is cleared.
+/// CLEARCHAN `-d` on `chan` (CLEARCHANCommand.cc:90-113): sets `+i`, tells every other `+k` member to leave with a
+/// PRIVMSG `OPERPART <channel>` from the pseudo-user (GNUWorld's `bot->Message`), and kicks every member that is not
+/// `+k`, paced; no mode is cleared.
 async fn desynch(env: &Env<'_>, chan: &Channel) -> Reply {
     if let Some(failed) = env
         .submit(&chan.name, mode_action(&chan.name, "+i", vec![]))
         .await
     {
         return vec![failed];
+    }
+    let me = env.ctx.my_pseudo();
+    let operpart = format!("OPERPART {}", chan.name);
+    for session in chan.members.keys() {
+        let service = env.net.users.get(session).is_some_and(|u| u.umodes.chserv);
+        if service
+            && Some(*session) != me
+            && let Some(me) = me
+            && let Err(e) =
+                env.ctx
+                    .privmsg(Source::Pseudo(me), MsgTarget::User(*session), &operpart)
+        {
+            let text = format!("OPERPART to a service on {} failed: {e}", chan.name);
+            env.ctx.log_event(Level::WARN, None, &text);
+        }
     }
     let kicks: Vec<Action> = chan
         .members
@@ -674,6 +730,7 @@ pub(crate) fn nomode_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
     Box::pin(async move { vec![nomode(cx).await] })
 }
 
+/// NOMODE as NOMODECommand.cc:38-100: the channel as typed.
 async fn nomode(cx: &mut CommandCtx<'_>) -> String {
     let syntax = cx.usage();
     let (Some(op), Some(name)) = (cx.args.first(), cx.args.get(1)) else {
@@ -682,18 +739,17 @@ async fn nomode(cx: &mut CommandCtx<'_>) -> String {
     if name_too_long(name) {
         return too_long();
     }
-    let name = &with_prefix(name);
+    cx.chan_log_command();
+    let name = name.as_str();
     if op.eq_ignore_ascii_case("ADD") {
-        let Some(reason) = cx.rest(2) else {
+        if cx.rest(2).is_none() {
             return syntax;
-        };
-        if !valid_channel(name) {
-            return format!("Invalid channel name {name}");
         }
         if cx.store.nomode(name).is_some() {
             return format!("There is already a NOMODE entry for channel {name}");
         }
-        let reason = reason.to_owned();
+        // NOMODECommand.cc:68: the words from the reason on, joined by single spaces.
+        let reason = cx.args[2..].join(" ");
         let by = cx.oper.account.clone();
         match cx.store.add_nomode(name, &reason, &by, now_ms()).await {
             Ok(_) => format!("NOMODE for {name} added successfully."),

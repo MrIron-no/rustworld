@@ -117,8 +117,8 @@ fn check_config_accepts_a_ccontrol_instance() {
 
 #[test]
 fn check_config_validates_the_ccontrol_file() {
-    // The instance is built from its file, so the module's own checks apply.
-    let module = MODULE.replace("msgchan = \"#opers\"", "msgchan = \"#elsewhere\"");
+    // The instance is built from its file, so the module's own checks apply: a msgchan that is no channel name.
+    let module = MODULE.replace("msgchan = \"#opers\"", "msgchan = \"elsewhere\"");
     let out = check_config(&write_minimal(&module, "ccontrol"));
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("msgchan"), "stderr: {}", stderr(&out));

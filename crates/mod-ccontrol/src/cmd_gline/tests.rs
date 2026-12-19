@@ -206,7 +206,7 @@ async fn gline_refuses_what_it_may_not_set() {
         ),
         (
             "GLINE *@host.example 101d r",
-            refused("Glining for more than 8640000 seconds is not allowed."),
+            refused("Glining for more than 1209600 seconds is not allowed."),
         ),
         (
             "GLINE *@*.nowhere 2h1s r",
@@ -244,13 +244,8 @@ async fn gline_refuses_what_it_may_not_set() {
         let force = format!("FORCEGLINE -fu {mask} 1h r");
         assert_eq!(run(&mut f, 1, &force).await, want, "{mask}");
     }
-    // A block not written canonically is refused with the canonical form.
-    assert_eq!(
-        run(&mut f, 1, "FORCEGLINE *@10.9.9.9/24 1h r").await,
-        refused("Unwanted cidr format: 10.9.9.9/24  -  Suggestion: 10.9.9.0/24")
-    );
-    assert!(actions(&mut f).is_empty());
-    run(&mut f, 1, "FORCEGLINE *@10.9.9.0/24 1h r").await;
+    // An IPv4 block is rewritten to its canonical form and set (ccontrol.cc:3058-3064).
+    run(&mut f, 1, "FORCEGLINE *@10.9.9.9/24 1h r").await;
     assert_eq!(gline_parts(&actions(&mut f)[0]).0, "*@10.9.9.0/24");
 }
 
@@ -259,22 +254,14 @@ async fn an_oper_address_needs_forcegline() {
     let Some(mut f) = fixture("an_oper_address_needs_forcegline").await else {
         return;
     };
-    // carl is an IRC operator now: his address, his host and his nick all need FORCEGLINE, though the module has
-    // not seen him oper (the fixture runs no `init`).
-    for line in [
-        "GLINE *@10.77.0.1 1h r",
-        "GLINE *@c.example 1h r",
-        "GLINE carl 1h r",
-    ] {
-        assert_eq!(
-            run(&mut f, 1, line).await,
-            refused(crate::gline::OPER_IP),
-            "{line}"
-        );
-    }
-    assert!(actions(&mut f).is_empty());
-    run(&mut f, 2, "FORCEGLINE *@10.77.0.1 1h r").await;
-    assert_eq!(gline_parts(&actions(&mut f)[0]).0, "*@10.77.0.1");
+    // carl is an IRC operator now; the module has not seen him oper (the fixture runs no `init`): GLINE needs no
+    // FORCEGLINE for him (GLINECommand.cc:208-221 checks only the addresses IRC operators opered from).
+    let reply = run(&mut f, 1, "GLINE *@10.77.0.1 1h r").await;
+    assert!(
+        reply[0].starts_with("G-line on *@10.77.0.1 set for 1h"),
+        "{reply:?}"
+    );
+    actions(&mut f);
     // An address an IRC operator opered from stays protected after he is gone.
     f.deliver(NetEvent::OperChange {
         session: SessionId(12),
@@ -290,10 +277,8 @@ async fn an_oper_address_needs_forcegline() {
     );
     assert_eq!(run(&mut f, 1, "GLINE *@10.77.0.1 1h r").await, stop);
     assert!(actions(&mut f).is_empty());
-    // Another oper's first try is his own.
-    assert_eq!(run(&mut f, 2, "GLINE *@10.77.0.1 1h r").await, stop);
-    assert!(actions(&mut f).is_empty());
-    let reply = run(&mut f, 1, "GLINE *@10.77.0.1 1h r").await;
+    // ccontrol.cc:3803-3820: the exception is shared by every oper, so another oper's try within five minutes sends it.
+    let reply = run(&mut f, 2, "GLINE *@10.77.0.1 1h r").await;
     assert_eq!(
         reply[0],
         "There is someone who previously opered from that host. G-line sent (forced)"
@@ -303,14 +288,12 @@ async fn an_oper_address_needs_forcegline() {
         "{reply:?}"
     );
     assert_eq!(gline_parts(&actions(&mut f)[0]).0, "*@10.77.0.1");
-    // FORCEGLINE stops the same way.
-    assert_eq!(run(&mut f, 2, "FORCEGLINE *@10.77.0.* 4d r").await, stop);
+    // isIpOfOper compares the host with the address exactly (ccontrol.cc:3103): a block holding it is no match.
     let reply = run(&mut f, 2, "FORCEGLINE *@10.77.0.* 4d r").await;
-    assert_eq!(
-        reply[0],
-        "There is someone who previously opered from that host. G-line sent (forced)"
+    assert!(
+        reply[0].starts_with("G-line on *@10.77.0.0/24 set for 4d"),
+        "{reply:?}"
     );
-    assert_eq!(gline_parts(&actions(&mut f)[0]).0, "*@10.77.0.*");
 }
 
 #[tokio::test]
@@ -382,7 +365,7 @@ async fn forcegline_limits_and_fu() {
     );
     assert_eq!(
         run(&mut f, 1, "FORCEGLINE -fu *@10.9.9.9 101d r").await,
-        refused("Glining for more than 8640000 seconds is not allowed")
+        refused("Glining for more than 1209600 seconds is not allowed")
     );
     assert_eq!(run(&mut f, 1, "FORCEGLINE -fu *@10.9.9.9").await.len(), 1);
     assert!(actions(&mut f).is_empty());
@@ -512,7 +495,7 @@ async fn gchan_permanent_and_timed() {
     assert_eq!(
         run(&mut f, 1, "GCHAN bad 1h r").await,
         [
-            "GCHAN: Please specify a legal channel name (must start with # and no longer than 200 characters)"
+            "GCHAN: Please specify a legal channel name (must start with # and no longer than 300 characters)"
         ]
     );
 }
@@ -565,18 +548,21 @@ async fn remgline_and_remgchan_deactivate() {
             "REMGLINE @host",
             "Invalid G-line. Please specify a user@. i.e: REMGLINE *@ip",
         ),
-        ("REMGLINE *@*", "Please use REMSGLINE to remove this gline"),
+        (
+            "REMGLINE *@*",
+            "Please use REMSGLINE to remove a this gline",
+        ),
         (
             "REMGLINE *@10.9.*",
-            "Please use REMSGLINE to remove this gline",
+            "Please use REMSGLINE to remove a this gline",
         ),
         (
             "REMGLINE *@10.9.0.0/16",
-            "Please use REMSGLINE to remove this gline",
+            "Please use REMSGLINE to remove a this gline",
         ),
         (
             "REMGCHAN bad",
-            "Invalid channel name. It must begin with # and can't be more than 200 characters in length.",
+            "Invalid channel name. It must begin with # and can't be more than 300 characters in length.",
         ),
     ] {
         assert_eq!(run(&mut f, 1, line).await, [want], "{line}");
@@ -591,7 +577,8 @@ async fn remsgline_exact_and_forced() {
     };
     run(&mut f, 1, "SGLINE -rn spam* 1h r").await;
     run(&mut f, 1, "GLINE *@10.9.9.9 1h r").await;
-    run(&mut f, 1, "GLINE *@10.9.9.* 1h r").await;
+    // checkGline4 rewrites `10.9.9.*` to the block `10.9.9.0/24`, which needs FORCEGLINE (ccontrol.cc:3058-3077).
+    run(&mut f, 1, "FORCEGLINE *@10.9.9.* 1h r").await;
     actions(&mut f);
     assert_eq!(
         run(&mut f, 1, "REMSGLINE $Rspam*").await,
@@ -647,6 +634,21 @@ async fn scangline_by_mask_and_by_id() {
     );
     assert_eq!(lines[2], "-= RealName Gline List =-");
     assert_eq!(lines[3], "-= End Of Gline List =-");
+
+    // ccontrol.cc:4143: a permanent channel G-line (expiry 0) is not listed.
+    run(&mut f, 1, "GCHAN #perm -per r").await;
+    assert!(f.store().gline("#perm").await.unwrap().is_some());
+    let lines = run(&mut f, 1, "SCANGLINE #*").await;
+    assert_eq!(
+        lines,
+        [
+            "-= Gline List =-",
+            "-= RealName Gline List =-",
+            "-= End Of Gline List =-"
+        ]
+    );
+    // SCANGLINECommand.cc:41.
+    assert!(f.take_logs().1.contains(&"SCANGLINE #*".to_owned()));
 
     let lines = run(&mut f, 1, "SCANGLINE $R*").await;
     assert_eq!(lines.len(), 4, "{lines:?}");
@@ -808,6 +810,8 @@ async fn an_own_g_line_whose_row_was_lost_is_restored_at_a_resync() {
         .with_parts(|p| p.member_name = "testkit".to_owned())
         .with_net(net_with_glines(&["*@10.1.1.1"]));
     f.module_mut().gline_ops.recent.grace = Duration::ZERO;
+    // Linked: a later Resync is one of a module that fell behind.
+    f.deliver(NetEvent::Ready).await;
     run(&mut f, 1, "GLINE *@10.1.1.1 1h r").await;
     assert!(row(&f, "*@10.1.1.1").await.is_some());
     // A removal event older than the G-line takes the row; the network still holds it.
@@ -860,6 +864,71 @@ async fn a_g_line_still_being_set_keeps_its_row_when_an_older_removal_arrives() 
     assert_eq!(removed, 1);
 }
 
+/// BurstGlines (ccontrol.cc:685-697): at the `Ready` of a link, every stored G-line in force that the network does not
+/// hold active is sent again, with its stored reason and expiry; the table keeps them through the link's `Resync`.
+#[tokio::test]
+async fn stored_glines_are_sent_again_at_a_link() {
+    let Some(f) = fixture("stored_glines_are_sent_again_at_a_link").await else {
+        return;
+    };
+    let mut f = f.with_net(net_with_glines(&["*@10.1.1.1"]));
+    let new = |mask: &str, expires_at| NewGline {
+        mask: mask.to_owned(),
+        reason: "[1] r - ID: U1-1".to_owned(),
+        set_by: MEMBER.to_owned(),
+        set_at: 0,
+        expires_at,
+        tracking_id: "U1-1".to_owned(),
+        updated_at: 0,
+    };
+    let later = i64::try_from(rustworld_util::time::now_unix_ms()).unwrap() + 3_600_000;
+    f.store()
+        .upsert_gline(&new("*@10.1.1.1", Some(later)))
+        .await
+        .unwrap();
+    f.store()
+        .upsert_gline(&new("*@10.2.2.2", Some(later)))
+        .await
+        .unwrap();
+    f.store()
+        .upsert_gline(&new("*@10.3.3.3", Some(1)))
+        .await
+        .unwrap();
+    f.store().upsert_gline(&new("#perm", None)).await.unwrap();
+    f.sent();
+    f.deliver(NetEvent::Resync).await;
+    assert!(row(&f, "*@10.2.2.2").await.is_some());
+    f.deliver(NetEvent::Ready).await;
+    f.replies(1).await;
+    let (_, paced) = f.sent();
+    assert!(
+        f.take_logs()
+            .1
+            .contains(&"[Burst] sending 2 stored G-lines the network does not hold".to_owned())
+    );
+    let masks: Vec<(String, String)> = paced
+        .iter()
+        .flat_map(|p| p.actions.iter())
+        .filter_map(|a| match a {
+            rustworld_mesh::Action::Gline { mask, reason, .. } => {
+                Some((mask.clone(), reason.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        masks,
+        [
+            ("#perm".to_owned(), "[1] r - ID: U1-1".to_owned()),
+            ("*@10.2.2.2".to_owned(), "[1] r - ID: U1-1".to_owned()),
+        ]
+    );
+    // A second Ready without a link in between sends nothing.
+    f.deliver(NetEvent::Ready).await;
+    f.replies(1).await;
+    assert!(f.sent().1.is_empty());
+}
+
 #[tokio::test]
 async fn a_resync_reconciles_the_table_with_the_network() {
     let Some(f) = fixture("a_resync_reconciles_the_table_with_the_network").await else {
@@ -876,6 +945,7 @@ async fn a_resync_reconciles_the_table_with_the_network() {
         updated_at: 0,
     };
     // Still on the network, and gone from it while the module was not looking.
+    f.deliver(NetEvent::Ready).await;
     f.store().upsert_gline(&new("*@10.1.1.1")).await.unwrap();
     f.store().upsert_gline(&new("*@10.2.2.2")).await.unwrap();
     f.deliver(NetEvent::Resync).await;
@@ -918,47 +988,42 @@ async fn an_unanswered_gline_is_stored_anyway() {
     assert_eq!(actions(&mut f).len(), 1);
 }
 
+/// SGLINE and GCHAN have no length cap of their own (M5, SGLINECommand.cc, GCHANCommand.cc).
 #[tokio::test]
-async fn sgline_and_timed_gchan_stop_at_100_days() {
-    let Some(mut f) = fixture("sgline_and_timed_gchan_stop_at_100_days").await else {
+async fn sgline_and_timed_gchan_have_no_length_cap() {
+    let Some(mut f) = fixture("sgline_and_timed_gchan_have_no_length_cap").await else {
         return;
     };
-    let too_long = "Glining for more than 8640000 seconds is not allowed";
-    assert_eq!(run(&mut f, 1, "SGLINE drone@* 101d r").await, [too_long]);
-    assert_eq!(run(&mut f, 1, "SGLINE -rn spam* 101d r").await, [too_long]);
-    assert_eq!(run(&mut f, 1, "GCHAN #bad 101d r").await, [too_long]);
-    assert!(actions(&mut f).is_empty());
     let before = now_ms();
-    run(&mut f, 1, "SGLINE drone@* 100d r").await;
-    run(&mut f, 1, "GCHAN #bad 100d r").await;
+    run(&mut f, 1, "SGLINE drone@* 101d r").await;
+    run(&mut f, 1, "GCHAN #bad 101d r").await;
     let sent = actions(&mut f);
     assert_eq!(sent.len(), 2);
     for a in &sent {
-        assert_expiry(gline_parts(a).2, before, 100 * DAY_MS);
+        assert_expiry(gline_parts(a).2, before, 101 * DAY_MS);
     }
     // A permanent channel G-line is not a length.
     run(&mut f, 1, "GCHAN #bad -per r").await;
     assert_eq!(actions(&mut f).len(), 1);
 }
 
+/// SGLINECommand.cc:73-87: a `$` mask without `-rn` is no user@host.
 #[tokio::test]
-async fn sgline_wants_rn_for_a_dollar_mask() {
-    let Some(mut f) = fixture("sgline_wants_rn_for_a_dollar_mask").await else {
+async fn sgline_wants_user_at_host_without_rn() {
+    let Some(mut f) = fixture("sgline_wants_user_at_host_without_rn").await else {
         return;
     };
-    for line in ["SGLINE $Rspam* 1h r", "SGLINE $a:acct@x 1h r"] {
-        assert_eq!(
-            run(&mut f, 1, line).await,
-            ["Please use SGLINE -rn to set a realname gline"],
-            "{line}"
-        );
-    }
+    assert_eq!(
+        run(&mut f, 1, "SGLINE $Rspam* 1h r").await,
+        ["GLINE: Please specify gline mask in the format of user@host"]
+    );
     assert!(actions(&mut f).is_empty());
 }
 
 #[tokio::test]
-async fn remsgline_fr_removes_at_most_50() {
-    let Some(mut f) = fixture("remsgline_fr_removes_at_most_50").await else {
+/// REMSGLINECommand.cc:74 (removeAllMatchingGlines): every match, no cap.
+async fn remsgline_fr_removes_every_match() {
+    let Some(mut f) = fixture("remsgline_fr_removes_every_match").await else {
         return;
     };
     for i in 0..55 {
@@ -977,49 +1042,48 @@ async fn remsgline_fr_removes_at_most_50() {
     }
     assert_eq!(
         run(&mut f, 1, "REMSGLINE -fr *@10.99.0.*").await,
-        [
-            "Removal of gline (*@10.99.0.*) succeeded",
-            "More G-lines match *@10.99.0.*; only 50 were removed, run the command again for the rest"
-        ]
-    );
-    assert_eq!(actions(&mut f).len(), 50);
-    assert_eq!(f.store().glines().await.unwrap().len(), 5);
-    assert_eq!(
-        run(&mut f, 1, "REMSGLINE -fr *@10.99.0.*").await,
         ["Removal of gline (*@10.99.0.*) succeeded"]
     );
-    assert_eq!(actions(&mut f).len(), 5);
+    assert_eq!(actions(&mut f).len(), 55);
     assert!(f.store().glines().await.unwrap().is_empty());
+    // REMSGLINECommand.cc:76.
+    assert!(
+        f.take_logs()
+            .1
+            .contains(&"REMSGLINE -fr *@10.99.0.*".to_owned())
+    );
 }
 
+/// GCHANCommand.cc:63 and REMGCHANCommand.cc:47: any name starting with `#`, at most 300 bytes.
 #[test]
-fn gchan_channels_are_single_channels_the_network_takes() {
-    assert!(valid_channel(&format!("#{}", "a".repeat(199))));
-    assert!(!valid_channel(&format!("#{}", "a".repeat(200))));
-    // The network counts bytes.
-    assert!(!valid_channel(&format!("#{}", "\u{e9}".repeat(100))));
-    for bad in ["bad", "#", "&local", "#*", "#?", "#a*", "#*,#*", "#a\u{1}b"] {
+fn gchan_channels_start_with_a_hash() {
+    assert!(valid_channel(&format!("#{}", "a".repeat(299))));
+    assert!(!valid_channel(&format!("#{}", "a".repeat(300))));
+    for good in ["#", "#*", "#a*", "#*,#*"] {
+        assert!(valid_channel(good), "{good:?}");
+    }
+    for bad in ["bad", "&local", ""] {
         assert!(!valid_channel(bad), "{bad:?}");
     }
 }
 
+/// GCHANCommand.cc:63-70 and REMGCHANCommand.cc:47-53: a name without `#` is refused.
 #[tokio::test]
-async fn gchan_and_remgchan_refuse_wildcard_channels() {
-    let Some(mut f) = fixture("gchan_and_remgchan_refuse_wildcard_channels").await else {
+async fn gchan_and_remgchan_refuse_names_without_a_hash() {
+    let Some(mut f) = fixture("gchan_and_remgchan_refuse_names_without_a_hash").await else {
         return;
     };
-    for line in [
-        "GCHAN #* 1h r",
-        "GCHAN #?* -per r",
-        "GCHAN # 1h r",
-        "REMGCHAN #*",
-        "REMGCHAN #",
-    ] {
-        let reply = run(&mut f, 1, line).await;
-        assert_eq!(reply.len(), 1, "{line}: {reply:?}");
-        assert!(
-            reply[0].contains("legal channel name") || reply[0].contains("Invalid channel name")
-        );
-    }
+    assert_eq!(
+        run(&mut f, 1, "GCHAN bad 1h r").await,
+        [
+            "GCHAN: Please specify a legal channel name (must start with # and no longer than 300 characters)"
+        ]
+    );
+    assert_eq!(
+        run(&mut f, 1, "REMGCHAN bad").await,
+        [
+            "Invalid channel name. It must begin with # and can't be more than 300 characters in length."
+        ]
+    );
     assert!(actions(&mut f).is_empty());
 }

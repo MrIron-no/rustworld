@@ -36,7 +36,7 @@ use crate::cmd_gline::duration_arg;
 use crate::commands::{CommandCtx, Reply};
 use crate::gline::{
     BAD_CIDR_LEN, BAD_HOST, CHANNEL_MAX, GlineOrder, MAX_REASON_LEN, TOO_WIDE, build_gline,
-    check_gline, default_duration, reason_text, too_long,
+    check_gline, default_duration, mask_hits, reason_text,
 };
 use crate::gline_ops::RecentMasks;
 use crate::store::{NewGline, Store};
@@ -50,21 +50,21 @@ const EXCEPTION_WINDOW_MS: i64 = 300_000;
 /// The length at which a line of logged addresses is cut and a new one started.
 const IP_LINE_MAX: usize = 300;
 
-/// The G-lines stopped by an operator's address, by the account of the oper who sent them and the casefolded
-/// target (a channel of SCHANGLINE and FORCECHANGLINE, a mask of GLINE and FORCEGLINE), with the time (unix ms) they
-/// were stopped.
+/// The G-lines stopped by an operator's address, by the casefolded target (a channel of SCHANGLINE and
+/// FORCECHANGLINE, a mask of GLINE and FORCEGLINE), with the time (unix ms) they were stopped: GNUWorld's
+/// `glinedExceptionList` (ccontrol.cc:3803-3820), shared by every oper.
 #[derive(Debug, Default)]
 pub struct ChannelGlineExceptions {
-    stopped: BTreeMap<(String, String), i64>,
+    stopped: BTreeMap<String, i64>,
 }
 
 impl ChannelGlineExceptions {
-    /// Whether the G-line on `target` sent by the oper `account` was stopped by an operator's address within the last
-    /// five minutes at `now` (unix ms); if not, records that it is stopped now. Forgets the stale records.
-    pub fn check_and_record(&mut self, account: &str, target: &str, now: i64) -> bool {
+    /// Whether the G-line on `target` was stopped by an operator's address within the last five minutes at `now`
+    /// (unix ms), by any oper; if not, records that it is stopped now. Forgets the stale records.
+    pub fn check_and_record(&mut self, target: &str, now: i64) -> bool {
         self.stopped
             .retain(|_, at| now.saturating_sub(*at) <= EXCEPTION_WINDOW_MS);
-        let key = (casefold(account), casefold(target));
+        let key = casefold(target);
         if self.stopped.contains_key(&key) {
             return true;
         }
@@ -145,7 +145,6 @@ impl PendingGlines {
     }
 
     /// How many G-lines wait for an outcome.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.rows.len()
     }
@@ -344,22 +343,55 @@ fn ip_log_lines(show: bool, channel: &str, hosts: &[String]) -> Vec<String> {
 /// The G-lines a channel G-line sends: masks in member order, each sent once.
 struct Planned {
     masks: Vec<String>,
-    /// Lines naming members whose masks cover an address an IRC operator opered from.
+    /// Lines naming members at an address an IRC operator opered from.
     oper_ip_lines: Vec<String>,
+    /// FORCECHANGLINE met an IRC operator or a service on the channel (GNUWorld stops there).
+    found_oper: bool,
 }
 
-/// The masks for the members of `members` (sessions of `cx.net`), skipping IRC operators, services and users logged
-/// in to an oper account; with `unidented` only members whose ident starts with `~`.
-fn plan(cx: &CommandCtx<'_>, members: &[SessionId], unidented: bool, now: i64) -> Planned {
+/// The masks for the members of `members` (sessions of `cx.net`), as `glineChannelUsers` (ccontrol.cc:4831-4890)
+/// walks them: with `force` an IRC operator or a service stops the walk; every member's address is checked against
+/// the addresses IRC operators opered from; with `unidented` only members whose ident starts with `~` go on; an
+/// address seen before is skipped (it is marked for every member that gets this far, even one left out next); IRC
+/// operators, services and users logged in to an oper account are left out.
+fn plan(
+    cx: &CommandCtx<'_>,
+    members: &[SessionId],
+    unidented: bool,
+    force: bool,
+    now: i64,
+) -> Planned {
     let mut seen = BTreeSet::new();
     let mut planned = Planned {
         masks: Vec::new(),
         oper_ip_lines: Vec::new(),
+        found_oper: false,
     };
     for session in members {
         let Some(user) = cx.net.users.get(session) else {
             continue;
         };
+        if force && (user.oper.is_some() || user.umodes.chserv) {
+            planned.found_oper = true;
+            break;
+        }
+        let Ok(ip) = user.ip.parse::<IpAddr>() else {
+            continue;
+        };
+        if let Some(nuh) = cx.oper_ips.nuh_for_host(&ip.to_string(), now) {
+            planned.oper_ip_lines.push(format!(
+                "{nuh} opered globally before and uses the same IP this user uses: {}!{}@{}",
+                user.nick, user.ident, user.ip
+            ));
+        }
+        if unidented && !user.ident.starts_with('~') {
+            continue;
+        }
+        let mask = member_mask(ip, unidented);
+        let host = mask.split_once('@').map_or("", |(_, h)| h).to_owned();
+        if !seen.insert(host) {
+            continue;
+        }
         let logged_in = user
             .account
             .as_deref()
@@ -367,28 +399,34 @@ fn plan(cx: &CommandCtx<'_>, members: &[SessionId], unidented: bool, now: i64) -
         if user.oper.is_some() || user.umodes.chserv || logged_in {
             continue;
         }
-        if unidented && !user.ident.starts_with('~') {
-            continue;
-        }
-        let Ok(ip) = user.ip.parse::<IpAddr>() else {
-            continue;
-        };
-        let mask = member_mask(ip, unidented);
-        let host = mask.split_once('@').map_or("", |(_, h)| h);
-        if let Some(nuh) = cx.oper_ips.nuh_for_host(host, now) {
-            planned.oper_ip_lines.push(format!(
-                "{nuh} opered globally before and uses the same IP this user uses: {}!{}@{}",
-                user.nick, user.ident, user.ip
-            ));
-        }
-        if seen.insert(mask.clone()) {
-            planned.masks.push(mask);
-        }
+        planned.masks.push(mask);
     }
     planned
 }
 
-/// SCHANGLINE (`force` false) or FORCECHANGLINE (`force` true).
+/// How many users the member mask `mask` (`*@<block>` or `~*@<block>`, see [`member_mask`]) matches on `net`, read
+/// through the address index; any other mask is counted by a scan.
+fn matching_users(net: &rustworld_core::NetQuery, mask: &str, parsed: &UserHostMask) -> usize {
+    let Some((user, host)) = mask.split_once('@') else {
+        return 0;
+    };
+    let block = host
+        .parse::<IpAddr>()
+        .ok()
+        .and_then(|ip| Cidr::mask(ip, if ip.is_ipv4() { 32 } else { 128 }).ok())
+        .or_else(|| Cidr::parse(host).ok());
+    match block {
+        Some(block) => net
+            .users_in_cidr(&block)
+            .into_iter()
+            .filter(|s| user == "*" || net.user(*s).is_some_and(|u| u.ident.starts_with('~')))
+            .count(),
+        None => mask_hits(net, parsed).count,
+    }
+}
+
+/// SCHANGLINE (`force` false, SCHANGLINECommand.cc:49-112) or FORCECHANGLINE (`force` true,
+/// FORCECHANGLINECommand.cc:55-136).
 async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply> {
     let arg = |i: usize| cx.args.get(i).map_or("", String::as_str);
     let syntax = || vec![cx.usage()];
@@ -399,6 +437,7 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
     if unidented && cx.args.len() < 4 {
         return Err(syntax());
     }
+    cx.chan_log_command();
     let channel = arg(at).to_owned();
     if !channel.starts_with('#') {
         let name = if force { "CHANGLINE" } else { "SCHANGLINE" };
@@ -412,12 +451,9 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
     };
     if force && secs > MAX_FORCE_CHANGLINE_SECS {
         return Err(vec![format!(
-            "FORCECHANGLINE is limited for maximum {MAX_FORCE_CHANGLINE_SECS} seconds, please use the SCHANGLINE \
+            "FORCECHANGLINE is limited for maximum {MAX_FORCE_CHANGLINE_SECS} seconds, please use the CHANGLINE \
              command instead"
         )]);
-    }
-    if let Some(line) = too_long(secs) {
-        return Err(vec![line]);
     }
     let Some(reason) = cx
         .rest(reason_at)
@@ -427,7 +463,7 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
     else {
         return Err(syntax());
     };
-    if channel.chars().count() > CHANNEL_MAX {
+    if channel.len() > CHANNEL_MAX {
         return Err(vec![format!(
             "Channel name can't be more than {CHANNEL_MAX} characters"
         )]);
@@ -438,30 +474,23 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
     let Some(chan) = cx.net.channels.get(&casefold(&channel)) else {
         return Err(vec![format!("Unable to find channel {channel}")]);
     };
+    // The user's addition: a channel G-line's reason is held to GLINE's limit (GNUWorld does not check it).
+    if reason.chars().count() > MAX_REASON_LEN {
+        return Err(vec![format!(
+            "Gline reason can't be more than {MAX_REASON_LEN} characters"
+        )]);
+    }
     let channel = chan.name.clone();
     let members: Vec<SessionId> = chan.members.keys().copied().collect();
-    if force
-        && members.iter().any(|s| {
-            cx.net
-                .users
-                .get(s)
-                .is_some_and(|u| u.oper.is_some() || u.umodes.chserv)
-        })
-    {
-        return Err(vec![
-            "You cant gline a channel which has an oper in it".to_owned(),
-        ]);
-    }
     let now = now_ms();
-    let planned = plan(cx, &members, unidented, now);
+    let planned = plan(cx, &members, unidented, force, now);
 
-    // Every mask must pass the checks no G-line may fail, and the reason must fit. The checks on how many users a
-    // mask hits and on wildcard durations are skipped on purpose, as GNUWorld does for channel G-lines (see the
-    // module documentation).
+    // Every mask must pass the checks no G-line may fail. The checks on how many users a mask hits and on durations
+    // are skipped on purpose, as GNUWorld does for channel G-lines (see the module documentation).
     let mut sends = Vec::new();
     for mask in &planned.masks {
         let parsed = UserHostMask::parse(mask).map_err(|_| vec![format!("{mask}: {BAD_HOST}")])?;
-        let check = check_gline(&parsed, secs, 0);
+        let check = check_gline(&parsed, 0, 0);
         let problem = [
             (check.too_wide, TOO_WIDE),
             (check.bad_host, BAD_HOST),
@@ -472,32 +501,38 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
         if let Some((_, text)) = problem {
             return Err(vec![format!("{mask}: {text}")]);
         }
-        sends.push(mask.clone());
-    }
-    if reason.chars().count() > MAX_REASON_LEN {
-        return Err(vec![format!(
-            "Gline reason can't be more than {MAX_REASON_LEN} characters"
-        )]);
+        sends.push((mask.clone(), parsed));
     }
 
+    // ccontrol.cc:4908-4920: an exception is forced by any oper sending the same channel G-line within five minutes.
     let mut lines = planned.oper_ip_lines;
+    let found_oper = planned.found_oper;
+    let mut stopped = false;
     if !lines.is_empty() {
-        if cx
-            .changline_exceptions
-            .check_and_record(&cx.oper.account, &channel, now)
-        {
-            lines.push(
-                "There is an exception for at least one host on the channel. Channel G-line sent (forced)"
-                    .to_owned(),
-            );
+        if cx.changline_exceptions.check_and_record(&channel, now) {
+            if !found_oper {
+                lines.push(
+                    "There is an exception for at least one host on the channel. Channel G-line sent (forced)"
+                        .to_owned(),
+                );
+            }
         } else {
-            lines.push(
-                "There is an exception for at least one host on the channel. Send the channel gline again to \
-                 force."
-                    .to_owned(),
-            );
-            return Err(lines);
+            stopped = true;
+            if !found_oper {
+                lines.push(
+                    "There is an exception for at least one host on the channel. Send the channel gline again to \
+                     force."
+                        .to_owned(),
+                );
+            }
         }
+    }
+    if found_oper {
+        lines.push("You cant gline a channel which has an oper in it".to_owned());
+        return Err(lines);
+    }
+    if stopped {
+        return Err(lines);
     }
     if sends.is_empty() {
         lines.push(format!("Channel G-line on {channel}: nobody to G-line"));
@@ -508,15 +543,19 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
         || cx.msg.from_nick.clone(),
         |u| format!("{}!{}@{}", u.nick, u.ident, u.host),
     );
+    let net = cx.ctx.net();
     let mut actions = Vec::with_capacity(sends.len());
     let mut rows = Vec::with_capacity(sends.len());
-    for mask in &sends {
+    for (mask, parsed) in &sends {
+        // processGlineQueue (ccontrol.cc:3433-3446): the reason starts with the number of users the mask matches,
+        // counted here when the G-line is queued (through the address index, so a big channel stays linear).
+        let count = matching_users(&net, mask, parsed);
         let order = GlineOrder {
             mask: mask.clone(),
             secs,
             permanent: false,
             reason: reason.clone(),
-            user_count: None,
+            user_count: Some(count),
             set_by: actor.clone(),
         };
         // The reason's length was checked above, so this cannot fail.
@@ -547,10 +586,17 @@ async fn changline(cx: &mut CommandCtx<'_>, force: bool) -> Result<Reply, Reply>
     );
     let hosts: Vec<String> = sends
         .iter()
-        .map(|mask| mask.split_once('@').map_or("", |(_, h)| h).to_owned())
+        .map(|(mask, _)| mask.split_once('@').map_or("", |(_, h)| h).to_owned())
         .collect();
+    // ccontrol.cc:4931-4950: the addresses go to the command log (GNUWorld's DailyLog), not the msgchan.
     for line in ip_log_lines(cx.config.show_changline_ips, &channel, &hosts) {
-        cx.ctx.log_event(LogLevel::INFO, None, &line);
+        cx.ctx.audit(rustworld_core::AuditRecord {
+            actor_account: Some(cx.oper.account.clone()),
+            actor: actor.clone(),
+            command: cx.command.name.to_owned(),
+            args: line,
+            outcome: None,
+        });
     }
     lines.push(format!(
         "Channel G-line on {channel}: {} G-lines queued for {}",
@@ -650,7 +696,7 @@ msgchan = "#opers"
             .take_logs()
             .1
             .into_iter()
-            .filter(|l| !l.starts_with("alice (alice) "))
+            .filter(|l| !l.starts_with("SCHANGLINE ") && !l.starts_with("FORCECHANGLINE "))
             .collect();
         Ran {
             reply,
@@ -746,25 +792,21 @@ msgchan = "#opers"
         assert_eq!(all.join(","), hosts(60).join(","));
     }
 
+    /// ccontrol.cc:3803-3820: one list for every oper, by target, 300 seconds.
     #[test]
-    fn exceptions_hold_for_five_minutes_per_oper_and_target() {
+    fn exceptions_hold_for_five_minutes_per_target_for_every_oper() {
         let mut e = ChannelGlineExceptions::default();
+        assert!(!e.check_and_record("#Chan", 1_000), "first time: recorded");
         assert!(
-            !e.check_and_record("alice", "#Chan", 1_000),
-            "first time: recorded"
-        );
-        assert!(
-            e.check_and_record("Alice", "#chan", 1_000 + EXCEPTION_WINDOW_MS),
+            e.check_and_record("#chan", 1_000 + EXCEPTION_WINDOW_MS),
             "casefolded, within the window"
         );
-        assert!(!e.check_and_record("alice", "#other", 2_000));
-        // Another oper's G-line on the same target is his own.
-        assert!(!e.check_and_record("bob", "#chan", 2_000));
-        assert!(!e.check_and_record("alice", "*@10.1.2.3", 2_000));
-        assert!(e.check_and_record("alice", "*@10.1.2.3", 2_000));
+        assert!(!e.check_and_record("#other", 2_000));
+        assert!(!e.check_and_record("*@10.1.2.3", 2_000));
+        assert!(e.check_and_record("*@10.1.2.3", 2_000));
         // Past the window the record is stale: recorded anew.
-        assert!(!e.check_and_record("alice", "#CHAN", 2_001 + EXCEPTION_WINDOW_MS));
-        assert!(e.check_and_record("alice", "#chan", 2_001 + EXCEPTION_WINDOW_MS));
+        assert!(!e.check_and_record("#CHAN", 2_001 + EXCEPTION_WINDOW_MS));
+        assert!(e.check_and_record("#chan", 2_001 + EXCEPTION_WINDOW_MS));
     }
 
     #[tokio::test]
@@ -786,10 +828,11 @@ msgchan = "#opers"
         assert_eq!(
             glines(batch, 3600),
             pairs(&[
-                ("*@10.9.9.9", "go away"),
-                ("*@10.9.9.20", "go away"),
-                ("*@2001:db8:1:2::/64", "go away"),
-                ("*@10.9.9.30", "go away"),
+                // processGlineQueue (ccontrol.cc:3433-3446): `[<users matching>] ` before the reason.
+                ("*@10.9.9.9", "[2] go away"),
+                ("*@10.9.9.20", "[1] go away"),
+                ("*@2001:db8:1:2::/64", "[1] go away"),
+                ("*@10.9.9.30", "[1] go away"),
             ])
         );
         // Nothing is stored before the network confirms it.
@@ -800,7 +843,7 @@ msgchan = "#opers"
         let ids: BTreeSet<&str> = rows.iter().map(|r| r.tracking_id.as_str()).collect();
         assert_eq!(ids.len(), 4, "each with its own tracking id");
         let row = f.store().gline("*@10.9.9.9").await.unwrap().unwrap();
-        assert_eq!(row.reason, format!("go away - ID: {}", row.tracking_id));
+        assert_eq!(row.reason, format!("[2] go away - ID: {}", row.tracking_id));
         assert_eq!(row.set_by, "alice!a@a.example");
         let Action::Gline { expire_ms, .. } = &batch.actions[0] else {
             unreachable!()
@@ -998,9 +1041,9 @@ msgchan = "#opers"
         assert_eq!(
             glines(&ran.paced[0], secs),
             pairs(&[
-                ("~*@10.9.9.9", "spam bots"),
-                ("~*@2001:db8:1:2::/64", "spam bots"),
-                ("~*@10.9.9.30", "spam bots"),
+                ("~*@10.9.9.9", "[2] spam bots"),
+                ("~*@2001:db8:1:2::/64", "[1] spam bots"),
+                ("~*@10.9.9.30", "[1] spam bots"),
             ])
         );
         confirm_all(&mut f, &ran.paced[0]).await;
@@ -1033,7 +1076,7 @@ msgchan = "#opers"
         );
         assert_eq!(
             glines(batch, 7200),
-            pairs(&[("*@10.9.9.9", "bye"), ("*@10.9.9.20", "bye")])
+            pairs(&[("*@10.9.9.9", "[2] bye"), ("*@10.9.9.20", "[1] bye")])
         );
     }
 
@@ -1060,7 +1103,7 @@ msgchan = "#opers"
         assert_eq!(
             refused(&mut f, "FORCECHANGLINE #clean 25h r").await,
             [
-                "FORCECHANGLINE is limited for maximum 86400 seconds, please use the SCHANGLINE command instead"
+                "FORCECHANGLINE is limited for maximum 86400 seconds, please use the CHANGLINE command instead"
             ]
         );
         assert_eq!(
@@ -1069,7 +1112,10 @@ msgchan = "#opers"
         );
         // SCHANGLINE takes the channels FORCECHANGLINE refuses.
         let ran = run(&mut f, "SCHANGLINE #withoper 1h r").await;
-        assert_eq!(glines(&ran.paced[0], 3600), pairs(&[("*@10.9.9.9", "r")]));
+        assert_eq!(
+            glines(&ran.paced[0], 3600),
+            pairs(&[("*@10.9.9.9", "[2] r")])
+        );
         confirm_all(&mut f, &ran.paced[0]).await;
         let ran = run(&mut f, "SCHANGLINE #quiet 2d r").await;
         assert_eq!(ran.paced.len(), 1);
@@ -1095,10 +1141,9 @@ msgchan = "#opers"
             refused(&mut f, "SCHANGLINE #nowhere 1h r").await,
             ["Unable to find channel #nowhere"]
         );
-        assert_eq!(
-            refused(&mut f, "SCHANGLINE #lamers 101d r").await,
-            ["Glining for more than 8640000 seconds is not allowed"]
-        );
+        // SCHANGLINE has no length cap (M5): 101 days are sent.
+        let ran = run(&mut f, "SCHANGLINE #lamers 101d r").await;
+        assert_eq!(ran.paced.len(), 1, "{:?}", ran.reply);
         assert_eq!(
             refused(&mut f, "SCHANGLINE #lamers 9999d r").await,
             ["Invalid duration: 9999d"]
@@ -1120,9 +1165,9 @@ msgchan = "#opers"
         let long = format!("SCHANGLINE #{} 1h r", "a".repeat(CHANNEL_MAX));
         assert_eq!(
             refused(&mut f, &long).await,
-            ["Channel name can't be more than 200 characters"]
+            ["Channel name can't be more than 300 characters"]
         );
-        // The reason as given must fit: no user count is added to it.
+        // The user's addition: the reason as given must fit 255 characters, the `[<n>] ` not counted.
         let reason = "x".repeat(MAX_REASON_LEN + 1);
         assert_eq!(
             refused(&mut f, &format!("SCHANGLINE #clean 1h {reason}")).await,
@@ -1133,8 +1178,6 @@ msgchan = "#opers"
             refused(&mut f, "SCHANGLINE #opers 1h r").await,
             ["Channel G-line on #opers: nobody to G-line"]
         );
-        assert!(f.store().glines().await.unwrap().is_empty());
-        assert!(f.module_mut().pending_glines.is_empty());
     }
 
     #[tokio::test]
@@ -1181,11 +1224,16 @@ msgchan = "#opers"
             return;
         };
         let mut f = f.with_config(config(true));
-        let ran = run(&mut f, "SCHANGLINE #clean 1h r").await;
+        // ccontrol.cc:4931-4950: to the command log (the audit), not the msgchan.
+        f.take_logs();
+        f.notices(1, "SCHANGLINE #clean 1h r").await;
+        let (audit, logged) = f.take_logs();
+        assert_eq!(logged, ["SCHANGLINE #clean 1h r"]);
         assert_eq!(
-            ran.logged,
-            ["IP addresses glined from #clean: 10.9.9.9,10.9.9.20"]
+            audit.last().unwrap()["args"],
+            "IP addresses glined from #clean: 10.9.9.9,10.9.9.20"
         );
+        f.sent();
         let mut f = f.with_config(config(false));
         let ran = run(&mut f, "SCHANGLINE #clean 1h r").await;
         assert_eq!(ran.paced.len(), 1);

@@ -134,30 +134,65 @@ async fn adduser_takes_a_server_from_smt_up() {
     );
     assert_eq!(
         texts(&mut f, 1, "ADDUSER frank oper nosuch.*").await,
-        [
-            "I can't find a server that matches 'nosuch.*' in the database (add it with ADDSERVER or LEARNNET)"
-        ]
+        // ADDUSERCommand.cc:147-153.
+        ["I can't find a server that matches 'nosuch.*' in the database"]
     );
-    // A mask that matches several servers is refused rather than taking the first.
+    // expandDbServer (ccontrol.cc:4391-4399): a mask matching several servers takes the first, in name order.
     store(&f)
         .await
-        .add_server("srv2.example.net", true, 0)
+        .add_server("srv0.example.net", true, 0)
         .await
         .unwrap();
     assert_eq!(
         texts(&mut f, 1, "ADDUSER frank oper SRV*").await,
-        ["'SRV*' matches several servers: srv.example.net, srv2.example.net"]
-    );
-    assert!(oper(&f, "frank").await.is_none());
-    // The exact name still picks its server.
-    assert_eq!(
-        texts(&mut f, 1, "ADDUSER frank oper SRV.example.net").await,
         ["Oper successfully added."]
     );
     assert_eq!(
         oper(&f, "frank").await.unwrap().server.as_deref(),
         Some("srv.example.net")
     );
+    assert_eq!(
+        oper(&f, "frank").await.unwrap().server.as_deref(),
+        Some("srv.example.net")
+    );
+}
+
+/// ADDUSERCommand.cc:115, `NewAccess &= tOper->getAccess()`: the new oper holds none of the access-mask rights its
+/// adder lacks; the saccess-mask rights are not cut.
+#[tokio::test]
+async fn adduser_cuts_the_new_opers_rights_to_the_adders() {
+    let Some(mut f) = Fixture::new("adduser_cuts_the_new_opers_rights_to_the_adders").await else {
+        return;
+    };
+    dave_admin(&mut f).await;
+    for line in [
+        "REMCOMMAND dave GLINE",
+        "REMCOMMAND dave TOPIC",
+        "REMCOMMAND dave SCAN",
+    ] {
+        assert_eq!(
+            texts(&mut f, 1, line).await,
+            ["Successfully removed the command from dave"],
+            "{line}"
+        );
+    }
+    assert_eq!(
+        texts(&mut f, 4, "ADDUSER erin oper").await,
+        ["Oper successfully added."]
+    );
+    assert!(!holds(&f, "erin", "GLINE"));
+    // TOPIC holds CLEARCHAN's bit (an access-mask right), so both are cut.
+    assert!(!holds(&f, "erin", "CLEARCHAN"));
+    assert!(!holds(&f, "erin", "TOPIC"));
+    assert!(holds(&f, "erin", "WHOIS"));
+    // SCAN is checked against saccess, which ADDUSER does not cut.
+    assert!(holds(&f, "erin", "SCAN"));
+    // A CODER with every right adds an oper with its level's rights.
+    assert_eq!(
+        texts(&mut f, 1, "ADDUSER frank oper").await,
+        ["Oper successfully added."]
+    );
+    assert!(holds(&f, "frank", "GLINE"));
 }
 
 #[tokio::test]
@@ -189,14 +224,18 @@ async fn adduser_refusals() {
         texts(&mut f, 4, "ADDUSER BOB oper").await,
         ["Oper 'bob' already exists in my database, please change the oper handle and try again."]
     );
+    // GNUWorld checks no name's form: an account the services do not know is refused by the account-ID lookup.
     assert_eq!(
         texts(&mut f, 4, "ADDUSER ér oper").await,
-        ["'ér' is not a valid account name"]
+        [
+            "ér must be logged in to an account with an ID to be added ('ér' is not a valid account name)"
+        ]
     );
-    let long = "a".repeat(65);
+    // ADDUSERCommand.cc:49-55: User::MaxName, 32.
+    let long = "a".repeat(33);
     assert_eq!(
         texts(&mut f, 4, &format!("ADDUSER {long} oper")).await,
-        ["Oper name can't be more than 64 characters in length."]
+        ["Oper name can't be more than 32 characters in length."]
     );
     assert_eq!(
         texts(&mut f, 4, "ADDUSER erin").await,
@@ -337,10 +376,21 @@ async fn remuser_removes_access_at_once() {
         texts(&mut f, 1, "ADDCOMMAND bob REMIGNORE").await,
         ["Successfully added the command for bob"]
     );
+    // REMUSERCommand.cc:72-87: bob's client is named, and told.
     assert_eq!(
         texts(&mut f, 1, "REMUSER Bob").await,
-        ["Successfully deleted oper: Bob"]
+        [
+            "Successfully deleted oper: Bob",
+            "Deauthenticated the following online clients:",
+            "    bob!b@b.example",
+        ]
     );
+    assert!(f.sent().0.iter().any(|a| matches!(
+        a,
+        rustworld_mesh::Action::Message { target: rustworld_mesh::MsgTarget::User(s), text, .. }
+            if *s == rustworld_mesh::SessionId(2)
+                && text == "You have been removed from my access list, and have been deauthenticated."
+    )));
     assert!(oper(&f, "bob").await.is_none());
     // Bob's client is no oper any more: ignored.
     assert!(f.send(2, "HELP").await.is_empty());
@@ -363,7 +413,7 @@ async fn remuser_refusals() {
         texts(&mut f, 4, "REMUSER nobody").await,
         ["Oper nobody does not exist in database, check your handle and try again"]
     );
-    let not_lower = "You can't remove an oper who has a higher or equal access level to you.";
+    let not_lower = "You can't remove an oper who has a higher or equal  access level to you.";
     assert_eq!(texts(&mut f, 4, "REMUSER alice").await, [not_lower]);
     assert_eq!(texts(&mut f, 4, "REMUSER dave").await, [not_lower]);
     assert_eq!(
@@ -374,13 +424,21 @@ async fn remuser_refusals() {
     // SMT and up may manage opers of any server.
     assert_eq!(
         texts(&mut f, 1, "REMUSER erin").await,
-        ["Successfully deleted oper: erin"]
+        [
+            "Successfully deleted oper: erin",
+            "Deauthenticated the following online clients:",
+            "    erin_!u@u.example",
+        ]
     );
     // A CODER may remove another CODER.
     texts(&mut f, 1, "ADDUSER zed coder").await;
     assert_eq!(
         texts(&mut f, 1, "REMUSER zed").await,
-        ["Successfully deleted oper: zed"]
+        [
+            "Successfully deleted oper: zed",
+            "Deauthenticated the following online clients:",
+            "    zed_!u@u.example",
+        ]
     );
 }
 
@@ -421,7 +479,7 @@ async fn moduser_applies_several_options() {
         )
         .await,
         [
-            "bob already is associated with srv.example.net",
+            "srv.example.net already is associated with srv.example.net",
             "bob will now get MESSAGES",
             "NeedOp has been turned on for bob",
             "AutoOp has been turned off for bob",
@@ -436,69 +494,107 @@ async fn moduser_applies_several_options() {
     );
 }
 
+/// MODUSERCommand.cc:87-497: the options are applied one at a time. A missing value, a bad `-gl` or `-mt` value and the
+/// `-s` refusals end the line, the options before them staying applied; a bad `-autoop` or `-op` value, a bad or
+/// refused `-uf` and a refused `-ua` are answered and the line goes on.
 #[tokio::test]
-async fn moduser_is_all_or_nothing() {
-    let Some(mut f) = Fixture::new("moduser_is_all_or_nothing").await else {
+async fn moduser_applies_options_one_by_one() {
+    let Some(mut f) = Fixture::new("moduser_applies_options_one_by_one").await else {
         return;
     };
-    let before = oper(&f, "bob").await.unwrap();
     for (line, reply) in [
-        ("MODUSER bob -op off -gl", "-gl option must get on/off"),
-        ("MODUSER bob -gl off -op", "-op option must get on/off"),
         (
-            "MODUSER bob -op off -autoop",
-            "-autoop option must get on/off",
+            "MODUSER bob -op off -gl",
+            vec![
+                "NeedOp has been turned off for bob",
+                "-gl option must get on/off",
+            ],
+        ),
+        (
+            "MODUSER bob -gl off -op",
+            vec![
+                "getLogs have been turned off for bob",
+                "-op option must get on/off",
+            ],
+        ),
+        (
+            "MODUSER bob -op on -autoop",
+            vec![
+                "NeedOp has been turned on for bob",
+                "-autoop option must get on/off",
+            ],
         ),
         (
             "MODUSER bob -op off -mt",
-            "-mt option must get message type",
+            vec![
+                "NeedOp has been turned off for bob",
+                "-mt option must get message type",
+            ],
         ),
         (
-            "MODUSER bob -op off -e",
-            "-e option requires an e-mail address.",
+            "MODUSER bob -e",
+            vec!["-e option requires an e-mail address."],
+        ),
+        ("MODUSER bob -uf", vec!["-uf option must get an argument."]),
+        ("MODUSER bob -s", vec!["-s option must get a server"]),
+        (
+            "MODUSER bob -gl maybe -op on",
+            vec!["unknown option maybe for -gl must be on/off"],
         ),
         (
-            "MODUSER bob -op off -uf",
-            "-uf option must get an argument.",
-        ),
-        ("MODUSER bob -op off -s", "-s option must get a server"),
-        (
-            "MODUSER bob -gl maybe",
-            "unknown option maybe for -gl must be on/off",
+            "MODUSER bob -op maybe -gl off",
+            vec![
+                "unknown option maybe for -no must be on/off",
+                "getLogs have been turned off for bob",
+            ],
         ),
         (
-            "MODUSER bob -gl off -op maybe",
-            "unknown option maybe for -op must be on/off",
+            "MODUSER bob -autoop x -gl off",
+            vec![
+                "unknown option x. -autoop must be on/off",
+                "getLogs have been turned off for bob",
+            ],
         ),
         (
-            "MODUSER bob -gl off -autoop x",
-            "unknown option x. -autoop must be on/off",
+            "MODUSER bob -mt x -gl off",
+            vec!["unknown option x for -mt must be n/m/notice/message"],
         ),
         (
-            "MODUSER bob -gl off -mt x",
-            "unknown option x for -mt must be n/m/notice/message",
+            "MODUSER bob -uf god -gl off",
+            vec![
+                "Bad option for -uf, must be CODER, SMT, ADMIN or OPER",
+                "getLogs have been turned off for bob",
+            ],
         ),
         (
-            "MODUSER bob -gl off -uf god",
-            "Bad option for -uf, must be CODER, SMT, ADMIN or OPER",
+            "MODUSER bob -uf uhs",
+            vec!["Bad option for -uf, must be CODER, SMT, ADMIN or OPER"],
         ),
         (
-            "MODUSER bob -gl off -uf uhs",
-            "Bad option for -uf, must be CODER, SMT, ADMIN or OPER",
+            "MODUSER bob -s nosuch -gl off",
+            vec!["I can't see a server in the database that matches nosuch"],
         ),
         (
-            "MODUSER bob -gl off -s nosuch",
-            "I can't find a server that matches 'nosuch' in the database (add it with ADDSERVER or LEARNNET)",
-        ),
-        ("MODUSER nobody -gl off", "nobody isn't on my access list"),
-        (
-            "MODUSER bob",
-            "Usage:  MODUSER <account> <option> [value] [<option> [value]] ...",
+            "MODUSER nobody -gl off",
+            vec!["nobody isn't on my access list"],
         ),
     ] {
-        assert_eq!(texts(&mut f, 1, line).await, [reply], "{line}");
+        assert_eq!(texts(&mut f, 1, line).await, reply, "{line}");
     }
-    assert_eq!(oper(&f, "bob").await.unwrap(), before);
+    let bob = oper(&f, "bob").await.unwrap();
+    assert!(!bob.need_op && !bob.get_logs);
+    // MODUSERCommand.cc:43-47, 87: the account alone runs no option and says nothing.
+    assert!(texts(&mut f, 1, "MODUSER bob").await.is_empty());
+    // MODUSERCommand.cc:49-52.
+    assert_eq!(
+        texts(&mut f, 1, &format!("MODUSER {} -gl on", "a".repeat(65))).await,
+        ["Oper name can't be more than 64 characters"]
+    );
+    // MODUSERCommand.cc:333-336: a server name longer than 63.
+    assert_eq!(
+        texts(&mut f, 1, &format!("MODUSER bob -s {}", "s".repeat(64))).await,
+        ["Server name can't be more than 128 characters"]
+    );
 }
 
 /// An unknown option is answered and skipped, as GNUWorld does; the options around it still apply.
@@ -681,39 +777,36 @@ async fn moduser_ua_failure_leaves_the_level() {
     };
     texts(&mut f, 1, "ADDCOMMAND bob REMIGNORE").await;
     break_rights_of(&f, "DELETE", "bob").await;
+    // MODUSERCommand.cc:386-437: each option is written on its own; the failed `-ua` leaves the `-uf` before it.
     assert_eq!(
         texts(&mut f, 1, "MODUSER bob -uf admin -ua").await,
-        ["Error while updating bob"]
+        [
+            "Successfully updated flags for bob.",
+            "Error while updating access level for bob.",
+        ]
     );
-    // The rights are dropped first, so their failure stops the level change too.
     let bob = oper(&f, "bob").await.unwrap();
-    assert_eq!(bob.level, 2);
+    assert_eq!(bob.level, 3);
     assert_eq!(store(&f).await.rights(bob.id).count(), 1);
     assert!(holds(&f, "bob", "REMIGNORE"));
 }
 
+/// MODUSERCommand.cc:362-367: below SMT `-op` is refused, skipped with its value, and the line goes on.
 #[tokio::test]
-async fn moduser_admin_may_turn_needop_on() {
-    let Some(mut f) = Fixture::new("moduser_admin_may_turn_needop_on").await else {
+async fn moduser_needop_is_smt_only() {
+    let Some(mut f) = Fixture::new("moduser_needop_is_smt_only").await else {
         return;
     };
     dave_admin(&mut f).await;
     texts(&mut f, 1, "MODUSER bob -op off").await;
-    assert!(!oper(&f, "bob").await.unwrap().need_op);
     assert_eq!(
-        texts(&mut f, 4, "MODUSER bob -op on").await,
-        ["NeedOp has been turned on for bob"]
+        texts(&mut f, 4, "MODUSER bob -op on -mt n").await,
+        [
+            "Sorry, the needop flag is required.",
+            "bob will now get NOTICES"
+        ]
     );
-    assert!(oper(&f, "bob").await.unwrap().need_op);
-    // Turning it off stays SMT+, and an ADMIN cannot change it for opers it may not manage, itself included.
-    for (line, reply) in [
-        ("MODUSER bob -op off", "Sorry, the needop flag is required."),
-        ("MODUSER dave -op on", "Sorry, the needop flag is required."),
-        ("MODUSER alice -op on", HIGHER),
-    ] {
-        assert_eq!(texts(&mut f, 4, line).await, [reply], "{line}");
-    }
-    assert!(oper(&f, "bob").await.unwrap().need_op);
+    assert!(!oper(&f, "bob").await.unwrap().need_op);
 }
 
 #[tokio::test]
@@ -998,13 +1091,15 @@ async fn suspend_blocks_and_unsuspend_restores() {
         ["bob has been suspended"]
     );
     let bob = oper(&f, "bob").await.unwrap();
-    assert_eq!(bob.suspend_reason.as_deref(), Some("too  many glines"));
+    // SUSPENDCommand.cc:100, 126: OPER level unless `-l`; the reason's words joined by single spaces.
+    assert_eq!(bob.suspend_reason.as_deref(), Some("too many glines"));
     assert_eq!(bob.suspended_by.as_deref(), Some("alice"));
-    assert_eq!(bob.suspend_level, None);
+    assert_eq!(bob.suspend_level, Some(2));
     let until = bob.suspended_until.unwrap();
     let expected = i64::try_from(rustworld_util::time::now_unix_ms()).unwrap() + 3_600_000;
     assert!((expected - until).abs() < 60_000, "{until}");
-    assert_eq!(texts(&mut f, 2, "HELP").await, ["Sorry, you are suspended"]);
+    // ccontrol.cc:822-824: told only to a service.
+    assert!(texts(&mut f, 2, "HELP").await.is_empty());
     assert_eq!(
         texts(&mut f, 1, "SUSPEND bob 1h again").await,
         ["bob is already suspended"]
@@ -1162,12 +1257,22 @@ async fn listusers_lists_two_per_line() {
             "Finished listing 3 users",
         ]
     );
+    // LISTUSERSCommand.cc:49-64: after a level the next word is skipped, so a second `-l` right after it is not
+    // read; `-l` in upper case is no option.
     assert_eq!(
         texts(&mut f, 1, "LISTUSERS -l uhs -l CODER").await,
+        ["User: erin Level: UHS", "Finished listing 1 users"]
+    );
+    assert_eq!(
+        texts(&mut f, 1, "LISTUSERS -l uhs x -l CODER").await,
         [
             "User: alice Level: CODER,User: erin Level: UHS",
             "Finished listing 2 users",
         ]
+    );
+    assert_eq!(
+        texts(&mut f, 1, "LISTUSERS -L uhs").await.last().unwrap(),
+        "Finished listing 3 users"
     );
     assert_eq!(
         texts(&mut f, 1, "LISTUSERS -l smt").await,
@@ -1177,8 +1282,13 @@ async fn listusers_lists_two_per_line() {
         texts(&mut f, 1, "LISTUSERS -l").await,
         ["-l option must get the level of the oper to show"]
     );
+    // LISTUSERSCommand.cc:57-60 prints the word after the bad level (empty at the end).
     assert_eq!(
         texts(&mut f, 1, "LISTUSERS -l god").await,
-        ["invalid oper level god, valid options are: coder/smt/admin/oper/uhs"]
+        ["invalid oper level , valid options are: coder/smt/admin/oper/uhs"]
+    );
+    assert_eq!(
+        texts(&mut f, 1, "LISTUSERS -l god next").await,
+        ["invalid oper level next, valid options are: coder/smt/admin/oper/uhs"]
     );
 }

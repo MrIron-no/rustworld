@@ -223,38 +223,17 @@ async fn a_scope_refusal_is_reported() {
     );
 }
 
+/// MODECommand.cc:68-75: the mode string goes to the network as given; no service check, no parsing.
 #[tokio::test]
-async fn mode_refuses_deopping_a_service() {
-    const TROUBLE: &str = "Are you trying to get me in trouble with X?";
-    assert_eq!(refused("MODE #chan -o X").await, [TROUBLE]);
-    assert_eq!(
-        refused("MODE #chan +v-o bob").await,
-        ["Usage:  MODE <#channel> <modes> [arguments]"]
-    );
-    assert_eq!(
-        refused("MODE #chan +v+l-o bob 5 x").await,
-        ["Are you trying to get me in trouble with x?"]
-    );
-    // Opping a service, and a nick that is only a key or a ban mask, are left to the network.
-    for line in [
-        "MODE #chan +o X",
-        "MODE #chan +k-o X bob",
-        "MODE #chan -b+o X X",
+async fn mode_passes_the_mode_string_through() {
+    for (line, modes, args) in [
+        ("MODE #chan -o X", "-o", vec!["X"]),
+        ("MODE #chan +q", "+q", vec![]),
+        ("MODE #chan +m extra", "+m", vec!["extra"]),
     ] {
         let (reply, actions, _) = run(confirm, line).await;
-        assert_eq!(actions.len(), 1, "{line}");
+        assert_eq!(actions, [mode_action("#chan", modes, &args)], "{line}");
         assert!(reply[0].starts_with("Set mode "), "{reply:?}");
-    }
-}
-
-#[tokio::test]
-async fn mode_refuses_a_malformed_mode_string() {
-    for line in ["MODE #chan +o", "MODE #chan +q", "MODE #chan +m extra"] {
-        assert_eq!(
-            refused(line).await,
-            ["Usage:  MODE <#channel> <modes> [arguments]"],
-            "{line}"
-        );
     }
 }
 
@@ -276,6 +255,17 @@ async fn op_refusals() {
         refused("OP #chan nobody dave").await,
         ["I'm sorry, I couldn't find anyone to op in #chan!"]
     );
+}
+
+/// DEOPCommand.cc:77-81: a nick longer than 64 characters ends DEOP.
+#[tokio::test]
+async fn deop_refuses_a_nick_longer_than_64() {
+    assert_eq!(
+        refused(&format!("DEOP #chan bob {}", "n".repeat(65))).await,
+        ["Nick can't be more than 64 characters"]
+    );
+    let (_, actions, _) = run(confirm, &format!("DEOP #chan alice {}", "n".repeat(64))).await;
+    assert_eq!(actions.len(), 1);
 }
 
 #[tokio::test]
@@ -337,7 +327,12 @@ async fn moderate_refusals() {
 
 #[tokio::test]
 async fn invite_the_sender_or_a_nick() {
-    let (reply, actions, _) = run(confirm, "INVITE chan").await;
+    // INVITECommand.cc:71-77: the channel is looked up as typed.
+    assert_eq!(
+        refused("INVITE chan").await,
+        ["Channel 'chan' does not exist!"]
+    );
+    let (reply, actions, _) = run(confirm, "INVITE #chan").await;
     assert_eq!(
         actions,
         [Action::Invite {
@@ -385,8 +380,8 @@ async fn invite_without_the_pseudo_user_is_refused() {
 #[tokio::test]
 async fn kick_kicks_with_the_reason() {
     let (reply, actions, _) = run(confirm, "KICK chan CAROL go  away").await;
-    assert_eq!(actions, [kick_action("#chan", 4, "go  away")]);
-    assert_eq!(reply, ["Kicking carol from channel #chan because go  away"]);
+    assert_eq!(actions, [kick_action("#chan", 4, "go away")]);
+    assert_eq!(reply, ["Kicking carol from channel #chan because go away"]);
 }
 
 /// On an oper channel the pseudo-user kicks (GNUWorld's bot is there already), elsewhere the server.
@@ -404,7 +399,8 @@ async fn kick_on_an_oper_channel_is_the_pseudo_users() {
 async fn kick_refusals() {
     assert_eq!(
         refused("KICK #bad bob x").await,
-        ["Sorry, you can't kick from this channel because: abuse"]
+        // KICKCommand.cc:63: two spaces.
+        ["Sorry, you can't kick from  this channel because: abuse"]
     );
     assert_eq!(
         refused("KICK #nowhere bob x").await,
@@ -416,7 +412,8 @@ async fn kick_refusals() {
     );
     assert_eq!(
         refused("KICK #opers bob x").await,
-        ["User bob was not found on channel #opers"]
+        // KICKCommand.cc:71-76 names the channel as typed where the nick belongs.
+        ["User #opers was not found on channel #opers"]
     );
     assert_eq!(
         refused("KICK #chan x x").await,
@@ -446,9 +443,14 @@ fn topic_action(channel: &str, text: &str) -> Action {
 
 #[tokio::test]
 async fn topic_is_prefixed_with_the_nick() {
-    let (reply, actions, _) = run(confirm, "TOPIC chan hello  world").await;
-    assert_eq!(actions, [topic_action("#chan", "(alice) hello  world")]);
+    // TOPICCommand.cc:56-70: the words joined by single spaces; the channel is looked up as typed.
+    let (reply, actions, _) = run(confirm, "TOPIC #chan hello  world").await;
+    assert_eq!(actions, [topic_action("#chan", "(alice) hello world")]);
     assert_eq!(reply, ["Topic of #chan changed"]);
+    assert_eq!(
+        refused("TOPIC chan hi").await,
+        ["Channel 'chan' does not exist!"]
+    );
     // Without text the topic is cleared; NOMODE does not stop TOPIC.
     let (_, actions, _) = run(confirm, "TOPIC #bad").await;
     assert_eq!(actions, [topic_action("#bad", "")]);
@@ -482,43 +484,52 @@ async fn a_topic_longer_than_145_bytes_is_refused() {
     );
 }
 
+/// channel::MaxName (Constants.h:31) is 300; MODE, UNMODERATE and KICK go on after the notice (MODECommand.cc:49-51,
+/// UNMODERATECommand.cc:44-46, KICKCommand.cc:49-52).
 #[tokio::test]
-async fn channel_names_longer_than_ircu_takes_are_refused() {
-    let long = format!("#{}", "c".repeat(200));
+async fn channel_names_longer_than_gnuworld_takes_are_refused() {
+    let long = format!("#{}", "c".repeat(300));
     assert_eq!(
         refused(&format!("TOPIC {long} hi")).await,
-        ["Channel name can't be more than 200 characters"]
+        ["Channel name can't be more than 300 characters"]
     );
     assert_eq!(
         refused(&format!("CLEARCHAN {long}")).await,
-        ["Channel name can't be more than 200 characters."]
+        ["Channel name can't be more than 300 characters."]
     );
-    const TOO_LONG: &str = "Channel name can't be more than 200 characters";
+    const TOO_LONG: &str = "Channel name can't be more than 300 characters";
     for line in [
-        format!("KICK {long} bob go"),
         format!("OP {long} bob"),
         format!("DEOP {long} bob"),
         format!("INVITE {long}"),
-        format!("INVITE {long} nobody"),
         format!("MODERATE {long}"),
-        format!("UNMODERATE {long}"),
         format!("REOP {long} bob"),
     ] {
         assert_eq!(refused(&line).await, [TOO_LONG], "{line}");
     }
     assert_eq!(
         refused(&format!("MODE {long} +m")).await,
-        ["Channel can't be more than 200 characters"]
+        [
+            "Channel can't be more than 300 characters".to_owned(),
+            format!("Unable to find channel '{long}'")
+        ]
     );
-    // KICK counts the name with the `#` it adds; the others count the name as given.
-    let bare = "c".repeat(200);
-    assert_eq!(refused(&format!("KICK {bare} bob go")).await, [TOO_LONG]);
     assert_eq!(
-        refused(&format!("MODERATE {bare}")).await,
-        [format!("Unable to find channel #{bare}")]
+        refused(&format!("UNMODERATE {long}")).await,
+        [
+            TOO_LONG.to_owned(),
+            format!("Unable to find channel {long}")
+        ]
     );
-    // 200 characters is the limit: such a channel is looked up.
-    let at_limit = format!("#{}", "c".repeat(199));
+    assert_eq!(
+        refused(&format!("KICK {long} bob go")).await,
+        [
+            TOO_LONG.to_owned(),
+            format!("Unable to find channel: {long}")
+        ]
+    );
+    // 300 characters is the limit: such a channel is looked up.
+    let at_limit = format!("#{}", "c".repeat(299));
     assert_eq!(
         refused(&format!("CLEARCHAN {at_limit}")).await,
         [format!("Unable to find channel {at_limit}")]
@@ -670,23 +681,26 @@ async fn clearchan_refusals() {
     );
 }
 
+/// GNUWorld adds a leading `#` only in INVITE, KICK and TOPIC (INVITECommand.cc:57, KICKCommand.cc:47,
+/// TOPICCommand.cc:54), and INVITE and TOPIC still look the channel up as typed: only KICK finds `#chan` from `chan`.
 #[tokio::test]
-async fn every_command_adds_the_leading_hash() {
-    let cases = [
-        ("MODE chan +m", mode_action("#chan", "+m", &[])),
-        ("OP chan bob", mode_action("#chan", "+o", &["bob"])),
-        ("DEOP chan alice", mode_action("#chan", "-o", &["alice"])),
-        ("MODERATE chan", mode_action("#chan", "+m", &[])),
-        ("REOP chan bob", clear_action("#chan", "o")),
-        ("CLEARCHAN chan", clear_action("#chan", "obklimrDZ")),
-    ];
-    for (line, first) in cases {
-        let (reply, actions, _) = run(confirm, line).await;
-        assert_eq!(actions.first(), Some(&first), "{line}: {reply:?}");
+async fn only_kick_adds_the_leading_hash() {
+    for line in [
+        "MODE chan +m",
+        "OP chan bob",
+        "DEOP chan alice",
+        "MODERATE chan",
+        "REOP chan bob",
+        "CLEARCHAN chan",
+    ] {
+        let reply = refused(line).await;
+        assert!(
+            reply[0].starts_with("Unable to find channel "),
+            "{line}: {reply:?}"
+        );
     }
-    let (reply, actions, _) = run_on(&moderated(), confirm, "UNMODERATE chan").await;
-    assert_eq!(actions, [mode_action("#chan", "-m", &[])], "{reply:?}");
-    assert_eq!(refused("OP bad bob").await, [NOMODE_TEXT]);
+    let (reply, actions, _) = run(confirm, "KICK chan bob go away").await;
+    assert_eq!(actions, [kick_action("#chan", 2, "go away")], "{reply:?}");
 }
 
 /// [`net`] with alice, bob, dave and X on `#opers`, none opped.
@@ -797,9 +811,15 @@ async fn nomode_adds_and_removes() {
         texts(&mut f, 1, "NOMODE add #Spam  too  much spam").await,
         ["NOMODE for #Spam added successfully."]
     );
+    // NOMODECommand.cc:49: the msgchan line.
+    assert!(
+        f.take_logs()
+            .1
+            .contains(&"NOMODE add #Spam too much spam".to_owned())
+    );
     let store = Store::open(f.pool.clone()).await.unwrap();
     let entry = store.nomode("#SPAM").unwrap();
-    assert_eq!(entry.reason, "too  much spam");
+    assert_eq!(entry.reason, "too much spam");
     assert_eq!(entry.added_by, "alice");
     assert_eq!(
         texts(&mut f, 1, "NOMODE ADD #spam again").await,
@@ -809,11 +829,11 @@ async fn nomode_adds_and_removes() {
         texts(&mut f, 1, "NOMODE ADD #other").await,
         ["Usage:  NOMODE <ADD|REM> <#channel> [reason]"]
     );
-    let long = format!("#{}", "c".repeat(200));
+    let long = format!("#{}", "c".repeat(300));
     for op in ["ADD", "REM", "x"] {
         assert_eq!(
             texts(&mut f, 1, &format!("NOMODE {op} {long} r")).await,
-            ["Channel name can't be more than 200 characters"]
+            ["Channel name can't be more than 300 characters"]
         );
     }
     assert_eq!(
@@ -835,18 +855,14 @@ async fn nomode_adds_and_removes() {
         texts(&mut f, 1, "NOMODE list #spam").await,
         ["NOMODE must get ADD/REM as first parameter"]
     );
-    assert_eq!(
-        texts(&mut f, 1, "NOMODE ADD #a,b x").await,
-        ["Invalid channel name #a,b"]
-    );
-    // The leading # is added as for every channel command.
+    // NOMODECommand.cc:51-75: the name is taken as typed, unchecked, no `#` added.
     assert_eq!(
         texts(&mut f, 1, "NOMODE ADD spam x").await,
-        ["NOMODE for #spam added successfully."]
+        ["NOMODE for spam added successfully."]
     );
     assert_eq!(
         texts(&mut f, 1, "NOMODE REM spam").await,
-        ["NOMODE for #spam removed successfully."]
+        ["NOMODE for spam removed successfully."]
     );
 }
 
@@ -878,12 +894,9 @@ async fn kick_through_the_module() {
     };
     assert_eq!(
         notices(&mut f, "KICK chan CAROL go  away").await,
-        ["Kicking carol from channel #chan because go  away"]
+        ["Kicking carol from channel #chan because go away"]
     );
-    assert_eq!(
-        f.sent(),
-        (vec![kick_action("#chan", 4, "go  away")], vec![])
-    );
+    assert_eq!(f.sent(), (vec![kick_action("#chan", 4, "go away")], vec![]));
     assert_eq!(
         notices(&mut f, "KICK #chan carol").await,
         ["Usage:  KICK <#channel> <nick> <reason>"]
@@ -897,12 +910,12 @@ async fn topic_through_the_module() {
         return;
     };
     assert_eq!(
-        notices(&mut f, "TOPIC chan hello  world").await,
+        notices(&mut f, "TOPIC #chan hello  world").await,
         ["Topic of #chan changed"]
     );
     assert_eq!(
         f.sent(),
-        (vec![topic_action("#chan", "(alice) hello  world")], vec![])
+        (vec![topic_action("#chan", "(alice) hello world")], vec![])
     );
     assert_eq!(
         notices(&mut f, "TOPIC #chan").await,
@@ -955,8 +968,20 @@ async fn clearchan_desynch_through_the_module() {
         notices(&mut f, "CLEARCHAN #chan -d").await,
         ["Clearing #chan: +i set, 3 kicks queued"]
     );
+    // CLEARCHANCommand.cc:93-107: the other +k members are told `OPERPART <channel>` by a PRIVMSG from the bot.
     let (actions, paced) = f.sent();
-    assert_eq!(actions, [mode_action("#chan", "+i", &[])]);
+    assert_eq!(
+        actions,
+        [
+            mode_action("#chan", "+i", &[]),
+            Action::Message {
+                source: Source::Pseudo(f.ctx().my_pseudo().unwrap()),
+                target: rustworld_mesh::MsgTarget::User(SessionId(3)),
+                kind: rustworld_mesh::MsgKind::Privmsg,
+                text: "OPERPART #chan".to_owned(),
+            }
+        ]
+    );
     assert_eq!(paced.len(), 1);
     assert_eq!(paced[0].actions.len(), 3);
     // Without the kick scope nothing is queued and the reply says so.

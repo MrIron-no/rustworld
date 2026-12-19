@@ -128,7 +128,7 @@ fn removal_refusals_are_remglines() {
     }
     assert_eq!(
         RemovalRefusal::TooWide.reason(),
-        "Please use REMSGLINE to remove this gline"
+        "Please use REMSGLINE to remove a this gline"
     );
 }
 
@@ -157,7 +157,7 @@ fn gline_time_limits() {
     );
     assert_eq!(
         gline("user@host.example", 100 * DAY + 1),
-        refused("Glining for more than 8640000 seconds is not allowed.")
+        refused("Glining for more than 1209600 seconds is not allowed.")
     );
 }
 
@@ -285,23 +285,30 @@ fn ipv6_blocks_holding_the_ipv4_range_are_as_wide_as_their_ipv4_part() {
     assert!(gline("*@::ffff:10.1.2.3", HOUR).is_empty());
 }
 
+/// GLINECommand.cc:233-239 after checkGline4's fixToCIDR64 (ccontrol.cc:3058-3064, misc.cc:413-443): an IPv4 block is
+/// rewritten to its canonical form before the check, so only an IPv6 block is refused as written.
 #[test]
 fn blocks_must_be_written_canonically() {
     let unwanted = |host: &str, suggestion: &str| {
         format!("Unwanted cidr format: {host}  -  Suggestion: {suggestion}")
     };
+    assert!(force_fu("*@10.1.2.3/24", HOUR).is_empty());
+    assert_eq!(unwanted_cidr("10.1.2.3/24"), None);
     assert_eq!(
-        force_fu("*@10.1.2.3/24", HOUR),
-        [unwanted("10.1.2.3/24", "10.1.2.0/24"), FIX_ALL.to_owned()]
+        crate::gline::fix_ipv4_mask("*@10.1.2.3/24"),
+        "*@10.1.2.0/24"
     );
-    // GLINE names the FORCEGLINE problem and the format both.
+    assert_eq!(crate::gline::fix_ipv4_mask("*@10.1.2.3/32"), "*@10.1.2.3");
+    assert_eq!(crate::gline::fix_ipv4_mask("*@10.1.*"), "*@10.1.0.0/16");
+    assert_eq!(crate::gline::fix_ipv4_mask("u@10.1.2.*"), "u@10.1.2.0/24");
+    assert_eq!(crate::gline::fix_ipv4_mask("*@10.*.2.3"), "*@10.*.2.3");
     assert_eq!(
-        gline("*@10.1.2.3/24", HOUR),
-        [
-            "Please use FORCEGLINE to gline that host".to_owned(),
-            unwanted("10.1.2.3/24", "10.1.2.0/24"),
-            FIX_ALL.to_owned()
-        ]
+        crate::gline::fix_ipv4_mask("*@host.example"),
+        "*@host.example"
+    );
+    assert_eq!(
+        crate::gline::fix_ipv4_mask("*@2001:db8::1/48"),
+        "*@2001:db8::1/48"
     );
     assert_eq!(
         force_fu("*@2001:DB8:1::/48", HOUR),
@@ -309,14 +316,6 @@ fn blocks_must_be_written_canonically() {
             unwanted("2001:DB8:1::/48", "2001:db8:1::/48"),
             FIX_ALL.to_owned()
         ]
-    );
-    assert_eq!(
-        sgline_refusal(&mask("spam@10.1.2.3/24")),
-        [unwanted("10.1.2.3/24", "10.1.2.0/24"), FIX_ALL.to_owned()]
-    );
-    assert_eq!(
-        unwanted_cidr("10.1.2.3/24"),
-        Some(("10.1.2.3/24".to_owned(), "10.1.2.0/24".to_owned()))
     );
     assert_eq!(unwanted_cidr("10.1.2.0/24"), None);
     assert_eq!(unwanted_cidr("10.1.2.3"), None);
@@ -370,7 +369,7 @@ fn several_hard_problems_are_all_named() {
         gline("*@10.0.0.0/8", 101 * DAY),
         [
             TOO_WIDE,
-            "Glining for more than 8640000 seconds is not allowed.",
+            "Glining for more than 1209600 seconds is not allowed.",
             FIX_ALL
         ]
     );
@@ -391,12 +390,12 @@ fn more_than_255_users_need_forcegline() {
     );
 }
 
+/// GLINECommand.cc:208-221: an IRC operator online is no refusal of its own; only the two-step check of the
+/// operator's address stops a GLINE.
 #[test]
-fn a_current_irc_operator_needs_forcegline() {
-    let mut c = check("*@10.1.2.3", HOUR);
-    c.oper_online = true;
-    assert_eq!(refusal(gline_refusal(&c, no_oper_ip)), refused(OPER_IP));
-    assert_eq!(forcegline_refusal(&c, false, false, no_oper_ip), Ok(vec![]));
+fn a_current_irc_operator_is_no_refusal_of_its_own() {
+    let c = check("*@10.1.2.3", HOUR);
+    assert_eq!(gline_refusal(&c, no_oper_ip), Ok(vec![]));
 }
 
 #[test]
@@ -470,7 +469,7 @@ fn forcegline_limits() {
     assert!(force(100 * DAY, 1, true, true).is_empty());
     assert_eq!(
         force(100 * DAY + 1, 1, true, true),
-        refused("Glining for more than 8640000 seconds is not allowed")
+        refused("Glining for more than 1209600 seconds is not allowed")
     );
     assert_eq!(
         force(HOUR, 256, false, false),
@@ -568,22 +567,19 @@ fn nicks_resolve_to_ident_at_address() {
     assert_eq!(nick_mask(&state, "nobody"), None);
 }
 
+/// ccontrol.cc:4956-4975: an address is kept for the life of the process.
 #[test]
-fn oper_ips_are_kept_for_seven_days() {
-    let week = i64::try_from(OPER_IP_KEEP.as_millis()).unwrap();
+fn oper_ips_are_kept_for_good() {
     let mut ips = OperIps::new();
     ips.record(ip("10.0.0.1"), 1000);
     assert!(ips.contains(ip("10.0.0.1"), 1000));
     assert!(ips.contains(ip("::ffff:10.0.0.1"), 1000));
     assert!(!ips.contains(ip("10.0.0.2"), 1000));
-    assert!(ips.contains(ip("10.0.0.1"), 1000 + week - 1));
-    assert!(!ips.contains(ip("10.0.0.1"), 1000 + week));
-    // Recording again renews; a stale address is pruned on the next record.
+    assert!(ips.contains(ip("10.0.0.1"), 1000 + 365 * 86_400_000));
     ips.record(ip("10.0.0.2"), 2000);
-    ips.record(ip("10.0.0.3"), 2000 + week);
-    assert!(!ips.seen.contains_key(&ip("10.0.0.1")));
-    assert!(!ips.seen.contains_key(&ip("10.0.0.2")));
-    assert!(ips.contains(ip("10.0.0.3"), 2000 + week));
+    ips.record(ip("10.0.0.3"), 2000 + 365 * 86_400_000);
+    assert!(ips.seen.contains_key(&ip("10.0.0.1")));
+    assert!(ips.seen.contains_key(&ip("10.0.0.2")));
 }
 
 #[test]
@@ -609,26 +605,19 @@ fn oper_ips_record_the_irc_operators_of_a_state() {
     assert!(ips.contains(ip("10.0.0.1"), 0));
 }
 
-#[test]
-fn lengths_past_100_days_are_too_long() {
-    assert_eq!(too_long(100 * DAY), None);
-    assert_eq!(
-        too_long(100 * DAY + 1).as_deref(),
-        Some("Glining for more than 8640000 seconds is not allowed")
-    );
-}
-
+/// ccontrol.cc:4966-4978, 3103: the map is looked up by the exact address; a glob or a block names nobody.
 #[test]
 fn oper_ips_name_the_operator_last_seen() {
     let mut ips = OperIps::new();
     ips.record_as(ip("10.1.2.3"), "one!o@one.example", 0);
     ips.record_as(ip("10.1.2.4"), "two!t@two.example", 5);
     assert_eq!(ips.nuh_for_host("10.1.2.3", 10), Some("one!o@one.example"));
-    assert_eq!(ips.nuh_for_host("10.1.2.*", 10), Some("two!t@two.example"));
+    assert_eq!(ips.nuh_for_host("10.1.2.*", 10), None);
+    assert_eq!(ips.nuh_for_host("10.1.2.0/24", 10), None);
     assert_eq!(ips.nuh_for_host("10.9.9.9", 10), None);
     ips.record_as(ip("10.1.2.3"), "three!t@three.example", 20);
     assert_eq!(
-        ips.nuh_for_host("10.1.2.0/24", 30),
+        ips.nuh_for_host("10.1.2.3", 30),
         Some("three!t@three.example")
     );
     ips.record(ip("10.1.2.5"), 40);
@@ -646,12 +635,9 @@ fn oper_ips_match_hosts() {
     let mut ips = OperIps::new();
     ips.record(ip("10.1.2.3"), 0);
     assert!(ips.matches_host("10.1.2.3", 0));
-    assert!(ips.matches_host("10.1.2.*", 0));
-    assert!(ips.matches_host("10.1.0.0/16", 0));
-    assert!(!ips.matches_host("10.2.0.0/16", 0));
+    assert!(!ips.matches_host("10.1.2.*", 0));
+    assert!(!ips.matches_host("10.1.0.0/16", 0));
     assert!(!ips.matches_host("host.example", 0));
-    let week = i64::try_from(OPER_IP_KEEP.as_millis()).unwrap();
-    assert!(!ips.matches_host("10.1.2.3", week));
 }
 
 #[test]
@@ -683,21 +669,12 @@ fn default_duration_is_the_config_default() {
     assert_eq!(default_duration(&config), Duration::from_secs(7200));
 }
 
+/// ccontrol.cc:1942: the id is appended whatever the length; nothing is cut.
 #[test]
-fn the_tracking_id_is_kept_whole_and_the_reason_cut_to_fit() {
+fn the_tracking_id_is_appended_without_cutting() {
     let id = "U1700000000-1700000000123";
-    let suffix = format!(" - ID: {id}");
     let long = "x".repeat(MAX_REASON_LEN);
-    let sent = reason_with_id(&long, id);
-    assert_eq!(sent.chars().count(), MAX_REASON_LEN);
-    assert!(sent.ends_with(&suffix), "{sent}");
-    let room = MAX_REASON_LEN - suffix.len();
-    assert_eq!(sent, format!("{}{suffix}", "x".repeat(room)));
-    // Characters, not bytes, are counted and cut.
-    let wide = "\u{e9}".repeat(MAX_REASON_LEN);
-    let sent = reason_with_id(&wide, id);
-    assert_eq!(sent.chars().count(), MAX_REASON_LEN);
-    assert!(sent.ends_with(&suffix));
+    assert_eq!(reason_with_id(&long, id), format!("{long} - ID: {id}"));
 }
 
 #[test]
@@ -729,13 +706,13 @@ fn built_glines_carry_their_tracking_id_in_the_reason() {
     // A channel G-line's reason has no user count.
     let (_, row) = build_gline(order(None), now).unwrap();
     assert_eq!(row.reason, format!("spam - ID: {}", row.tracking_id));
-    // The reason with its count must fit before the id is added.
+    // GLINECommand.cc:249-255: the reason as given is held to 255; the `[<n>] ` and the id come on top of it.
     let mut too_long = order(Some(10));
-    too_long.reason = "x".repeat(MAX_REASON_LEN - 4);
+    too_long.reason = "x".repeat(MAX_REASON_LEN + 1);
     assert!(build_gline(too_long, now).is_err());
     let mut fits = order(Some(10));
-    fits.reason = "x".repeat(MAX_REASON_LEN - 5);
+    fits.reason = "x".repeat(MAX_REASON_LEN);
     let (_, row) = build_gline(fits, now).unwrap();
-    assert_eq!(row.reason.chars().count(), MAX_REASON_LEN);
+    assert!(row.reason.chars().count() > MAX_REASON_LEN);
     assert!(row.reason.starts_with("[10] xxx"));
 }

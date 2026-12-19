@@ -7,14 +7,14 @@ use rustworld_util::ip::Cidr;
 
 use super::change::clone_prefix;
 use super::{
-    WRITE_FAILED, actor, blocks_of, clone_bits, find_group, held, held_by, log_failure,
-    name_refusal, now_ms,
+    INSERT_FAILED, WRITE_FAILED, actor, blocks_of, clone_bits, find_group, held, held_by,
+    log_failure, name_refusal, now_ms,
 };
 use crate::commands::{CommandCtx, Reply};
 use crate::store::{LimitGroup, Netblock, NewLimitGroup, Snapshot};
 
-/// `addisp <name> <max connections> <clones cidr> [email]`: creates a group with an ident limit equal to its
-/// connection limit. A `<clones cidr>` up to 32 is the IPv4 counting prefix (IPv6 clients are counted per /64); above
+/// `addisp <name> <max connections> <clones cidr> [email]`: creates a group with the ident limit of CONFIG `-IClones`
+/// (20 unless changed). A `<clones cidr>` up to 32 is the IPv4 counting prefix (IPv6 clients are counted per /64); above
 /// 32 it is the IPv6 one (IPv4 clients are counted per /32).
 pub(super) async fn addisp(cx: &mut CommandCtx<'_>, args: &[String]) -> Result<String, String> {
     let syntax =
@@ -22,7 +22,8 @@ pub(super) async fn addisp(cx: &mut CommandCtx<'_>, args: &[String]) -> Result<S
     let [name, max, cidr, rest @ ..] = args else {
         return Err(syntax());
     };
-    if let Some(refusal) = name_refusal(name, "Isp name cannot exceed 32 characters") {
+    // LIMITSCommand.cc:82-90 (GNUWorld's typo kept).
+    if let Some(refusal) = name_refusal(name, "Isp name cannot exceeed 32 characters") {
         return Err(refusal);
     }
     let Some(max) = max.parse::<i32>().ok().filter(|n| *n > 0) else {
@@ -38,7 +39,9 @@ pub(super) async fn addisp(cx: &mut CommandCtx<'_>, args: &[String]) -> Result<S
     if find_group(cx.store.snapshot(), name).is_some() {
         return Err("An isp already exists with that name.".to_owned());
     }
-    let mut new = NewLimitGroup::new(name, max, max);
+    // insertIpLisp (ccontrol.cc:5234): the ident limit is CONFIG -IClones.
+    let iclones = i32::try_from(cx.store.settings().max_ident_clones).unwrap_or(i32::MAX);
+    let mut new = NewLimitGroup::new(name, max, iclones);
     if family.is_ipv4() {
         new.clone_cidr_v4 = i16::from(bits);
     } else {
@@ -48,14 +51,13 @@ pub(super) async fn addisp(cx: &mut CommandCtx<'_>, args: &[String]) -> Result<S
     new.added_by = Some(actor(cx));
     new.added_at = Some(now_ms());
     match cx.store.add_limit_group(&new).await {
-        Ok(g) => Ok(format!(
-            "Successfully added isp '{}' for {max} connections per /{bits} ({})",
-            g.name,
-            if family.is_ipv4() { "IPv4" } else { "IPv6" }
+        // LIMITSCommand.cc:103-104: the name as typed and the prefix as given.
+        Ok(_) => Ok(format!(
+            "Successfully added isp '{name}' for {max} connections per /{cidr}"
         )),
         Err(e) => {
             log_failure(cx, name, &e);
-            Err(WRITE_FAILED.to_owned())
+            Err(INSERT_FAILED.to_owned())
         }
     }
 }

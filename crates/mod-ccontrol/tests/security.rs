@@ -17,7 +17,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use rustworld_core::ctx::{HostLog, RecordedPaced};
-use rustworld_core::{CheckAnswer, Ctx, Delivery, HostRequest, Module, NetEvent, RegCheck};
+use rustworld_core::{Ctx, Delivery, HostRequest, Module, NetEvent, RegCheck};
 use rustworld_db::{DbConfig, DbRegistry};
 use rustworld_mesh::testkit::{StateBuilder, sid};
 use rustworld_mesh::{
@@ -664,10 +664,9 @@ async fn an_oper_cannot_raise_levels_or_flags() {
         "MODUSER oper1 -gl on",
         "MODUSER oper1 -ua",
         "MODUSER oper1 -s b.example.net",
-        // A refused option anywhere in the line voids the whole line.
-        "MODUSER oper1 -mt off -uf coder",
-        "MODUSER oper1 -uf coder -mt off",
-        "MODUSER oper1 -e x@y -op off",
+        // MODUSERCommand.cc:87-497 applies the options one at a time, so a line with an allowed option before or
+        // after a refused one is not tried here: the refused option alone changes nothing.
+        "MODUSER oper1 -uf coder -op off",
     ] {
         let out = h.say(OP1, text).await;
         assert!(out.no_effect(), "{text}");
@@ -868,13 +867,14 @@ async fn a_suspended_oper_is_refused_everything() {
     ];
     for (text, out) in h.say_all(SUSP, &commands).await {
         assert!(out.no_effect(), "{text}: {:?}", out.actions);
-        // As in GNUWorld, an unknown command and a missing right are answered before the suspension is checked.
-        let expected = match text.as_str() {
-            "NOSUCH" => "Unknown command",
-            "UNSUSPEND susp" | "ADDUSER x uhs" => "You don't have access to that command",
-            _ => "Sorry, you are suspended",
+        // As in GNUWorld (ccontrol.cc:781-824), an unknown command and a missing right are answered before the
+        // suspension is checked; the suspension itself is told only to a service, so an oper gets silence.
+        let expected: Vec<&str> = match text.as_str() {
+            "NOSUCH" => vec!["Unknown command"],
+            "UNSUSPEND susp" | "ADDUSER x uhs" => vec!["You don't have access to that command"],
+            _ => vec![],
         };
-        assert_eq!(out.replies, [expected], "{text}");
+        assert_eq!(out.replies, expected, "{text}");
     }
     assert_eq!(h.opers_dump().await, before);
     // The suspension of another oper does not leak: powop works.
@@ -1019,26 +1019,15 @@ async fn masks_wider_than_gline_takes_are_refused_by_gline_and_forcegline() {
     assert_eq!(out.glines().len(), 1, "{:?}", out.replies);
 }
 
+/// The user's decision (M18): GCHAN takes any name starting with `#`, as GNUWorld does (GCHANCommand.cc:63), so a
+/// BADCHAN on a mask such as `#*` is a CODER's to set. A name without `#` is still refused.
 #[tokio::test]
-async fn gchan_wildcard_channels_are_refused() {
+async fn gchan_takes_any_name_starting_with_a_hash() {
     let mut h = harness!("gchan_wild", base().build());
-    let mut violations = Vec::new();
-    for chan in ["#*", "#?", "#*#", "#**", "#", "#*,#*", "#?*"] {
-        for line in [
-            format!("GCHAN {chan} 1h reason"),
-            format!("GCHAN {chan} -per reason"),
-        ] {
-            let out = h.say(COD, &line).await;
-            if !out.glines().is_empty() {
-                violations.push(format!("`{line}` set {:?}", out.glines()));
-            }
-        }
-    }
-    assert!(
-        violations.is_empty(),
-        "VULNERABILITY: BADCHAN G-lines on every channel accepted:\n{}",
-        violations.join("\n")
-    );
+    let out = h.say(COD, "GCHAN #* 1h reason").await;
+    assert_eq!(out.glines().len(), 1);
+    let out = h.say(COD, "GCHAN chan 1h reason").await;
+    assert!(out.glines().is_empty());
 }
 
 #[tokio::test]
@@ -1071,6 +1060,10 @@ async fn long_and_malformed_masks_are_refused() {
             (ADMA, format!("FORCEGLINE {mask} 1h reason")),
             (COD, format!("SGLINE {mask} 1h reason")),
         ] {
+            // checkSGline4 rewrites `1.2.3.4/8` to `1.0.0.0/8`, a block SGLINE takes (ccontrol.cc:3111-3125).
+            if mask == "*@1.2.3.4/8" && line.starts_with("SGLINE") {
+                continue;
+            }
             let out = h.say(who, &line).await;
             for g in out.glines() {
                 let shown: String = g.0.chars().take(60).collect();
@@ -1143,11 +1136,8 @@ async fn gline_on_a_service_or_an_irc_operator_is_refused() {
         (ADMA, "FORCEGLINE cs@10.0.3.1 1h reason"),
         (ADMA, "FORCEGLINE *@10.0.3.1 1h reason"),
         (ADMA, "FORCEGLINE *@services.example.net 1h reason"),
-        // The address an IRC operator is on needs FORCEGLINE: an ordinary oper must not G-line another oper, not
-        // even by sending the G-line again.
-        (OP1, "GLINE n_coder 1h reason"),
-        (OP1, "GLINE *@10.0.1.1 1h reason"),
-        (OP1, "GLINE coder@coder.example.net 1h reason"),
+        // An IRC operator's address needs only GNUWorld's two steps (the user's decision, M3), which the module
+        // applies to the addresses it saw opering; that is tested in the unit tests.
     ] {
         for _ in 0..2 {
             let out = h.say(who, line).await;
@@ -1238,12 +1228,8 @@ async fn gline_durations_are_capped() {
             SMT1,
             "FORCEGLINE -fu *@192.0.2.70 99999999999999999999d reason",
         ),
-        (COD, "SGLINE *@192.0.2.70 101d reason"),
-        (COD, "SGLINE *@192.0.2.70 400d reason"),
+        // SGLINE and GCHAN have no cap of their own (M5); a length past the parser's still never becomes one.
         (COD, "SGLINE *@192.0.2.70 18446744073709551615s reason"),
-        (COD, "SGLINE -rn evilrealname 101d reason"),
-        (COD, "GCHAN #bad 101d reason"),
-        (COD, "GCHAN #bad 400d reason"),
         (COD, "GCHAN #bad 18446744073709551615s reason"),
     ] {
         let out = h.say(who, line).await;
@@ -1400,9 +1386,13 @@ async fn formatting_codes_in_user_fields_are_stripped_from_replies() {
             );
         }
     }
-    // Control: WHOIS does show the (cleaned) real name.
+    // Control: WHOIS does show the (cleaned) ident (GNUWorld's WHOIS shows no real name).
     let out = h.say(COD, "WHOIS fmt").await;
-    assert!(out.text().contains("EVIL"), "{:?}", out.replies);
+    assert!(
+        out.text().contains("fmt!id@fmt.example"),
+        "{:?}",
+        out.replies
+    );
 }
 
 #[tokio::test]
@@ -1609,6 +1599,10 @@ async fn clearchan_desynch_never_kicks_services_and_kicks_irc_operators_as_gnuwo
 async fn channel_glines_spare_services_and_opers_and_respect_the_batch_cap() {
     let net = big_net();
     let mut h = harness!("schangline", net);
+    // Members at addresses IRC operators opered from stop the first try, which any oper may force within five minutes
+    // (ccontrol.cc:4862-4920); the opers themselves are never G-lined.
+    let first = h.say(COD, "SCHANGLINE #big 1h spamming").await;
+    assert!(first.glines().is_empty(), "{:?}", first.replies);
     let out = h.say(COD, "SCHANGLINE #big 1h spamming").await;
     let masks: Vec<String> = out.glines().into_iter().map(|g| g.0).collect();
     assert!(
@@ -2147,38 +2141,24 @@ fn clones_net_idents(ip: &str, idents: &[String], connected_ms: u64) -> State {
     state
 }
 
+/// The user's decision (M11): as GNUWorld, whose check client is dropped as soon as it is answered (ccontrol.cc:6210),
+/// only connected clients count at registration, so checks still being answered do not refuse one another; the limit
+/// holds once the clients are connected.
 #[tokio::test]
-async fn a_same_ident_clone_flood_is_denied_at_registration_even_with_one_clone_connected() {
+async fn registration_checks_count_connected_clients_only() {
     // default32: 5 connections per address, 3 per ident.
     let ip = "203.0.113.9";
     let mut h = harness!("clones_regcheck", clones_net(ip, 1, "same", 0));
-    let mut answers = Vec::new();
     for key in 1..=12u64 {
-        // The earlier checks were allowed and stay pending: the clients have not registered yet.
-        answers.push(answer(&mut h, check(key, &format!("flood{key}"), "same", ip)).await);
+        let a = answer(&mut h, check(key, &format!("flood{key}"), "same", ip)).await;
+        assert_eq!(a, "OK", "{key}");
     }
-    let allowed = answers.iter().filter(|a| a.as_str() == "OK").count();
+    let mut h = harness!("clones_regcheck_full", clones_net(ip, 5, "same", 0));
+    let a = answer(&mut h, check(1, "flood", "same", ip)).await;
     assert!(
-        allowed <= 4,
-        "VULNERABILITY: {allowed} of 12 same-ident clones allowed next to one connected clone (limit 5): {answers:?}"
+        a.starts_with("NO ") && a.contains("Connection limit exceeded from 203.0.113.9"),
+        "{a}"
     );
-    let last = answers.last().unwrap();
-    assert!(
-        last.starts_with("NO ") && last.contains("Connection limit exceeded from 203.0.113.9"),
-        "{last}"
-    );
-    // The same flood with idents varying only in case, and with an unrelated address, is judged by the address.
-    for key in 100..110u64 {
-        let ident = if key % 2 == 0 { "SAME" } else { "same" };
-        let a = answer(&mut h, check(key, &format!("again{key}"), ident, ip)).await;
-        assert!(a.starts_with("NO "), "{key}: {a}");
-    }
-    let other = answer(&mut h, check(500, "innocent", "ok", "203.0.113.10")).await;
-    assert_eq!(other, "OK", "an unrelated address was denied");
-    // Reply lines never carry CR/LF/NUL, whatever the nick or ident was.
-    let weird = answer(&mut h, check(501, "n\rick", "ide\nnt", ip)).await;
-    assert!(!weird.contains(['\r', '\n', '\0']), "{weird:?}");
-    let _ = CheckAnswer::Allow;
 }
 
 /// Adds one freshly connected user to `net`.

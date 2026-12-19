@@ -111,12 +111,15 @@ pub(super) fn plan_add_gline(
     }
     let affected = hits.count;
     let mut check = check_gline(&parsed, secs, affected);
-    check.oper_online = hits.oper;
     check.oper_ip = covers(&parsed.host);
     // The API cannot send a G-line twice to force it: an operator's address stays FORCEGLINE's.
     if let Err(refusal) = gline_refusal(&check, || OperIpStep::Stop(OPER_IP.to_owned())) {
         let lines: Vec<String> = refusal.into_iter().filter(|l| l != FIX_ALL).collect();
         return Err(ApiReply::bad_request(lines.join("; ")));
+    }
+    // Nor a G-line on a current IRC operator.
+    if hits.oper {
+        return Err(ApiReply::bad_request(OPER_IP));
     }
     let order = GlineOrder {
         mask: mask.clone(),

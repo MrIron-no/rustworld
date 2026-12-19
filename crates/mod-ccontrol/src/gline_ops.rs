@@ -400,6 +400,9 @@ impl crate::CControl {
         self.pending_glines.expire(ctx, store, Instant::now()).await;
         let setting = self.glines_being_set();
         let setting = |mask: &str| setting.contains(&casefold(mask));
+        // Before the `Ready` of a link the stored G-lines are kept (they are sent again then, see `burst_glines`).
+        let keep = self.bursting;
+        let setting = |mask: &str| keep || setting(mask);
         match crate::gline::reconcile(ctx, store, setting).await {
             Ok(r) if r == crate::gline::Reconciled::default() => {}
             Ok(r) => {
@@ -411,6 +414,66 @@ impl crate::CControl {
             }
             Err(e) => {
                 let text = format!("[Resync] reconciling the G-line table failed: {e}");
+                ctx.log_event(tracing::Level::WARN, None, &text);
+            }
+        }
+    }
+}
+
+impl crate::CControl {
+    /// GNUWorld's `BurstGlines` (ccontrol.cc:685-697): on the `Ready` of a link, sends every stored G-line that has
+    /// not expired again, paced as the channel G-lines are. A G-line the network already holds active is left alone,
+    /// so nothing the network has is changed; one it lacks is set again with its stored reason and expiry.
+    pub(crate) async fn burst_glines(&mut self, ctx: &Ctx) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        let rows = match store.glines().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                let text = format!("[Burst] reading the G-line table failed: {e}");
+                ctx.log_event(tracing::Level::WARN, None, &text);
+                return;
+            }
+        };
+        let now = i64::try_from(rustworld_util::time::now_unix_ms()).unwrap_or(i64::MAX);
+        let net = ctx.net();
+        let actions: Vec<Action> = rows
+            .into_iter()
+            .filter(|g| g.expires_at.is_none_or(|at| at > now))
+            .filter(|g| !net.gline(&g.mask).is_some_and(|n| n.active))
+            .map(|g| {
+                let expire_ms = g.expires_at.unwrap_or_else(|| {
+                    let perm = i64::try_from(crate::gline::PERM_SECS * 1000).unwrap_or(i64::MAX);
+                    now.saturating_add(perm)
+                });
+                Action::Gline {
+                    source: rustworld_mesh::Source::Server,
+                    mask: g.mask,
+                    reason: g.reason,
+                    expire_ms: u64::try_from(expire_ms).unwrap_or(0),
+                    lifetime_ms: None,
+                    active: Some(true),
+                }
+            })
+            .collect();
+        if actions.is_empty() {
+            return;
+        }
+        let count = actions.len();
+        let settings = store.settings();
+        match ctx.submit_paced(
+            actions,
+            settings.gline_burst_count,
+            settings.gline_burst_interval,
+        ) {
+            Ok(_) => {
+                let text =
+                    format!("[Burst] sending {count} stored G-lines the network does not hold");
+                ctx.log_event(tracing::Level::INFO, None, &text);
+            }
+            Err(e) => {
+                let text = format!("[Burst] sending the stored G-lines failed: {e}");
                 ctx.log_event(tracing::Level::WARN, None, &text);
             }
         }

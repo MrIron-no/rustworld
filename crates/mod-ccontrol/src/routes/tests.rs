@@ -559,7 +559,7 @@ async fn a_gline_delete_removes_it_from_the_network_and_the_table() {
     // Refused by REMGLINE's checks, with its answers.
     let (status, body) = api.call(Method::DELETE, "/glines/*@*", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(error(&body), "Please use REMSGLINE to remove this gline");
+    assert_eq!(error(&body), "Please use REMSGLINE to remove a this gline");
     let (status, body) = api.call(Method::DELETE, "/glines/%23chan", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -578,7 +578,7 @@ async fn a_gline_delete_removes_it_from_the_network_and_the_table() {
             "ok".to_owned()
         )
     );
-    assert_eq!(audits[2].3, "Please use REMSGLINE to remove this gline");
+    assert_eq!(audits[2].3, "Please use REMSGLINE to remove a this gline");
 }
 
 #[tokio::test]
@@ -769,7 +769,7 @@ async fn the_api_and_the_limits_commands_share_one_group_name_rule() {
         api.f
             .notices(1, &format!("LIMITS addisp {long} 5 24"))
             .await,
-        ["Isp name cannot exceed 32 characters"]
+        ["Isp name cannot exceeed 32 characters"]
     );
     assert!(api.f.store().limit_group_by_name(&long).is_none());
 }

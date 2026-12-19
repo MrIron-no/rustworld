@@ -43,6 +43,8 @@ struct RawConfig {
     limitschan: String,
     #[serde(default)]
     database: Option<String>,
+    #[serde(default = "default_operchanreason")]
+    operchanreason: String,
     #[serde(default = "default_announce_nick")]
     announce_nick: String,
     #[serde(default = "default_gline")]
@@ -84,6 +86,10 @@ fn default_umodes() -> String {
 
 fn default_oper_channel_modes() -> String {
     "+isn".to_owned()
+}
+
+fn default_operchanreason() -> String {
+    "This is now an IRC Operator only channel".to_owned()
 }
 
 fn default_announce_nick() -> String {
@@ -129,12 +135,15 @@ pub struct Config {
     /// Channel modes the pseudo-user burst-joins the oper channels with, opped (GNUWorld's `operchanmodes`, its
     /// example's `+isn` by default): `+` and channel flags, no key or limit.
     pub oper_channel_modes: String,
-    /// The log channel; one of `channels`. The module declares it as a log channel for its records (`module::<instance>`
-    /// and below, except the limits reports).
+    /// The log channel, added to `channels` when it is not one of them (ccontrol.cc:206-211). The module declares it
+    /// as a log channel for its records (`module::<instance>` and below, except the limits reports).
     pub msgchan: String,
-    /// Channel for connection-limit refusal reports (log target `module::<instance>::limits`); one of `channels`, or
-    /// empty to turn them off. The module declares it as a log channel for those reports.
+    /// Channel for connection-limit refusal reports (log target `module::<instance>::limits`), added to `channels`
+    /// when it is not one of them; empty to turn them off. The module declares it as a log channel for those reports.
     pub limitschan: String,
+    /// GNUWorld's `operchanreason`, the reason for kicking a non-oper from an oper channel. As in GNUWorld, whose only
+    /// user of it (`addOperChan`) no command reaches (ccontrol.cc:290-320), nobody is kicked with it.
+    pub operchanreason: String,
     /// Old key: the name of a `[database.*]` pool listed in the old `databases` key of the instance's entry. The
     /// module's database now goes in the reserved `[core]` table of its file; without this key the module uses that.
     pub database: Option<String>,
@@ -257,10 +266,10 @@ impl Config {
                 ),
             ));
         }
-        if !raw.channels.iter().any(|c| casefold_eq(c, &raw.msgchan)) {
+        if !valid_channel(&raw.msgchan) {
             return Err(invalid(
                 "msgchan",
-                format!("{:?} must be one of `channels`", raw.msgchan),
+                format!("not a channel name: {:?}", raw.msgchan),
             ));
         }
         if !raw.limitschan.is_empty() && !valid_channel(&raw.limitschan) {
@@ -269,13 +278,12 @@ impl Config {
                 format!("not a channel name: {:?}", raw.limitschan),
             ));
         }
-        if !raw.limitschan.is_empty()
-            && !raw.channels.iter().any(|c| casefold_eq(c, &raw.limitschan))
-        {
-            return Err(invalid(
-                "limitschan",
-                format!("{:?} must be one of `channels`", raw.limitschan),
-            ));
+        // ccontrol.cc:196-211: limitschan, then msgchan, are added to the oper channels when they are not in them.
+        let mut channels = raw.channels;
+        for extra in [&raw.limitschan, &raw.msgchan] {
+            if !extra.is_empty() && !channels.iter().any(|c| casefold_eq(c, extra)) {
+                channels.push(extra.clone());
+            }
         }
         if raw.database.as_deref() == Some("") {
             return Err(invalid("database", "must name a database pool"));
@@ -326,8 +334,9 @@ impl Config {
             host: raw.host,
             realname: raw.realname,
             umodes: raw.umodes,
-            channels: raw.channels,
+            channels,
             oper_channel_modes: raw.oper_channel_modes,
+            operchanreason: raw.operchanreason,
             msgchan: raw.msgchan,
             limitschan: raw.limitschan,
             database: raw.database,
@@ -519,14 +528,18 @@ bootstrap_coder = { account = "Alice", id = 42 }
         assert!(msg.contains("database"), "{msg}");
     }
 
+    /// ccontrol.cc:196-211: msgchan is added to the oper channels when it is not one of them.
     #[test]
-    fn msgchan_must_be_in_channels() {
-        let msg = config_error(&replaced("msgchan", "msgchan = \"#elsewhere\""));
-        assert!(msg.contains("msgchan"), "{msg}");
+    fn msgchan_is_added_to_the_channels() {
+        let cfg = parse(&replaced("msgchan", "msgchan = \"#elsewhere\"")).unwrap();
+        assert_eq!(cfg.channels, ["#opers", "#elsewhere"]);
         // Channel names compare case-insensitively (rfc1459).
         let cfg = parse(&replaced("msgchan", "msgchan = \"#OPERS\"")).unwrap();
         assert_eq!(cfg.msgchan, "#OPERS");
-        let msg = config_error(&replaced("channels", "channels = []"));
+        assert_eq!(cfg.channels, ["#opers"]);
+        let cfg = parse(&replaced("channels", "channels = []")).unwrap();
+        assert_eq!(cfg.channels, ["#opers"]);
+        let msg = config_error(&replaced("msgchan", "msgchan = \"opers\""));
         assert!(msg.contains("msgchan"), "{msg}");
     }
 
@@ -564,20 +577,17 @@ bootstrap_coder = { account = "Alice", id = 42 }
         }
     }
 
+    /// ccontrol.cc:196-204: limitschan is added to the oper channels when it is not one of them.
     #[test]
-    fn limitschan_is_empty_or_one_of_channels() {
+    fn limitschan_is_added_to_the_channels() {
         let msg = config_error(&with("limitschan = \"limits\""));
         assert!(msg.contains("limitschan"), "{msg}");
-        let msg = config_error(&with("limitschan = \"#limits\""));
-        assert!(msg.contains("limitschan"), "{msg}");
-        assert!(msg.contains("must be one of `channels`"), "{msg}");
+        let cfg = parse(&with("limitschan = \"#limits\"")).unwrap();
+        assert_eq!(cfg.channels, ["#opers", "#limits"]);
         let both = replaced("channels", "channels = [\"#opers\", \"#Limits\"]");
-        assert_eq!(
-            parse(&format!("{both}\nlimitschan = \"#limits\""))
-                .unwrap()
-                .limitschan,
-            "#limits"
-        );
+        let cfg = parse(&format!("{both}\nlimitschan = \"#limits\"")).unwrap();
+        assert_eq!(cfg.limitschan, "#limits");
+        assert_eq!(cfg.channels, ["#opers", "#Limits"]);
         assert_eq!(parse(&with("limitschan = \"\"")).unwrap().limitschan, "");
     }
 

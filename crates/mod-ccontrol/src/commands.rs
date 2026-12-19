@@ -1,5 +1,6 @@
 //! Command dispatch: every private message to the pseudo-user passes the [`Gate`](crate::access::Gate), and a command
-//! that passes is audited, logged to the module's log target (which feeds `msgchan`) and run by its [`Handler`].
+//! that passes is audited (GNUWorld's command log) and run by its [`Handler`], which logs GNUWorld's own msgchan lines
+//! for the command ([`CommandCtx::chan_log`]).
 //!
 //! Replies go to the sender one line at a time, as NOTICEs when the oper's `use_notice` flag is set and as PRIVMSGs
 //! otherwise; over-long lines are split. Every command of [`COMMANDS`] has a handler in the [`registry`].
@@ -9,12 +10,15 @@ use std::collections::BTreeMap;
 use rustworld_core::{AuditRecord, BoxFuture, Ctx};
 use rustworld_mesh::{Action, InboundMessage, InboundTarget, MsgTarget, Source, State, User};
 use rustworld_util::command::Tokens;
-use rustworld_util::text::{columns, split_lines};
+use rustworld_util::text::split_lines;
 use rustworld_util::time::now_unix_ms;
 use tracing::Level;
 
 use crate::CControl;
-use crate::access::{COMMANDS, CommandInfo, GateResult, current_name, has_right, resolve, usage};
+use crate::access::{
+    COMMANDS, CommandInfo, GateResult, command_info, current_name, has_right, resolve_for_message,
+    usage,
+};
 use crate::checks::SharedChecks;
 use crate::cmd_changline::{self, ChannelGlineExceptions, PendingGlines};
 use crate::cmd_channel;
@@ -80,6 +84,18 @@ impl CommandCtx<'_> {
     /// spacing kept; `None` past the last argument. Suits a free-text last argument such as a reason.
     pub fn rest(&self, i: usize) -> Option<&str> {
         self.line.rest(i + 1)
+    }
+
+    /// Logs `text` to the msgchan (and so to the opers with `get_logs`), as GNUWorld's `MsgChanLog`
+    /// (ccontrol.cc:2639-2666).
+    pub fn chan_log(&self, text: &str) {
+        chan_log(self.ctx, text);
+    }
+
+    /// Logs GNUWorld's usual first msgchan line of a command, `<NAME> <arguments>` (`"NAME %s",
+    /// st.assemble(1)`): the canonical name and the arguments joined by single spaces.
+    pub fn chan_log_command(&self) {
+        self.chan_log(&format!("{} {}", self.command.name, self.args.join(" ")));
     }
 
     /// The usage reply of the running command, under the name it answers to (see [`usage`]).
@@ -149,6 +165,7 @@ pub fn registry() -> BTreeMap<&'static str, Handler> {
     handlers.insert("SCAN", cmd_info::scan_command);
     handlers.insert("CHANINFO", cmd_info::chaninfo_command);
     handlers.insert("LIST", cmd_info::list_command);
+    handlers.insert("TRANSLATE", cmd_info::translate_command);
     handlers.insert("MAXUSERS", cmd_info::maxusers_command);
     handlers.insert("STATUS", cmd_info::status_command);
     handlers.insert("LASTCOM", cmd_info::lastcom_command);
@@ -239,7 +256,7 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
                 .text
                 .split_whitespace()
                 .next()
-                .and_then(|w| crate::access::resolve(w, store.snapshot()))
+                .and_then(|w| crate::access::resolve_for_message(w, store.snapshot()))
                 .map_or("unknown", |c| c.name);
             crate::metrics::command(ctx, name, "refused");
             let notice = sender_oper(store, net, msg).is_none_or(|o| o.use_notice);
@@ -255,6 +272,10 @@ pub async fn dispatch(module: &mut CControl, ctx: &Ctx, msg: &InboundMessage, ne
             // Logged like a command that runs, before the usage is answered, as GNUWorld does.
             if !no_log {
                 record(ctx, msg, net, &oper, command, &args);
+            }
+            // ANNOUNCE logs its msgchan line before it checks its arguments (ANNOUNCECommand.cc:42-46).
+            if command.name == "ANNOUNCE" {
+                chan_log(ctx, &format!("ANNOUNCE {}", args.join(" ")));
             }
             let text = usage(command, store.snapshot());
             crate::metrics::command(ctx, command.name, "refused");
@@ -343,7 +364,14 @@ fn user_oper<'s>(store: &'s Store, user: &User) -> Option<&'s Oper> {
     store.snapshot().oper_of(user)
 }
 
-/// Writes the audit record of a command about to run and logs it to the module's log target.
+/// Logs `text` to the module's main log target, which feeds the msgchan and the opers with `get_logs` (GNUWorld's
+/// `MsgChanLog`).
+pub fn chan_log(ctx: &Ctx, text: &str) {
+    ctx.log_event(Level::INFO, None, text);
+}
+
+/// Writes the audit record of a command about to run (GNUWorld's `DailyLog`, ccontrol.cc:851-869). The msgchan line is
+/// the command's own (GNUWorld's per-command `MsgChanLog`), logged by its handler.
 fn record(
     ctx: &Ctx,
     msg: &InboundMessage,
@@ -352,16 +380,11 @@ fn record(
     command: &CommandInfo,
     args: &[String],
 ) {
-    let (nick, actor) = match net.users.get(&msg.from) {
-        Some(u) => (
-            u.nick.as_str(),
-            format!("{}!{}@{}", u.nick, u.ident, u.host),
-        ),
-        None => (msg.from_nick.as_str(), msg.from_nick.clone()),
+    let actor = match net.users.get(&msg.from) {
+        Some(u) => format!("{}!{}@{}", u.nick, u.ident, u.host),
+        None => msg.from_nick.clone(),
     };
     let args = args.join(" ");
-    let line = format!("{} ({nick}) {} {args}", oper.account, command.name);
-    ctx.log_event(Level::INFO, None, line.trim_end());
     crate::metrics::audit_record(ctx);
     ctx.audit(AuditRecord {
         actor_account: Some(oper.account.clone()),
@@ -373,12 +396,12 @@ fn record(
 }
 
 /// Copies `text`, a line the module logged to its main log target (which feeds the msgchan), to every user on `net`
-/// whose services account belongs to an oper with `get_logs` that is not suspended at `now`, from the pseudo-user, as
+/// whose services account belongs to an oper with `get_logs`, suspended or not, from the pseudo-user, as
 /// GNUWorld copies its msgchan lines to such opers (the oper who caused the line included). Each copy is a NOTICE or a
 /// PRIVMSG by the oper's `use_notice`. The number of copies is bounded by the number of opers' clients.
 ///
 /// A copy that cannot be sent is not logged: that log line would be copied in turn.
-pub(crate) fn copy_log(ctx: &Ctx, store: &Store, net: &State, text: &str, now: i64) {
+pub(crate) fn copy_log(ctx: &Ctx, store: &Store, net: &State, text: &str) {
     let Some(me) = ctx.my_pseudo() else {
         return;
     };
@@ -386,7 +409,8 @@ pub(crate) fn copy_log(ctx: &Ctx, store: &Store, net: &State, text: &str, now: i
         let Some(oper) = user_oper(store, user) else {
             continue;
         };
-        if !oper.get_logs || crate::access::suspended(oper, now) {
+        // ccontrol.cc:2654-2664: every oper with GetLogs, suspended or not.
+        if !oper.get_logs {
             continue;
         }
         let target = MsgTarget::User(session);
@@ -395,6 +419,27 @@ pub(crate) fn copy_log(ctx: &Ctx, store: &Store, net: &State, text: &str, now: i
         } else {
             ctx.privmsg(Source::Pseudo(me), target, text)
         };
+    }
+}
+
+/// Sends `text` to the client `session` from the pseudo-user, as a NOTICE or, for an oper who takes PRIVMSGs, a
+/// PRIVMSG (GNUWorld's `ccontrol::Notice` to another client). A failure is logged.
+pub(crate) fn tell(ctx: &Ctx, session: rustworld_mesh::SessionId, notice: bool, text: &str) {
+    let Some(me) = ctx.my_pseudo() else {
+        return;
+    };
+    let target = MsgTarget::User(session);
+    let sent = if notice {
+        ctx.notice(Source::Pseudo(me), target, text)
+    } else {
+        ctx.privmsg(Source::Pseudo(me), target, text)
+    };
+    if let Err(e) = sent {
+        ctx.log_event(
+            Level::WARN,
+            None,
+            &format!("notice to a client failed: {e}"),
+        );
     }
 }
 
@@ -433,8 +478,8 @@ pub fn send_lines(ctx: &Ctx, msg: &InboundMessage, notice: bool, lines: Reply) {
     }
 }
 
-/// Command names per line in the HELP list.
-const HELP_COLUMNS: usize = 6;
+/// A HELP list line is sent once it is longer than this (HELPCommand.cc:63).
+const HELP_LINE_MIN: usize = 80;
 
 /// HELP [command [subcommand]]: the commands the oper may use, or the help of one command.
 fn help_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
@@ -442,38 +487,50 @@ fn help_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move { lines })
 }
 
-/// The reply to HELP with `args` from `oper`, the pseudo-user being `nick`.
+/// The reply to HELP with `args` from `oper`, the pseudo-user being `nick`, as HELPCommand.cc:41-87 gives it: the
+/// banner, then either the commands the oper holds the right to (disabled ones too), in the order of GNUWorld's
+/// command map (by canonical name) under the names they answer to, each followed by a space, a line sent once it is
+/// longer than 80 characters; or the help of one command.
 fn help_reply(oper: &Oper, store: &Store, nick: &str, args: &[String]) -> Reply {
     let snapshot = store.snapshot();
+    let mut lines = vec![format!(
+        "--- Help Menu for {nick} --- (Showing commands which are available for you)"
+    )];
     let Some(word) = args.first() else {
-        // Under the names the commands answer to.
-        let mut names: Vec<&str> = COMMANDS
-            .iter()
-            .filter(|c| !snapshot.commands.get(c.name).is_some_and(|s| s.disabled))
+        let mut by_key: Vec<&CommandInfo> = COMMANDS.iter().collect();
+        by_key.sort_by_key(|c| c.name);
+        let mut show = String::new();
+        for c in by_key
+            .into_iter()
             .filter(|c| has_right(oper, c.name, snapshot))
-            .map(|c| current_name(c, snapshot))
-            .collect();
-        names.sort_unstable();
-        let rows: Vec<Vec<String>> = names
-            .chunks(HELP_COLUMNS)
-            .map(|row| row.iter().map(|n| (*n).to_owned()).collect())
-            .collect();
-        let mut lines = vec![format!(
-            "--- Help Menu for {nick} --- (Showing commands which are available for you)"
-        )];
-        lines.extend(columns(&rows));
+        {
+            show.push_str(current_name(c, snapshot));
+            show.push(' ');
+            if show.len() > HELP_LINE_MIN {
+                lines.push(std::mem::take(&mut show));
+            }
+        }
+        if !show.is_empty() {
+            lines.push(show);
+        }
         lines.push("End of command list".to_owned());
         return lines;
     };
-    let name = resolve(word, snapshot).map_or(word.as_str(), |c| c.name);
+    // HELPCommand.cc:74-84: the command map is searched for the word in upper case; the help table for the word as
+    // typed, which holds the help of the canonical names.
+    let Some(command) = resolve_for_message(word, snapshot) else {
+        lines.push("Command not found".to_owned());
+        return lines;
+    };
     let sub = args.get(1).map(String::as_str);
-    help::help_lines(name, sub, nick).unwrap_or_else(|| {
-        let topic = match sub {
-            Some(s) => format!("{} {}", word.to_ascii_uppercase(), s.to_ascii_uppercase()),
-            None => word.to_ascii_uppercase(),
-        };
-        vec![format!("There is no help for {topic}")]
-    })
+    let help = command_info(word)
+        .filter(|c| c.name == command.name)
+        .and_then(|c| help::help_lines(c.name, sub, nick));
+    match help {
+        Some(help) => lines.extend(help),
+        None => lines.push(format!("Couldn't find help for {word}")),
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -1001,7 +1058,7 @@ msgchan = "#opers"
             f.take_logs().1,
             [
                 "Added carol!c@c.example to my ignore list",
-                "[FLOOD MESSAGE: carol has been ignored]"
+                "[FLOOD MESSAGE: carol has been ignored"
             ]
         );
     }
@@ -1105,10 +1162,11 @@ msgchan = "#opers"
             .update_oper("bob", &suspend, "test", 0)
             .await
             .unwrap();
+        // ccontrol.cc:2654-2664: a suspended oper with GetLogs still gets the copy.
         f.deliver(record("module::ccontrol", tracing::Level::INFO, "line two"))
             .await;
         assert!(f.replies(1).await.is_empty());
-        assert!(f.sent().0.is_empty());
+        assert_eq!(f.sent().0.len(), 1);
     }
 
     #[tokio::test]
@@ -1131,8 +1189,9 @@ msgchan = "#opers"
             f.notices(1, "lastcom  5").await,
             ["The audit log is not configured"]
         );
+        // The msgchan line is LASTCOM's own (LASTCOMCommand.cc:49), not the command line.
         let (audit, log) = f.take_logs();
-        assert_eq!(log, ["alice (alice) LASTCOM 5"]);
+        assert_eq!(log, ["LASTCOM"]);
         assert_eq!(audit.len(), 1, "{audit:?}");
         assert_eq!(audit[0]["actor_account"], "alice");
         assert_eq!(audit[0]["actor"], "alice!a@a.example");
@@ -1140,10 +1199,10 @@ msgchan = "#opers"
         assert_eq!(audit[0]["args"], "5");
         assert!(!audit[0].contains_key("outcome"));
 
-        // Without arguments the log line has no trailing space.
+        // MAXUSERS logs nothing to the msgchan, as GNUWorld's MAXUSERSCommand.cc; it is audited.
         f.notices(1, "MAXUSERS").await;
         let (audit, log) = f.take_logs();
-        assert_eq!(log, ["alice (alice) MAXUSERS"]);
+        assert!(log.is_empty(), "{log:?}");
         assert_eq!(audit[0]["args"], "");
     }
 
@@ -1160,8 +1219,9 @@ msgchan = "#opers"
             f.notices(1, "GLINE x").await,
             ["Usage:  GLINE <user@host|nick> [duration] <reason>"]
         );
+        // GLINECommand.cc logs only once the G-line is set: nothing on the msgchan.
         let (audit, log) = f.take_logs();
-        assert_eq!(log, ["alice (alice) GLINE x"]);
+        assert!(log.is_empty(), "{log:?}");
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0]["command"], "GLINE");
         assert_eq!(audit[0]["args"], "x");
@@ -1229,13 +1289,19 @@ msgchan = "#opers"
 
         let alice = f.notices(1, "HELP").await;
         assert_eq!(words(&alice).len(), COMMANDS.len());
-        // A disabled command is left out.
+        // HELPCommand.cc:58-69: in the command map's order, each name followed by a space, a line sent once it is
+        // longer than 80 characters; disabled commands are listed too.
+        assert!(alice[1].len() > 80 && alice[1].ends_with(' '), "{alice:?}");
+        assert!(
+            alice[1].starts_with("ADDCOMMAND ADDSERVER ADDUSER "),
+            "{alice:?}"
+        );
         f.notices(1, "COMMANDS -ds GLINE").await;
-        assert!(!words(&f.notices(1, "HELP").await).contains("GLINE"));
+        assert!(words(&f.notices(1, "HELP").await).contains("GLINE"));
         // HELP is not logged.
         let (audit, log) = f.take_logs();
         assert_eq!(audit.len(), 1);
-        assert_eq!(log, ["alice (alice) COMMANDS -ds GLINE"]);
+        assert_eq!(log, ["COMMANDS -ds GLINE"]);
         // A renamed command is listed under its new name.
         f.notices(1, "COMMANDS -na KICK BOOT").await;
         let alice = words(&f.notices(1, "HELP").await);
@@ -1247,29 +1313,33 @@ msgchan = "#opers"
         let Some(mut f) = Fixture::new("help_for_a_command").await else {
             return;
         };
+        // HELPCommand.cc:47-84: the banner first, always.
+        let banner = "--- Help Menu for uworld --- (Showing commands which are available for you)";
         let lines = f.notices(1, "help gline").await;
-        assert_eq!(lines[0], "****** GLINE COMMAND ******");
+        assert_eq!(lines[0], banner);
+        assert_eq!(lines[1], "****** GLINE COMMAND ******");
         assert_eq!(
-            lines[2],
+            lines[3],
             "Syntax: /msg uworld gline <user@host|nick> [duration] <reason>"
         );
         assert_eq!(
-            f.notices(1, "HELP list channels").await[0],
+            f.notices(1, "HELP list channels").await[1],
             "****** LIST CHANNELS COMMAND ******"
         );
         assert_eq!(
             f.notices(1, "HELP nosuch").await,
-            ["There is no help for NOSUCH"]
+            [banner, "Command not found"]
         );
+        // ccontrol.cc:2368-2392: the word as typed.
         assert_eq!(
             f.notices(1, "HELP list bogus").await,
-            ["There is no help for LIST BOGUS"]
+            [banner, "Couldn't find help for list"]
         );
-        // An alias finds the command's help.
+        // An alias runs the command, but the help table knows the canonical name only.
         f.notices(1, "COMMANDS -na GLINE GL").await;
         assert_eq!(
-            f.notices(1, "HELP gl").await[0],
-            "****** GLINE COMMAND ******"
+            f.notices(1, "HELP gl").await,
+            [banner, "Couldn't find help for gl"]
         );
     }
 }

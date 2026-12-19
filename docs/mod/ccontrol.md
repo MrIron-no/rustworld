@@ -58,15 +58,13 @@ Everything about the instance is in its own file, `modules/ccontrol.toml`; `rust
    rate = { lines = 5, per_secs = 2, burst = 10 }
    ```
 
-   **Both channels carry sensitive data**: the msgchan gets the oper command log (who ran which command, with its
-   arguments) and the limitschan connection reports with client IP addresses. mod.ccontrol sets both channels `+ns`
-   (secret, no outside messages, other modes kept) and kicks anyone who is in them without being an IRC operator: on
-   joining, when the pseudo-user arrives, and on `Ready` and `Resync`. Network services (`+k`) and this member's own
-   pseudo-users stay. A channel being cleared is kicked in paced batches (5 kicks per second). Because only the
-   member's server can tell its own pseudo-users apart, nobody is kicked until the network config names this member
-   (a WARN says so once); `[member] name` must match the config's entry. This needs the `channel.mode` and
-   `channel.kick` scopes. Keep `[core.log] level` at `info` or less verbose (`warn`), never `debug` or `trace`: debug
-   records carry more detail than the channels are meant to show.
+   **Both channels carry sensitive data**: the msgchan gets GNUWorld's per-command lines (`GLINE <mask> <reason>`,
+   `MODUSER <account>`, ...) and the limitschan connection reports with client IP addresses. As in GNUWorld, `msgchan`
+   and `limitschan` are added to `channels` when they are not in it, and the pseudo-user burst-joins them opped with
+   `oper_channel_modes` (default `+isn`): it sets no other mode and kicks nobody (GNUWorld's only kicking path,
+   `addOperChan`, is reached by no command). Keep the channels' modes in `oper_channel_modes`. `operchanreason` is
+   GNUWorld's key, kept for its configs; nothing uses it. Keep `[core.log] level` at `info` or less verbose (`warn`),
+   never `debug` or `trace`: debug records carry more detail than the channels are meant to show.
 
    An older config posted these channels with two `[[logging.sink]]` tables (`kind = "irc"`, `via = "ccontrol"`). They
    still work (each posts its channel instead of the module), with a warning at start and from `check-config`: remove
@@ -85,7 +83,7 @@ Everything about the instance is in its own file, `modules/ccontrol.toml`; `rust
    is the account's ircu2 `acc_id`: X's user ID on a network whose accounts are X's. The key does nothing once an oper
    has an ID; remove it after the first start. Importing from GNUWorld (below) makes it unnecessary.
 
-mod.ccontrol has core control: CODERs can stop the whole daemon with SHUTDOWN, and use REHASH and STATUS.
+mod.ccontrol has core control: CODERs can stop the whole daemon with SHUTDOWN.
 
 No setting is applied live: `reload-config` refuses a changed file; reload (unload and load) the instance instead.
 
@@ -141,8 +139,7 @@ any command, even one it was denied. Managing opers follows GNUWorld:
   or above.
 
 An IRC operator who joins one of the oper channels is opped there. Replies are NOTICEs when the oper's `use_notice`
-flag is set (`MODUSER -mt n`), PRIVMSGs otherwise. Users of RustWorld's own member may stay in an oper channel, except
-the users of a module's user pool (mod.cloner's clones): they are kicked like anyone else who is not an IRC operator.
+flag is set (`MODUSER -mt n`), PRIVMSGs otherwise.
 
 ### ADDUSER of an offline account
 
@@ -250,8 +247,10 @@ counted on (`LIMITS addisp isp 10 64`; `chccidr` sets the IPv4 and IPv6 prefixes
   and the network state, and never queues it behind a command, the API or maintenance, so a slow database cannot make
   clients wait out ircu3's check timeout. A client over the **connection** limit of any active group it is held to is
   refused with `Connection limit exceeded from <ip>` and the `url_excessive_conn` text, `nogline` or not (as in
-  GNUWorld, `nogline` only stops the automatic G-lines). Counts are recomputed from the network state plus checks
-  still pending, never kept as counters.
+  GNUWorld, `nogline` only stops the automatic G-lines). Counts are recomputed from the connected users of the network
+  state, never kept as counters; as in GNUWorld, whose check client is dropped once answered, checks still being
+  answered do not count, and the first client of a counting block passes whatever the limit (0 included). Idents are
+  compared exactly, as GNUWorld's ident map keys are.
 - **Service addresses are not clients.** A check or connect from an unspecified address (`0.0.0.0`, `::`, which
   GNUWorld's services carry) or a loopback one (`127.0.0.0/8`, `::1`) is never held to the limits or G-lined.
   Loopback is the address every RustWorld member gives a pseudo-user or clone without one of its own: several members
@@ -266,15 +265,13 @@ counted on (`LIMITS addisp isp 10 64`; `chccidr` sets the IPv4 and IPv6 prefixes
   `checks_failed_open` of the module in `rustworld ctl status` ([Core endpoints](../api.md#core-endpoints)). A rising count means
   clients are getting in unchecked.
 - **After connect.** A client that got in over a limit (a failed-open check, or an ident excess, which never
-  refuses) has its block G-lined automatically for `CClonesGTime` (which `-GTime` sets too): `*@<block>` for too
-  many connections, `<ident>@<block>` for too many with one ident. Only a client that connected within the last
-  minute is G-lined; after a split heals, older users are reported instead. The connect time comes from the user's
-  server, so the minute is measured across clocks: a server up to 5 seconds behind or ahead of this member still has
-  its new users G-lined, and a connect time further in the future is not taken as new. A group with `nogline` only
-  reports. Each automatic G-line carries a tracking id (its reason ends ` - ID: <id>`) and is stored in the G-line
-  table at once, set by the pseudo-user's nick, and recorded in the audit log as `AUTOGLINE` (GNUWorld's command
-  log); LASTCOM shows it. A reason too long for the network with the id is cut to fit; the id is kept whole. The row is
-  kept by a `Resync` for 15 s after it is stored, while the network may not show the G-line yet.
+  refuses) has its whole clone prefix G-lined automatically for `CClonesGTime`, for every limit exceeded, as GNUWorld's
+  `handleNewClient`: `*@<prefix>` for too many connections, `<ident>@<prefix>` for too many with one ident (a group
+  with `is_group`: each of its netblocks). `-GTime` does not change that length (GNUWorld's `maxGlineLen` only seeds
+  `CClonesGTime`). A group with `nogline` only reports. Each automatic G-line carries a tracking id (its reason ends
+  ` - ID: <id>`) and is stored in the G-line table at once, set by the pseudo-user's nick, and recorded in the audit
+  log as `AUTOGLINE` (GNUWorld's command log); LASTCOM shows it. The row is kept by a `Resync` for 15 s after it is
+  stored, while the network may not show the G-line yet.
 - **Unidented clients** (ident starting with `~`) of a group with `glunidented` are **reported only**, never refused
   or G-lined. GNUWorld meant to G-line them, but its connection-count comparison overwrote that decision and an
   unidented entry never fails it; the flag keeps that observed behaviour so existing tables mean the same here.
@@ -282,8 +279,7 @@ counted on (`LIMITS addisp isp 10 64`; `chccidr` sets the IPv4 and IPv6 prefixes
   group with `nogline` does not report its unidented clients either.
 - **Reports.** Refused registrations (`R(i)`, `R(u)`, `R(d)` lines) go to the log target `module::<instance>::limits`
   (the limitschan) every time. The excesses reported after connect instead of being G-lined (`Excessive connections
-  ... (will _NOT_ GLINE)` for a `nogline` group's or a user that is not a new connection, unidented clients, blocks too
-  wide to G-line) go to the main log target `module::<instance>` (the msgchan), as GNUWorld sends them to its message
+  ... (will _NOT_ GLINE)` for a `nogline` group's, unidented clients) go to the main log target `module::<instance>` (the msgchan), as GNUWorld sends them to its message
   channel. They are throttled to one per limit group and mask per `excess_report_interval` (default 8 hours, as
   GNUWorld), unless the count grew by 100 since the last one (unidented reports carry no count, so only the interval
   applies).
@@ -390,10 +386,12 @@ logged to the msgchan unless an oper marked it `-nl`.
 Channel actions, G-lines, jupes and kicks come from the member's server or from the pseudo-user, as in GNUWorld
 ([Who makes the change](#who-makes-the-change)); either way the pseudo-user needs no ops. Each
 reply says what was done once the network confirms it, and what went wrong when it refuses or does not answer in
-3 s. A channel name longer than 200 characters is refused with GNUWorld's `Channel name can't be more than 200
-characters` (MODE: `Channel can't be more than 200 characters`; CLEARCHAN ends it with a period). A channel on the
-NOMODE list refuses MODE, OP, DEOP, MODERATE, UNMODERATE, KICK, REOP and CLEARCHAN. Users with
-`+k` (network services) are never kicked, deopped or G-lined.
+3 s. A channel name longer than 300 characters (GNUWorld's `channel::MaxName`) gets GNUWorld's `Channel name can't be
+more than 300 characters` (MODE: `Channel can't be more than 300 characters`; CLEARCHAN ends it with a period; MODE,
+UNMODERATE and KICK go on after it, as GNUWorld's do). Channels are looked up as typed; only KICK adds a missing `#`.
+A channel on the NOMODE list refuses MODE, OP, DEOP, MODERATE, UNMODERATE, KICK, REOP and CLEARCHAN. MODE passes its
+mode string to the network as given. Users with `+k` (network services) are never kicked, deopped or G-lined;
+CLEARCHAN `-d` tells the other services `OPERPART <channel>`.
 
 ## Who makes the change
 
@@ -408,8 +406,7 @@ Each act comes from where GNUWorld's ccontrol makes it:
 | CLEARCHAN `-d`: the kicks | the pseudo-user |
 | CLEARCHAN `-d`: `+i`; CLEARCHAN's modes | the member's server |
 | opping an IRC operator who joins an oper channel | the pseudo-user (`MODE +o`) |
-| kicking a non-operator from an oper channel | the pseudo-user |
-| the oper channels' `+ns` | the member's server |
+| CLEARCHAN `-d`: `OPERPART <channel>` to the other services | the pseudo-user (a PRIVMSG) |
 | MODE, OP, DEOP, MODERATE, UNMODERATE, REOP, TOPIC | the member's server |
 | G-lines, jupes, remote oper (auto_op) | the member's server |
 
@@ -441,8 +438,8 @@ scopes = [
     "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
     "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
     "channel.invite",     # ccontrol: INVITE
-    "channel.kick",       # ccontrol: KICK, CLEARCHAN -d and the oper channels' kicks
-    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE, the oper channels' +ns and opping IRC operators there
+    "channel.kick",       # ccontrol: KICK and CLEARCHAN -d
+    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
     "channel.opmode",     # ccontrol: REOP
     "channel.topic",      # ccontrol: TOPIC by the server
     "gline",              # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
@@ -473,8 +470,7 @@ on_unreachable = "accept"
 ```
 
 - `scopes`: each line names the commands that need it, whether the act comes from the member's server or the
-  pseudo-user ([Who makes the change](#who-makes-the-change)); `channel.mode` and `channel.kick` also keep the oper
-  channels for IRC operators only. `channel.burst` puts the pseudo-user into its oper channels opped with
+  pseudo-user ([Who makes the change](#who-makes-the-change)). `channel.burst` puts the pseudo-user into its oper channels opped with
   `oper_channel_modes`, as GNUWorld's ccontrol bursts its bot in; without it the channels are joined plainly and the
   pseudo-user is not opped.
 - `pseudo` and `nicks = ["A", "UWorld"]`: the pseudo-user (`nick`) and ANNOUNCE's temporary user (`announce_nick`).
@@ -495,24 +491,37 @@ on_unreachable = "accept"
 
 ## Differences from GNUWorld
 
+Only these, each decided by the user; everything else follows GNUWorld's code and texts (see
+`specs/ccontrol-parity-ledger-1.md` and `-2.md`).
+
 - **Account-only authentication.** There is no LOGIN, NEWPASS or password, and no host masks: the services account and
   its account ID are the identity ([Access and levels](#access-and-levels)). A client whose account has no ID is no
-  oper, where GNUWorld let one through. Nothing suspends an oper automatically (there are no failed logins to count);
-  only SUSPEND does.
-- **Server list.** ADDSERVER accepts only a member of the network config, linked or not. GNUWorld's server pings, time
-  sync and version polling are not ported. The report of an untracked server linking names no uplink ("via"): the
-  mesh does not record through which link a member joined.
+  oper, where GNUWorld let one through. Nothing suspends an oper automatically; only SUSPEND does. An IRC operator
+  with no oper record gets `Sorry, you must be logged in to an oper account to run this command` and no CTCP answer.
+- **Silence to non-opers.** An unknown word from a client that is neither an oper nor an IRC operator is not answered
+  and is charged flood points (GNUWorld answers `Unknown command`).
+- **Rights follow the level.** An oper holds the rights of its current level plus per-oper overrides, so a level
+  change applies at once (GNUWorld fixes bitmasks when the oper is added, until `MODUSER -ua`). The commands that share
+  a bit in GNUWorld share a right here, and ADDUSER cuts the new oper's access-mask rights to its adder's.
+- **Flood ignores** are kept by the module (GNUWorld sent SILENCE to the server).
+- **Server list.** ADDSERVER accepts only a member of the network config, linked or not. Server pings, time sync and
+  version polling are not ported, so LIST servers shows no version or lag; CHECKNET has no split reason; the report of
+  an untracked server linking names no uplink ("via").
 - **Temporary nick `A`.** ANNOUNCE speaks as a temporary user, as GNUWorld's `A` did, falling back to the pseudo-user.
-- **LIMITS.** Connection and ident limits are counted as GNUWorld counts them. A group holds both IPv4 and IPv6
-  netblocks, so it has a counting prefix for each (`addisp`'s `<clones cidr>` up to 32 sets the IPv4 one, above 32 the IPv6 one);
-  flags take `on`/`off` (or `yes`/`no`). `CONFIG` has no `-CClonesTime` or `-IClones`: each group carries its own
-  ident limit.
-- **Unidented clients** are reported, never G-lined (see [Connection limits](#connection-limits)).
-- **Oper channels** are secured by the module itself ([Setup](#setup), step 3).
-- **Where limits are enforced.** Only the connection count refuses a registration; ident excess and unidented clients
-  are acted on after connect.
-- **Not ported:** passwords, notes, opernews, exceptions, the comlog table (the audit log replaces it) and the
-  `GetLAG` and SSO flags.
+- **LIMITS.** A group holds both IPv4 and IPv6 netblocks, so it has a counting prefix for each (`addisp`'s `<clones
+  cidr>` up to 32 sets the IPv4 one, above 32 the IPv6 one). Unidented clients are reported, never G-lined.
+  Loopback addresses are never held to the limits.
+- **G-lines.** No G-line may hit a network service (`+k`). Durations take the compound forms (`1d12h`) and a malformed
+  one is refused. Channel G-line reasons are held to 255 characters like GLINE's. GLINE, GCHAN, SCHANGLINE, MODE,
+  OP, DEOP, MODERATE, UNMODERATE, INVITE, TOPIC, REOP and CLEARCHAN confirm what they did, and KICK's notice comes once
+  the network confirms the kick. The `[n]` user count of a channel G-line is counted when it is queued.
+- **Remote oper (auto_op)** removes the `+o` it gave when the oper logs out, changes account, is removed or suspended,
+  or has `auto_op` turned off, and re-classes on a level change; an operator who opered himself is never deopered.
+- **CONFIG `-GBCount` and `-GBInterval`** refuse 0: the network's pacing sends at least one G-line per interval of at
+  least a second.
+- **Not ported:** passwords, notes, opernews, exceptions, the comlog table (the audit log replaces it), the `GetLAG` and
+  SSO flags (USERINFO leaves them out), the mailed reports and iauth, and real hosts, TLS fingerprints and the nick
+  time of WHOIS where the network state has none.
 
 ## Importing from GNUWorld
 

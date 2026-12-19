@@ -15,7 +15,6 @@
 use rustworld_core::BoxFuture;
 use rustworld_mesh::{Action, Outcome, Source};
 use rustworld_util::time::now_unix_ms;
-use tracing::Level;
 
 use crate::commands::{CommandCtx, Reply};
 use crate::gline_ops::{GlineOp, OpResult};
@@ -32,11 +31,10 @@ const BOGUS: &str = "Bogus server name";
 /// The refusal of a server name with wildcards.
 const NOT_FULL: &str = "Sorry, but you must give a full server name when juping!";
 
-/// Checks the server name `name`: `None` when it is usable, else the refusal to reply.
+/// Checks the server name `name` after its length (see [`MAX_SERVER_NAME`], checked before the msgchan line as
+/// JUPECommand.cc:50-56 does): `None` when it is usable, else the refusal to reply. Characters other than letters,
+/// digits, `.`, `-` and `_` are refused too, which GNUWorld does not check.
 fn check_name(name: &str) -> Option<&'static str> {
-    if name.len() > MAX_SERVER_NAME {
-        return Some(BOGUS);
-    }
     if name.contains(['*', '?']) {
         return Some(NOT_FULL);
     }
@@ -91,16 +89,20 @@ pub(crate) fn jupe_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
 }
 
 async fn jupe(cx: &mut CommandCtx<'_>) -> Reply {
-    let (Some(server), Some(reason)) = (cx.args.first(), cx.rest(1)) else {
+    let (Some(server), Some(_)) = (cx.args.first(), cx.rest(1)) else {
         return vec![cx.usage()];
     };
+    if server.len() > MAX_SERVER_NAME {
+        return vec![BOGUS.to_owned()];
+    }
+    // JUPECommand.cc:56.
+    cx.chan_log_command();
     if let Some(refusal) = check_name(server) {
         return vec![refusal.to_owned()];
     }
     let nick = sender_nick(cx);
     if server.eq_ignore_ascii_case(cx.ctx.member_name()) {
-        let line = format!("{nick} just tried to jupe my uplink!");
-        cx.ctx.log_event(Level::INFO, None, &line);
+        cx.chan_log(&format!("{nick} just tried to jupe my uplink!"));
         return vec!["What are you trying to do? kill me?".to_owned()];
     }
     let servers = cx.ctx.net().servers();
@@ -111,15 +113,15 @@ async fn jupe(cx: &mut CommandCtx<'_>) -> Reply {
         )];
     }
     let now = now_unix_ms();
-    if juped(cx, server, now) {
-        return vec![format!("{server} is already juped")];
-    }
-    let line = format!("{nick} is asking me to jupe {server} because: {reason}");
-    cx.ctx.log_event(Level::INFO, None, &line);
+    // JUPECommand.cc:82-90: the reason is the words after the server, joined by single spaces.
+    let reason = cx.args[1..].join(" ");
+    cx.chan_log(&format!(
+        "{nick} is asking me to jupe {server} because: {reason}"
+    ));
     let action = Action::Jupe {
         source: Source::Server,
         server: server.clone(),
-        reason: reason.to_owned(),
+        reason,
         expire_ms: now.saturating_add(JUPE_EXPIRE_MS),
     };
     let server = server.clone();
@@ -135,6 +137,11 @@ async fn unjupe(cx: &mut CommandCtx<'_>) -> Reply {
     let Some(server) = cx.args.first() else {
         return vec![cx.usage()];
     };
+    if server.len() > MAX_SERVER_NAME {
+        return vec![BOGUS.to_owned()];
+    }
+    // UNJUPECommand.cc:52.
+    cx.chan_log_command();
     if let Some(refusal) = check_name(server) {
         return vec![refusal.to_owned()];
     }
@@ -239,10 +246,6 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         assert_eq!(check_name("*.example.net"), Some(NOT_FULL));
         assert_eq!(check_name("evil?.example.net"), Some(NOT_FULL));
         assert_eq!(check_name("evil@x.example.net"), Some(BOGUS));
-        let long = format!("{}.net", "a".repeat(60));
-        assert_eq!(check_name(&long), Some(BOGUS));
-        let longest = format!("{}.net", "a".repeat(59));
-        assert_eq!(check_name(&longest), None);
     }
 
     #[tokio::test]
@@ -268,7 +271,7 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         };
         assert_eq!(*source, Source::Server);
         assert_eq!(server, "Evil.Example.Net");
-        assert_eq!(reason, "rogue  server");
+        assert_eq!(reason, "rogue server");
         assert!((before + JUPE_EXPIRE_MS..=after + JUPE_EXPIRE_MS).contains(expire_ms));
         let (audit, logged) = f.take_logs();
         assert_eq!(audit.len(), 1);
@@ -276,9 +279,10 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         assert_eq!(audit[0]["args"], "Evil.Example.Net rogue server");
         assert_eq!(
             logged,
+            // JUPECommand.cc:56, 82.
             [
-                "alice (alice) JUPE Evil.Example.Net rogue server",
-                "alice is asking me to jupe Evil.Example.Net because: rogue  server",
+                "JUPE Evil.Example.Net rogue server",
+                "alice is asking me to jupe Evil.Example.Net because: rogue server",
             ]
         );
     }
@@ -298,10 +302,9 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
             f.notices(1, "JUPE HUB.example.net reason").await,
             ["hub.example.net is a member of the network, the network does not jupe its members"]
         );
-        assert_eq!(
-            f.notices(1, "JUPE juped.example.net reason").await,
-            ["juped.example.net is already juped"]
-        );
+        // JUPECommand.cc:50-53: longer than 63 characters.
+        let long = format!("JUPE {}.net reason", "a".repeat(60));
+        assert_eq!(f.notices(1, &long).await, [BOGUS]);
         f.take_logs();
         assert_eq!(
             f.notices(1, "JUPE Test.Member reason").await,
@@ -310,10 +313,11 @@ cert_sha256 = "abababababababababababababababababababababababababababababababab"
         let (_, logged) = f.take_logs();
         assert_eq!(logged[1], "alice just tried to jupe my uplink!");
         assert!(f.sent().0.is_empty());
-        // An expired or inactive jupe may be set again.
+        // A jupe is set again whatever the network holds, as GNUWorld attaches its server again.
+        assert!(f.notices(1, "JUPE juped.example.net back").await.is_empty());
         assert!(f.notices(1, "JUPE gone.example.net back").await.is_empty());
         assert!(f.notices(1, "JUPE old.example.net back").await.is_empty());
-        assert_eq!(f.sent().0.len(), 2);
+        assert_eq!(f.sent().0.len(), 3);
     }
 
     #[tokio::test]

@@ -47,7 +47,7 @@ pub use check::{
     SGLINE_MIN_V6, check_gline, forcegline_refusal, gline_refusal, oper_ip_stop, realname_mask,
     sgline_refusal, too_long, unwanted_cidr,
 };
-pub(crate) use mask::{MaskRefusal, canonical_block, plan_mask, removal_refusal};
+pub(crate) use mask::{MaskRefusal, canonical_block, fix_ipv4_mask, plan_mask, removal_refusal};
 pub use oper_ips::OperIps;
 pub(crate) use send::{
     GlineOrder, RemoveOutcome, SetOutcome, build_gline, prepare_remove, prepare_set,
@@ -70,12 +70,11 @@ pub const MAX_FORCE_SECS: u64 = 14 * 86_400;
 pub const MAX_FU_SECS: u64 = 100 * 86_400;
 /// The expiry a permanent channel G-line is sent with, in seconds (730 days).
 pub const PERM_SECS: u64 = 730 * 86_400;
-/// The longest reason sent, `[<n>] ` prefix and ` - ID: <tracking id>` suffix included.
+/// The longest reason a G-line command takes (`gline::MAX_REASON_LENGTH`, Constants.h:76); the `[<n>] ` prefix and the
+/// ` - ID: <tracking id>` suffix added to it are not counted.
 pub const MAX_REASON_LEN: usize = 255;
-/// The longest channel name GCHAN and REMGCHAN take: the longest the network accepts (ircu's `CHANNELLEN`).
-pub const CHANNEL_MAX: usize = 200;
-/// How long an address an IRC operator opered from is remembered.
-pub const OPER_IP_KEEP: Duration = Duration::from_secs(7 * 86_400);
+/// The longest channel name GNUWorld takes (`channel::MaxName`, Constants.h:31).
+pub const CHANNEL_MAX: usize = 300;
 
 /// Refusal of a G-line on a host that covers too much.
 pub const TOO_WIDE: &str = "I don't think glining that host is such a good idea, do you?";

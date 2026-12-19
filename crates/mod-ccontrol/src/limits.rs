@@ -6,9 +6,9 @@
 //! the client's address masked to the group's `clone_cidr_v4` / `clone_cidr_v6` prefix, or, for a group with
 //! `is_group`, all of the group's netblocks together. When the prefix is wider than the matched netblock (a /16
 //! counting prefix on a /24 netblock), only the clients inside the netblock are counted: clients elsewhere in the
-//! prefix are not this group's clients, and an automatic G-line covers the netblock rather than the prefix. A client
-//! is over the limit when the clients in that area, itself included,
-//! number more than `max_clones`, or more than `max_ident` with its ident (compared ignoring ASCII case).
+//! prefix are not this group's clients. A client is over the limit when the clients in that area, itself included,
+//! number more than `max_clones`, or more than `max_ident` with its ident (compared exactly, as GNUWorld's ident map
+//! keys are).
 //!
 //! A group's `gline_unidented` flag only reports: unidented clients (an ident starting with `~`) of such a group are
 //! reported, never refused and never G-lined. GNUWorld meant to G-line `~*@<ip>` for them, but its decision is
@@ -16,40 +16,29 @@
 //! kept, with that observed behaviour, for compatibility with existing tables.
 //!
 //! The network state is the truth: counts come from [`NetQuery`] each time, never from counters kept across events.
-//! The only state the engine keeps is short-lived, timed on the monotonic clock:
-//!
-//! - *pending* clients: registration checks that were allowed but whose user is not in the network state yet. They
-//!   count like connected clients, so a burst of connections from one block is refused even before the first of them
-//!   finishes registering. An entry goes when its check ends ([`Limits::on_check_done`]), after [`PENDING_TTL`], or
-//!   when a user connects with its address and ident (ignoring ASCII case): each new user takes the place of the
-//!   oldest such entry, one entry per user (the nick is not compared: a client may register under another nick than
-//!   the one it was checked with). Users already connected never clear entries, so clients sharing an address and
-//!   ident with them still count while they register;
-//! - the masks recently G-lined, so the same mask is not G-lined again within [`REGLINE_GUARD`];
-//! - when each report was last made, to throttle the reports.
+//! As in GNUWorld, whose check client is dropped as soon as the check is answered (ccontrol.cc:6210), only connected
+//! users count: clients being checked do not. The engine keeps a little short-lived state, timed on the monotonic
+//! clock: the checks allowed and not yet ended (kept for the check bookkeeping, not counted), the masks recently
+//! G-lined, so the same mask is not G-lined again within [`REGLINE_GUARD`] (GNUWorld's 30 seconds), and when each
+//! report was last made, to throttle the reports.
 //!
 //! Two paths act on the limits:
 //!
-//! - **Registration checks** ([`Limits::on_check`]): as in GNUWorld, only the connection count refuses. A client over
-//!   the `max_clones` limit of any active group it is held to is refused with `Connection limit exceeded from <ip>`
-//!   followed by `url_excessive_conn`, and every limit it exceeds is reported. `no_gline` does not stop the refusal
-//!   (it only stops the automatic G-line after connect), and ident excess does not refuse.
+//! - **Registration checks** ([`Limits::on_check`]): as in GNUWorld, only the connection count refuses, and only once
+//!   GNUWorld would already hold a count for the client's block: the first client of a block passes whatever the
+//!   limit (a limit of 0 included). A client over the `max_clones` limit of any active group it is held to is refused
+//!   with `Connection limit exceeded from <ip>` followed by `url_excessive_conn`, and every limit it exceeds is
+//!   reported. `no_gline` does not stop the refusal (it only stops the automatic G-line after connect), and ident
+//!   excess does not refuse.
 //! - **New users** ([`Limits::on_connect`]): checks fail open (no checker, a full inbox, a timeout), and ident excess
-//!   is only acted on here, so a user can connect over a limit. As GNUWorld does, such a user's block is then G-lined
-//!   automatically for `cclones_gline_time`: `*@<block>` for too many connections, `<ident>@<block>` for too many with
-//!   one ident; a group with `is_group` is G-lined on each of its netblocks, any other group on the block it counts for
-//!   each limit exceeded. Only a user that connected within [`NEW_CONNECTION_MS`] is G-lined: users the network shows
-//!   again after a split heals (an older or unknown connect time) are reported instead. A `no_gline` group is only
-//!   reported. Each automatic G-line gets a tracking id, appended to its reason as ` - ID: <id>`, and is stored in
-//!   the G-line table under the pseudo-user's nick: the check path, which never waits for the database, hands the row
-//!   to the module task ([`Limits::take_auto_glines`]). It is recorded in the audit log as `AUTOGLINE`, where
-//!   GNUWorld writes it to its command log.
-//!
-//! The connect time comes from the user's server and the wall clock from this member's, so the two are compared across
-//! clocks: a user counts as new when it connected at most [`NEW_CONNECTION_MS`] before this member's clock, give or
-//! take [`CLOCK_SKEW_MS`] either way. A server running a few seconds behind or ahead still has its new users G-lined;
-//! one that claims a connect time further in the future than that says nothing about when the user connected, and
-//! its user is only reported.
+//!   is only acted on here, so a user can connect over a limit. As GNUWorld's `handleNewClient` does
+//!   (ccontrol.cc:1716-1840), such a user's block is then G-lined automatically for `cclones_gline_time`, for every
+//!   limit exceeded: `*@<prefix>` for too many connections, `<ident>@<prefix>` for too many with one ident, the prefix
+//!   being the client's whole clone prefix; a group with `is_group` is G-lined on each of its netblocks. A `no_gline`
+//!   group is only reported. Each automatic G-line gets a tracking id, appended to its reason as ` - ID: <id>`, and is
+//!   stored in the G-line table under the pseudo-user's nick: the check path, which never waits for the database,
+//!   hands the row to the module task ([`Limits::take_auto_glines`]). It is recorded in the audit log as `AUTOGLINE`,
+//!   where GNUWorld writes it to its command log.
 //!
 //! Refusals are reported as one line each (`R(<kind>): ...`) under the log sub-target `limits` (which a `limitschan`
 //! sink shows). The excesses found after connect that are not G-lined go to the module's main log target (the
@@ -58,11 +47,11 @@
 //! unless the count grew by [`REPORT_STEP`] since the last one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 
 use rustworld_core::{AuditRecord, CheckAnswer, Ctx, NetQuery, RegCheck};
 use rustworld_mesh::{Action, QueryId, SessionId, Source};
-use rustworld_util::ip::{Cidr, min_bits, wider_than_min_bits};
+use rustworld_util::ip::Cidr;
 use tokio::time::{Duration, Instant};
 use tracing::Level;
 
@@ -75,12 +64,6 @@ pub const PENDING_TTL: Duration = Duration::from_secs(30);
 
 /// How long after an automatic G-line the same mask is not G-lined again.
 pub const REGLINE_GUARD: Duration = Duration::from_secs(30);
-
-/// How recently a user must have connected (by its server's wall clock, ms) to be G-lined automatically.
-pub const NEW_CONNECTION_MS: u64 = 60_000;
-
-/// How far a server's clock may run behind or ahead of this member's (ms) for its new users to still count as new.
-pub const CLOCK_SKEW_MS: u64 = 5_000;
 
 /// An excess reported after connect is reported again before the report interval is over once its count grew by
 /// this much.
@@ -180,16 +163,6 @@ pub enum Area {
     Block(Cidr),
     /// Every netblock of an `is_group` group.
     Group(Vec<Cidr>),
-}
-
-impl Area {
-    /// Whether `ip` is counted in this area.
-    fn contains(&self, ip: IpAddr) -> bool {
-        match self {
-            Area::Block(c) => c.contains(ip),
-            Area::Group(cs) => cs.iter().any(|c| c.contains(ip)),
-        }
-    }
 }
 
 /// How a matched group counts a client: the area counted and the names reports give it.
@@ -423,26 +396,24 @@ impl Limits {
         Some("Allowing connections unchecked: the connection-limit tables are not loaded yet")
     }
 
-    /// The connections in `area` (with `ident`, ignoring ASCII case, when given): users in the network state plus
-    /// pending clients.
+    /// The connections in `area` (with `ident`, compared exactly as GNUWorld's ident map keys are, when given): the
+    /// users in the network state. A client being checked is not counted once its check ends, as GNUWorld drops its
+    /// check client at once (ccontrol.cc:6210), so pending checks do not count.
     pub fn count(&self, net: &NetQuery, area: &Area, ident: Option<&str>) -> usize {
-        let same_ident = |i: &str| ident.is_none_or(|want| i.eq_ignore_ascii_case(want));
-        let connected = match (area, ident) {
+        let same_ident = |i: &str| ident.is_none_or(|want| i == want);
+        let blocks: &[Cidr] = match area {
+            Area::Block(c) => std::slice::from_ref(c),
+            Area::Group(cs) => cs,
+        };
+        match (area, ident) {
             (Area::Block(c), None) => net.clone_count(c),
-            (Area::Block(c), Some(i)) => net.ident_clone_count(i, c),
-            (Area::Group(cs), _) => cs
+            _ => blocks
                 .iter()
                 .flat_map(|c| net.users_in_cidr(c))
                 .filter(|s| net.user(*s).is_some_and(|u| same_ident(&u.ident)))
                 .collect::<BTreeSet<SessionId>>()
                 .len(),
-        };
-        let pending = self
-            .pending
-            .values()
-            .filter(|p| area.contains(p.ip) && same_ident(&p.ident))
-            .count();
-        connected + pending
+        }
     }
 
     /// The limits a client at `ip` with `ident` exceeds. `extra` is added to every count: 1 when the client is not
@@ -476,8 +447,12 @@ impl Limits {
                 limit,
             };
             let max_clones = usize::try_from(group.max_clones).unwrap_or(0);
-            let count = self.count(net, &area, None) + extra;
-            if count > max_clones {
+            let connected = self.count(net, &area, None);
+            let count = connected + extra;
+            // isIpLClientAllowed (ccontrol.cc:5592-5612): a check is refused only by a count GNUWorld already holds,
+            // so the first client of a counting block passes whatever the limit, 0 included; a group counts as one.
+            let first = extra > 0 && connected == 0 && !group.is_group;
+            if count > max_clones && !first {
                 out.push(excess(ExcessKind::Clones, count, max_clones));
             }
             let max_ident = usize::try_from(group.max_ident).unwrap_or(0);
@@ -565,10 +540,6 @@ impl Limits {
         let ident = user.ident.clone();
         // The user is in the network state now: it is counted once, as a connected user.
         self.take_pending(ip, &ident);
-        // 0 is an unknown connect time.
-        let new_connection = user.connected_ms != 0
-            && user.connected_ms <= wall_ms.saturating_add(CLOCK_SKEW_MS)
-            && wall_ms.saturating_sub(user.connected_ms) < NEW_CONNECTION_MS + CLOCK_SKEW_MS;
         let gline_ms = u64::try_from(settings.cclones_gline_time.as_millis()).unwrap_or(u64::MAX);
         let mut glines = Vec::new();
         for e in self.evaluate(ip, &ident, net, tables, 0) {
@@ -596,10 +567,11 @@ impl Limits {
                 vec![e.block]
             };
             for block in blocks {
+                // handleNewClient (ccontrol.cc:1727-1762): a group's netblock, else the client's whole clone prefix.
                 let target = if e.group.is_group {
                     block.cidr.to_string()
                 } else {
-                    e.counted.clone()
+                    e.label.clone()
                 };
                 let counts = format!(" ({}/{})", e.count, e.limit);
                 let mask = match e.kind {
@@ -607,26 +579,15 @@ impl Limits {
                     _ => format!("*@{target}"),
                 };
                 let reference = format!("[ref: {}'s {}]", e.group.name, block.cidr);
-                if e.group.no_gline || !new_connection {
-                    let why = if e.group.no_gline {
-                        ""
-                    } else {
-                        ": not a new connection"
-                    };
+                if e.group.no_gline {
                     if self.should_report(e.group.id, &mask, e.count, now, interval) {
                         self.excess_reports.push(format!(
-                            "Excessive connections{counts} from subnet {mask} {reference} (will _NOT_ GLINE{why})"
+                            "Excessive connections{counts} from subnet {mask} {reference} (will _NOT_ GLINE)"
                         ));
                     }
                     continue;
                 }
                 if self.recent_glines.contains_key(&mask) {
-                    continue;
-                }
-                if let Some(bits) = too_wide(&target, ip) {
-                    self.excess_reports.push(format!(
-                        "Not glining {mask} for excessive connections{counts} {reference}: wider than /{bits}"
-                    ));
                     continue;
                 }
                 let group_tag = if e.group.is_group {
@@ -771,18 +732,6 @@ impl Limits {
         for line in excess {
             ctx.log_event(Level::INFO, None, &line);
         }
-    }
-}
-
-/// For a block G-line (`*@` or `<ident>@`) on `target`, the shortest prefix allowed when the block is wider than it
-/// ([`wider_than_min_bits`]); `None` when the G-line may be set. An IPv6 block that covers too much of IPv4 (see
-/// [`Cidr::ipv4_coverage`]) is answered with the IPv4 minimum.
-fn too_wide(target: &str, ip: IpAddr) -> Option<u8> {
-    let min = min_bits(&ip);
-    match Cidr::parse(target) {
-        Ok(c) if !wider_than_min_bits(&c) => None,
-        Ok(c) if c.bits() >= min => Some(min_bits(&IpAddr::V4(Ipv4Addr::UNSPECIFIED))),
-        _ => Some(min),
     }
 }
 

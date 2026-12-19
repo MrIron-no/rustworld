@@ -302,3 +302,46 @@ Gone:
   iauth in RustWorld).
 - TRANSLATE is to be ported, being a GNUWorld command.
 - M35: the REHASH claim is removed from the docs.
+
+## Resolution (builder, 2026-12-19)
+
+Each row's final status. Line numbers checked against the source: the gate is ccontrol.cc:743-869 (the audit's
+773-867 are off by about 8), CTCP is ccontrol.cc:1007-1046, BurstChannels 671-681, the msgchan/limitschan append
+196-211. Port files are under `crates/mod-ccontrol/src`.
+
+| # | Status | RustWorld | Tests |
+|---|---|---|---|
+| M1 | deviation (user): silence and flood points for non-opers. An empty line is no longer charged (ccontrol.cc:755-758). | access.rs `Gate::check` | `gate_refusals_reach_only_whom_gnuworld_tells` |
+| M2 | fixed: `You must be oper'd` not to +k; no-access and disabled only to non-+k IRC operators; `Sorry, you are suspended` only to a +k IRC operator (GNUWorld's inverted condition kept); a +k sender is never answered. | access.rs `Gate::check` | `gate_refusals_reach_only_whom_gnuworld_tells`, `gate_refuses_suspended_opers_until_the_suspension_ends`, `gate_refuses_without_the_right`, security `a_suspended_oper_is_refused_everything` |
+| M3 | fixed: ADDUSER denies the new oper every access-mask right its adder lacks (saccess rights not cut). | cmd_opers.rs `adduser`, `ACCESS_MASK_RIGHTS` | `adduser_cuts_the_new_opers_rights_to_the_adders` |
+| M4 | deviation (user) for the level model; fixed: GNUWorld's shared bits (LISTUSERS/LIST, DO/SAY, REMGCHAN/GCHAN, TOPIC/CLEARCHAN, REOP/TRANSLATE, LASTCOMM/LASTCOM). | access.rs `SHARED_RIGHTS`, import/rights.rs `RIGHT_BITS` | `shared_rights_move_together`, `every_right_has_a_bit`, `masks_differing_from_the_level_become_overrides` |
+| M5, M6, M7 | fixed: MODUSER applies options one by one with GNUWorld's replies and aborts; `MODUSER <account>` alone is silent; `-op` below SMT is refused and skipped; `-no` typo kept. | cmd_opers.rs `moduser` | `moduser_applies_options_one_by_one`, `moduser_needop_is_smt_only`, `moduser_ua_failure_leaves_the_level`, `moduser_applies_several_options` |
+| M8/M31 | fixed: per-command msgchan lines (GNUWorld's `MsgChanLog` texts, at GNUWorld's points); the generic line is gone; the audit stays GNUWorld's command log. The core's log-channel prefix and rate limit are the core's (not this module's). | commands.rs `chan_log`, each handler | `a_command_is_audited_logged_and_run`, `commands_no_log_skips_the_audit`, `refusals_are_not_audited_but_usage_errors_are`, per-command tests |
+| M9 | fixed: `[FLOOD MESSAGE: %s has been ignored` for a message, `[FLOOD MESSAGE]: %s has been ignored` for a CTCP; REMSERVER and LEARNNET log lines added. | flood.rs, servers.rs | `a_flooding_sender_is_ignored_silently` |
+| M10 | fixed: PING/GENDER/SEX/POLICE/VERSION/empty CTCP, case-sensitive; VERSION is `RustWorld CControl <version>` (GNUWorld's form, naming RustWorld). An IRC operator without an oper record gets no answer (account deviation). | access.rs `ctcp_reply` | `gate_answers_ctcps_as_gnuworld` |
+| M11 | deviation (user). | flood.rs | existing |
+| M12 | fixed: `[ <asctime> - <oper> (<nick!user@host>) ] <line>`, `End of debug log`, atoi counts, no cap, `LASTCOM` msgchan line. | cmd_info/status.rs | `lastcom_lines_oldest_first`, `lastcom_counts_and_days`, `lastcom_days_start_the_list_that_many_days_back` |
+| M13 | fixed: TRANSLATE ported (numnicks with a P10 border; `+x +r` real-host variant impossible: no real hosts in the state). | cmd_info/translate.rs, help.rs | `translate_names_the_user_of_a_numeric`, `translate_of_an_unknown_numeric` |
+| M14 | fixed: banner always, `Command not found`, `Couldn't find help for <word>`, GNUWorld's 80-column list in map order, disabled commands listed. Topic bodies stay the port's adaptation (account wording); TRANSLATE's added verbatim. | commands.rs `help_reply` | `help_lists_only_allowed_commands`, `help_for_a_command` |
+| M15 | fixed: e-mail to every level, no cap, OPER suspend level by default, asctime, flags line without the unported GetLag/SSO. | cmd_info/lookup.rs `userinfo_lines` | `userinfo_of_a_logged_in_oper`, `userinfo_shows_the_email_to_every_level`, `userinfo_with_a_wildcard_shows_every_oper` |
+| M16 | fixed: key search for every level, `LIST suspended` silent, modes search shows 16, nomode list uncapped. | cmd_info/list.rs | `list_channels_key_is_for_every_level`, `list_channels_shows_15_or_16_for_modes`, `list_through_dispatch` |
+| M17 | fixed: GNUWorld's ident/realname/quit, `Nick %s is already in use for ANNOUNCE. Will use my own`, `Error attaching announce client...`, told only without GetLogs; `ANNOUNCE` logged before the usage. | cmd_misc.rs `announce`, commands.rs | `announce_uses_a_temporary_user_and_falls_back`, `announce_falls_back_when_the_nick_is_not_allowed_or_in_use` |
+| M18 | fixed: GNUWorld's option text and order, no extra refusals, names up to 128; renamed commands answer to both names (GNUWorld's in-session map). Not copied: after a GNUWorld restart only the canonical name answers (a GNUWorld bug). An alias equal to another alias is refused by the table's unique key ("error while changing command name"). | cmd_commands.rs, access.rs `resolve_for_message` | `commands_rename`, `commands_disables_any_command`, `commands_errors`, `gate_follows_renamed_commands` |
+| M19 | fixed: two spaces; deauth lines and the notice to the removed oper's clients. | access.rs, cmd_opers.rs `remuser` | `remuser_removes_access_at_once`, `remuser_refusals` |
+| M20 | fixed: ADDUSER 32, MODUSER 64, ADDCOMMAND/REMCOMMAND 64/128, ADDSERVER/REMSERVER 63, MODUSER `-s`, COMMANDS option word. | cmd_opers.rs, servers.rs, cmd_commands.rs | `adduser_refusals`, `moduser_applies_options_one_by_one`, `addserver_refusals`, `commands_errors` |
+| M21 | fixed: `expandDbServer` takes the first match; GNUWorld's not-found texts; `%s already is associated with %s` prints the server twice. | cmd_opers.rs `pick_server` | `adduser_takes_a_server_from_smt_up`, `moduser_applies_several_options` |
+| M22 | fixed where the mesh allows: CHECKNET line, no split log, LIST servers format, ADDSERVER mask texts. Gaps: no uplink in `Unknown server just connected`, no split reason, no version or lag (not ported). | servers.rs, cmd_info/list.rs | `checknet_lists_the_missing_servers`, `link_events_update_the_table_and_report`, `list_servers_merges_tracked_and_members` |
+| M23, M24 | fixed: no kicks, no forced modes, msgchan/limitschan appended; `operchanreason` configurable (unused, as GNUWorld). | operchan.rs, config.rs, lib.rs | `the_log_and_limits_channels_are_appended_to_the_oper_channels`, `msgchan_is_added_to_the_channels`, `limitschan_is_added_to_the_channels` |
+| M25 | fixed: SAY/DO text as GNUWorld assembles it (single spaces, unsanitised); network failures still reported. | cmd_misc.rs `say` | `say_from_the_server_or_the_pseudo_user` |
+| M26 | fixed: no `Shutting down` reply; `SHUTDOWN <reason>` logged. The core-control refusal stays (RustWorld concept). | cmd_misc.rs | `shutdown_needs_core_control` |
+| M27 | fixed: asctime (MAXUSERS, LISTIGNORES, USERINFO, LASTCOM), GNUWorld's STATUS lines (`Currently Bursting: NO`, version line `CControl version <major>.<minor> [RustWorld <version>]`), CHANINFO unix times. | gnutime.rs, cmd_info/status.rs | `asc_time_is_cs_asctime`, `status_lines_show_the_facts`, `maxusers_lines_with_and_without_a_record` |
+| M28 | fixed where the state allows: WHOIS (typed nick, connected-for, account flag names, numerics, `IRCoperator`, control-code marking, 410 split, both footers), CHANINFO (no cap, empty topic), SCAN (`-n` one word, option rules, services not counted). Gaps: no real host, TLS fingerprint or nick TS distinct from the connect time in the state; numerics `unknown` without a P10 border. | cmd_info/lookup.rs | `whois_shows_everything`, `whois_marks_channels_with_control_codes`, `chaninfo_*`, `scan_by_realname_takes_one_word` |
+| M29 | fixed: suspended opers get the copies. | commands.rs `copy_log` | `logged_lines_are_copied_to_opers_with_get_logs` |
+| M30 | fixed: no `already juped`; reason single-spaced; length before the msgchan line. Member refusal stays (deviation). | cmd_jupe.rs | `jupe_refusals`, `jupe_sets_a_seven_day_jupe_and_logs_it` |
+| M32 | fixed: `-CClonesTime`, `-IClones`, `-GTime` (kept, no effect on the auto G-line), usage below two words, `-SGline` YES/anything. Deviation (core pacing): `-GBCount` and `-GBInterval` refuse 0. | cmd_limits/config.rs, store/settings.rs | `config_sets_settings_in_range`, `config_refuses_out_of_range_values`, `config_without_arguments_gives_the_usage` |
+| M33 | gone keys as decided (already absent); renamed keys left as they are (no decision to rename back). | config.rs | — |
+| M34 | duration grammar: deviation (ledger 2, M21); default suspend level OPER: fixed; reason single-spaced. | cmd_opers.rs `suspend` | `suspend_blocks_and_unsuspend_restores` |
+| M35 | fixed: REHASH claims removed from docs and crate docs. | lib.rs, docs/mod/ccontrol.md | — |
+| LISTUSERS | fixed: `-l` lower case only, the word after a level skipped, the bad-level text prints the next word. | cmd_opers.rs `listusers` | `listusers_lists_two_per_line` |
+
+Open mismatches: none in ledger 1 beyond the gaps named under M22 and M28 (the network state has no such data).

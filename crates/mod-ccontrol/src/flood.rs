@@ -198,11 +198,8 @@ impl Flood {
         let Some(user) = net.users.get(&msg.from) else {
             return;
         };
-        let points = if msg.text.starts_with(CTCP) {
-            CTCP_POINTS
-        } else {
-            MESSAGE_POINTS
-        };
+        let ctcp = msg.text.starts_with(CTCP);
+        let points = if ctcp { CTCP_POINTS } else { MESSAGE_POINTS };
         let mask = ignore_mask(user);
         if !self.charge(msg.from, &mask, points, now) {
             return;
@@ -211,7 +208,12 @@ impl Flood {
         // GNUWorld's two lines: the ignore itself, then the flood notice.
         let added = format!("Added {} to my ignore list", prefix(user));
         ctx.log_event(Level::INFO, None, &added);
-        let line = format!("[FLOOD MESSAGE: {} has been ignored]", user.nick);
+        // GNUWorld's two texts: ccontrol.cc:1019 for a CTCP, ccontrol.cc:4017 (no closing bracket) for a message.
+        let line = if ctcp {
+            format!("[FLOOD MESSAGE]: {} has been ignored", user.nick)
+        } else {
+            format!("[FLOOD MESSAGE: {} has been ignored", user.nick)
+        };
         ctx.log_event(Level::INFO, None, &line);
         for other in net.users.values() {
             if let Some(account) = oper_of(other)

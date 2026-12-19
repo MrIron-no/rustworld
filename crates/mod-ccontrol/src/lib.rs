@@ -5,7 +5,7 @@
 //!
 //! # What it declares
 //!
-//! Its manifest declares what it needs from the core: its scopes, core control (for SHUTDOWN, REHASH and STATUS), its
+//! Its manifest declares what it needs from the core: its scopes, core control (for SHUTDOWN), its
 //! `announce_nick` as the nick of its temporary user, and two log channels: `msgchan` for its log records except the
 //! connection-limit reports (`module::<instance>::limits`), and `limitschan`, when set, for those reports. The core
 //! posts both through the module's pseudo-user, at the level and rate of `[core.log]` in the module's file. What the
@@ -28,10 +28,11 @@
 //!
 //! # Announcements
 //!
-//! ANNOUNCE sends its global notice from a temporary user named `announce_nick` (with the pseudo-user's ident, host
-//! and real name), which the core introduces and quits again. The module declares that nick in its manifest; the
-//! network's grant must allow it too. When the core refuses it (the nick is in use, or another announcement is under
-//! way), the notice comes from the module's own pseudo-user and the oper is told why.
+//! ANNOUNCE sends its global notice from a temporary user named `announce_nick` with GNUWorld's ident `announce`, the
+//! pseudo-user's host and the real name `Announcement Service.`, which the core introduces and quits again with
+//! GNUWorld's quit text. The module declares that nick in its manifest; the network's grant must allow it too. When
+//! the core refuses it, the notice comes from the module's own pseudo-user and GNUWorld's line is logged (and told to
+//! the oper unless the oper takes the logs).
 //!
 //! # Maintenance
 //!
@@ -50,7 +51,12 @@
 //!
 //! # Oper channels
 //!
-//! `channels`, `msgchan` and `limitschan` are for IRC operators only: see [`operchan`].
+//! `channels`, with `msgchan` and `limitschan` added, are burst-joined; nobody is kicked from them: see [`operchan`].
+//!
+//! # Burst
+//!
+//! On the `Ready` of a link the stored G-lines the network does not hold are sent again, as GNUWorld's `BurstGlines`
+//! does (see `gline_ops`).
 //!
 //! # Remote oper
 //!
@@ -60,7 +66,7 @@
 //! # Log copies
 //!
 //! The module subscribes to its own log records: every line it logs to its main target (the msgchan) at INFO or above
-//! is also sent to the online opers with `get_logs`, as GNUWorld does (see `commands::copy_log`).
+//! is also sent to the online opers with `get_logs`, suspended or not, as GNUWorld does (see `commands::copy_log`).
 //!
 //! # Config reload
 //!
@@ -87,6 +93,7 @@ pub mod config;
 pub mod flood;
 pub mod gline;
 mod gline_ops;
+pub mod gnutime;
 pub mod grant;
 pub mod help;
 pub mod import;
@@ -168,10 +175,11 @@ pub struct CControl {
     gline_ops: gline_ops::GlineOps,
     /// The automatic clone G-lines stored within the grace period, which the network may not show yet.
     auto_glines: gline_ops::RecentMasks,
-    /// The oper-channel guard.
-    operchan: operchan::OperChannels,
     /// The remote opers this instance gave.
     auto_op: auto_op::AutoOp,
+    /// Whether the next `Ready` follows a link (the load, or a `LinkLost`): the stored G-lines are then sent again, as
+    /// GNUWorld's `BurstGlines` does (see `gline_ops`).
+    bursting: bool,
 }
 
 impl CControl {
@@ -182,7 +190,7 @@ impl CControl {
         CControl {
             config,
             store: None,
-            gate: Gate::default(),
+            gate: Gate,
             handlers: commands::registry(),
             info: cmd_info::InfoState::default(),
             oper_ips: OperIps::new(),
@@ -194,8 +202,8 @@ impl CControl {
             pending_glines,
             gline_ops: gline_ops::GlineOps::default(),
             auto_glines: gline_ops::RecentMasks::default(),
-            operchan: operchan::OperChannels::default(),
             auto_op,
+            bursting: true,
         }
     }
 
@@ -482,7 +490,7 @@ impl Module for CControl {
                     && *target == format!("module::{}", ctx.instance()) =>
                 {
                     if let Some(store) = self.store.as_ref() {
-                        commands::copy_log(ctx, store, &d.snapshot, text, now_ms());
+                        commands::copy_log(ctx, store, &d.snapshot, text);
                     }
                 }
                 // A request from this instance's own HTTP routes (see `routes`).
@@ -530,6 +538,14 @@ impl Module for CControl {
                 self.resync_glines(ctx).await;
             }
             match &d.event {
+                NetEvent::LinkLost { .. } => self.bursting = true,
+                NetEvent::Ready if self.bursting => {
+                    self.bursting = false;
+                    self.burst_glines(ctx).await;
+                }
+                _ => {}
+            }
+            match &d.event {
                 NetEvent::OperChange {
                     session,
                     oper: true,
@@ -540,22 +556,12 @@ impl Module for CControl {
             if !self.checks_elsewhere {
                 checks::lock(&self.checks).handle(ctx, &d.event, &d.snapshot, &self.config);
             }
-            match &d.event {
-                // A user kicked from an oper channel is not opped there first.
-                NetEvent::Join {
-                    channel, session, ..
-                } => {
-                    let kicked =
-                        self.operchan
-                            .on_join(ctx, &d.snapshot, &self.config, channel, *session);
-                    if !kicked {
-                        cmd_channel::on_join(ctx, &d.snapshot, &self.config, channel, *session);
-                    }
-                }
-                NetEvent::Ready | NetEvent::Resync => {
-                    self.operchan.secure_all(ctx, &d.snapshot, &self.config);
-                }
-                _ => {}
+            // ccontrol.cc:1245-1273: an IRC operator joining an oper channel is opped; nobody is kicked.
+            if let NetEvent::Join {
+                channel, session, ..
+            } = &d.event
+            {
+                cmd_channel::on_join(ctx, &d.snapshot, &self.config, channel, *session);
             }
             if let Some(store) = self.store.as_ref() {
                 match &d.event {

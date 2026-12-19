@@ -1,10 +1,11 @@
 //! Oper management: ADDUSER, REMUSER, MODUSER, ADDCOMMAND, REMCOMMAND, SUSPEND, UNSUSPEND and LISTUSERS, and the
 //! expiry of suspensions.
 //!
-//! Every check that can refuse a command runs before its first write, so a refused command changes nothing; MODUSER
-//! in particular validates all of its options and then applies them in one update (preceded, for `-ua`, by one
-//! statement dropping the rights overrides, so a failure there leaves the oper untouched); an unknown MODUSER option is
-//! answered and skipped, as in GNUWorld. Who may manage whom is decided by [`may_manage`] and the per-command rules in
+//! Every check that can refuse a command runs before its first write, so a refused command changes nothing, except
+//! MODUSER, which applies its options one at a time as GNUWorld does (MODUSERCommand.cc:87-497): each option is
+//! written and answered on its own, and a refusal that ends the line leaves the options before it applied. ADDUSER
+//! cuts the new oper's access-mask rights to its adder's (ADDUSERCommand.cc:115). REMUSER names the clients that lose
+//! access and tells them. Who may manage whom is decided by [`may_manage`] and the per-command rules in
 //! [`access`](crate::access): below SMT only a lower level (and, except for SUSPEND and UNSUSPEND, only opers of the
 //! actor's server), from SMT up anything but a higher level; a CODER may remove any oper and reset or set any oper's
 //! rights and level. The replies are GNUWorld's, each command with its own wording, with "account" where GNUWorld
@@ -18,17 +19,16 @@
 //! of its level (GNUWorld's "update access from level").
 
 use rustworld_core::BoxFuture;
-use rustworld_util::irc::{ACCOUNT_MAX, valid_account};
-use rustworld_util::mask::{PickError, pick_by_name};
+use rustworld_util::mask::glob_match;
 use rustworld_util::time::{now_unix_ms, parse_duration};
 use tracing::Level as LogLevel;
 
 use crate::access::{
-    ADDCOMMAND, CommandInfo, Level, MODUSER, REMCOMMAND, SUSPEND, UNSUSPEND, has_right,
-    may_adduser, may_bulk, may_grant, may_manage, may_moduser, may_remuser, may_set_server,
-    may_update_access, may_update_level, resolve, right_name, suspended, usage,
+    ADDCOMMAND, CommandInfo, Level, REMCOMMAND, SUSPEND, UNSUSPEND, has_right, may_adduser,
+    may_bulk, may_grant, may_manage, may_moduser, may_remuser, may_set_server, may_update_access,
+    may_update_level, resolve, right_name, suspended, usage,
 };
-use crate::commands::{CommandCtx, Reply};
+use crate::commands::{CommandCtx, Reply, tell};
 use crate::store::{NewOper, Oper, OperPatch, Store, StoreError, Suspension};
 
 /// The one-line reply of a refused command.
@@ -63,23 +63,16 @@ fn actor_nick<'c>(cx: &'c CommandCtx<'_>) -> &'c str {
         .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str())
 }
 
-/// The server of `names` that `pattern` names ([`pick_by_name`]), or the refusal to reply; a mask matching several
-/// servers is refused so a careless mask cannot tie an oper to a server nobody meant.
-fn pick_server(pattern: &str, names: &[String]) -> Result<String, Refusal> {
-    match pick_by_name(pattern, names.iter().map(String::as_str)) {
-        Ok(name) => Ok(name.to_owned()),
-        Err(PickError::NotFound) => Err(format!(
-            "I can't find a server that matches '{pattern}' in the database (add it with ADDSERVER or LEARNNET)"
-        )),
-        Err(PickError::Ambiguous(several)) => Err(format!(
-            "'{pattern}' matches several servers: {}",
-            several.join(", ")
-        )),
-    }
+/// The server of `names` that `pattern` names, as GNUWorld's `expandDbServer` (ccontrol.cc:4391-4399): the first, in
+/// name order, that the pattern matches as a mask; `None` if none does.
+fn pick_server(pattern: &str, names: &[String]) -> Option<String> {
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names.into_iter().find(|n| glob_match(pattern, n)).cloned()
 }
 
-/// The tracked server `pattern` names (see [`pick_server`]); the outer error is a failed read of the server table.
-async fn find_server(store: &Store, pattern: &str) -> Result<Result<String, Refusal>, StoreError> {
+/// The tracked server `pattern` names (see [`pick_server`]); the error is a failed read of the server table.
+async fn find_server(store: &Store, pattern: &str) -> Result<Option<String>, StoreError> {
     let names: Vec<String> = store.servers().await?.into_iter().map(|s| s.name).collect();
     Ok(pick_server(pattern, &names))
 }
@@ -88,6 +81,41 @@ async fn find_server(store: &Store, pattern: &str) -> Result<Result<String, Refu
 fn reply_of(result: Result<Reply, Refusal>) -> Reply {
     result.unwrap_or_else(|refusal| vec![refusal])
 }
+
+/// The longest oper name GNUWorld takes (`User::MaxName`, Constants.h:44).
+pub(crate) const USER_MAX_NAME: usize = 32;
+
+/// The longest server name GNUWorld takes (`server::MaxName`, Constants.h:36).
+pub(crate) const SERVER_MAX_NAME: usize = 63;
+
+/// The rights GNUWorld checks against an oper's `access` mask (every command registered without `secondAccess`,
+/// ccontrol.cc:224-547), by right name ([`right_name`]): the ones ADDUSER cuts to the adder's.
+const ACCESS_MASK_RIGHTS: &[&str] = &[
+    "HELP",
+    "INVITE",
+    "JUPE",
+    "MODE",
+    "GLINE",
+    "SCANGLINE",
+    "REMGLINE",
+    "CLEARCHAN",
+    "TRANSLATE",
+    "WHOIS",
+    "KICK",
+    "CHANINFO",
+    "ADDUSER",
+    "REMUSER",
+    "ADDCOMMAND",
+    "REMCOMMAND",
+    "SUSPEND",
+    "UNSUSPEND",
+    "MODUSER",
+    "MODERATE",
+    "UNMODERATE",
+    "OP",
+    "DEOP",
+    "ADDSERVER",
+];
 
 /// ADDUSER <account> <level> [server]: adds an oper, on the actor's server unless an SMT+ names one.
 pub(crate) fn adduser_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
@@ -99,13 +127,11 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     let (Some(account), Some(level)) = (args.first(), args.get(1)) else {
         return Err(syntax(cx));
     };
-    if !valid_account(account) {
-        if account.len() > ACCOUNT_MAX {
-            return Err(format!(
-                "Oper name can't be more than {ACCOUNT_MAX} characters in length."
-            ));
-        }
-        return Err(format!("'{account}' is not a valid account name"));
+    // ADDUSERCommand.cc:49-55, User::MaxName (Constants.h:44).
+    if account.len() > USER_MAX_NAME {
+        return Err(format!(
+            "Oper name can't be more than {USER_MAX_NAME} characters in length."
+        ));
     }
     if let Some(o) = cx.store.oper_by_account(account) {
         return Err(format!(
@@ -119,6 +145,8 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     if level == Level::Admin && args.get(2).is_none() {
         return Err("When adding a new admin, you must specify a server.".to_owned());
     }
+    // ADDUSERCommand.cc:112, before the permission checks.
+    cx.chan_log(&format!("ADDUSER {account} {}", args[1]));
     let actor = cx.oper;
     may_adduser(actor, level)?;
     let server = match args.get(2) {
@@ -126,7 +154,12 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
         Some(pattern) => {
             may_set_server(actor)?;
             match find_server(cx.store, pattern).await {
-                Ok(found) => Some(found?),
+                Ok(Some(found)) => Some(found),
+                Ok(None) => {
+                    return Err(format!(
+                        "I can't find a server that matches '{pattern}' in the database"
+                    ));
+                }
                 Err(e) => {
                     log_failure(cx, account, &e);
                     return Err("Error while adding the new oper.".to_owned());
@@ -168,13 +201,32 @@ async fn adduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
         created_by: Some(actor.account.clone()),
         at: now_ms(),
     };
-    match cx.store.add_oper(&new).await {
-        Ok(_) => Ok(vec!["Oper successfully added.".to_owned()]),
+    let added = match cx.store.add_oper(&new).await {
+        Ok(added) => added,
         Err(e) => {
             log_failure(cx, account, &e);
-            Err("Error while adding the new oper.".to_owned())
+            return Err("Error while adding the new oper.".to_owned());
+        }
+    };
+    // ADDUSERCommand.cc:115, `NewAccess &= tOper->getAccess()`: of the rights GNUWorld keeps in the access mask, the
+    // new oper holds none its adder lacks; each is denied by an override.
+    let snapshot = cx.store.snapshot();
+    let cut: Vec<&'static str> = ACCESS_MASK_RIGHTS
+        .iter()
+        .copied()
+        .filter(|right| has_right(&added, right, snapshot) && !has_right(actor, right, snapshot))
+        .collect();
+    for right in cut {
+        if let Err(e) = cx.store.set_right(added.id, right, false).await {
+            log_failure(cx, account, &e);
+            // Not left with rights its adder lacks.
+            if let Err(e) = cx.store.remove_oper(&added.account).await {
+                log_failure(cx, account, &e);
+            }
+            return Err("Error while adding the new oper.".to_owned());
         }
     }
+    Ok(vec!["Oper successfully added.".to_owned()])
 }
 
 /// REMUSER <account>: removes an oper and its rights. Its clients lose access with the next message, as the gate
@@ -193,9 +245,38 @@ async fn remuser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
         ));
     };
     may_remuser(cx.oper, level_of(target), target.server.as_deref())?;
+    // REMUSERCommand.cc:70.
+    cx.chan_log(&format!("REMUSER {}", cx.args.join(" ")));
     let key = target.account.clone();
+    let target_id = target.id;
+    let notice = target.use_notice;
+    // The clients identified as the oper, which lose access with the removal.
+    let snapshot = cx.store.snapshot();
+    let clients: Vec<(rustworld_mesh::SessionId, String)> = cx
+        .net
+        .users
+        .iter()
+        .filter(|(_, u)| snapshot.oper_of(u).is_some_and(|o| o.id == target_id))
+        .map(|(s, u)| (*s, format!("{}!{}@{}", u.nick, u.ident, u.host)))
+        .collect();
     match cx.store.remove_oper(&key).await {
-        Ok(()) => Ok(vec![format!("Successfully deleted oper: {account}")]),
+        Ok(()) => {
+            // REMUSERCommand.cc:72-87.
+            let mut lines = vec![format!("Successfully deleted oper: {account}")];
+            if !clients.is_empty() {
+                lines.push("Deauthenticated the following online clients:".to_owned());
+                for (session, mask) in clients {
+                    lines.push(format!("    {mask}"));
+                    tell(
+                        cx.ctx,
+                        session,
+                        notice,
+                        "You have been removed from my access list, and have been deauthenticated.",
+                    );
+                }
+            }
+            Ok(lines)
+        }
         Err(e) => {
             log_failure(cx, &key, &e);
             Err(format!("Error while deleting oper: {account}"))
@@ -225,175 +306,257 @@ fn on_off_word(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// What a MODUSER line will change, once every option has been checked.
-#[derive(Default)]
-struct ModPlan {
-    patch: OperPatch,
-    /// Drop every rights override (`-ua`).
-    reset_rights: bool,
-    /// The reply line of each option, in order.
-    lines: Vec<String>,
+/// One write of a MODUSER option to `account`; `false` when it failed (logged).
+async fn mod_write(cx: &mut CommandCtx<'_>, account: &str, patch: &OperPatch) -> bool {
+    let by = cx.oper.account.clone();
+    match cx.store.update_oper(account, patch, &by, now_ms()).await {
+        Ok(_) => true,
+        Err(e) => {
+            log_failure(cx, account, &e);
+            false
+        }
+    }
 }
 
+/// MODUSER as GNUWorld runs it (MODUSERCommand.cc:40-497): the options are applied one at a time, each with its own
+/// write and reply, so the options before a failing one stay applied. Replies name the oper as typed (`st[1]`).
 async fn moduser(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     let args = cx.args;
-    let Some(account) = args.first() else {
+    let Some(typed) = args.first() else {
         return Err(syntax(cx));
     };
-    let Some(target) = cx.store.oper_by_account(account).cloned() else {
-        return Err(format!("{account} isn't on my access list"));
-    };
-    if args.len() < 2 {
-        return Err(syntax(cx));
+    // MODUSERCommand.cc:49-52.
+    if typed.len() > 64 {
+        return Err("Oper name can't be more than 64 characters".to_owned());
     }
+    let Some(target) = cx.store.oper_by_account(typed).cloned() else {
+        return Err(format!("{typed} isn't on my access list"));
+    };
+    // MODUSERCommand.cc:64.
+    cx.chan_log(&format!("MODUSER {typed}"));
     let actor = cx.oper;
     let target_level = level_of(&target);
-    let target_server = target.server.as_deref();
     may_moduser(actor, &target)?;
     let smt = actor.level >= Level::Smt.as_i16();
-    let name = &target.account;
-    let mut plan = ModPlan::default();
+    let key = target.account.clone();
+    let mut lines = Vec::new();
+    // An abort keeps the lines so far, as GNUWorld has sent them.
+    macro_rules! abort {
+        ($text:expr) => {{
+            lines.push(String::from($text));
+            return Ok(lines);
+        }};
+    }
     let mut i = 1;
     while let Some(option) = args.get(i) {
         let value = args.get(i + 1).map(String::as_str);
-        i += 2;
         match option.to_ascii_lowercase().as_str() {
-            "-s" => {
-                let pattern = value.ok_or("-s option must get a server")?;
-                if !smt {
-                    return Err("Sorry, only SMT+ users can change an admins' server".to_owned());
-                }
-                let server = match find_server(cx.store, pattern).await {
-                    Ok(found) => found?,
-                    Err(e) => {
-                        log_failure(cx, name, &e);
-                        return Err(format!("Error while associating {name} with {pattern}"));
-                    }
-                };
-                if target_server.is_some_and(|s| s.eq_ignore_ascii_case(&server)) {
-                    plan.lines
-                        .push(format!("{name} already is associated with {server}"));
-                } else {
-                    plan.lines
-                        .push(format!("{name} has been associated with {server}"));
-                    plan.patch.server = Some(Some(server));
-                }
-            }
-            "-op" => {
-                // Without need-op an oper's commands work from a client that is not an IRC operator, so only SMT+
-                // may turn it off; an ADMIN may turn it on for the opers it manages (not for itself).
-                let admin = actor.level >= Level::Admin.as_i16();
-                if !smt && !admin {
-                    return Err("Sorry, the needop flag is required.".to_owned());
-                }
-                let value = value.ok_or("-op option must get on/off")?;
-                let on = on_off(value)
-                    .ok_or_else(|| format!("unknown option {value} for -op must be on/off"))?;
-                let manages = may_manage(actor, target_level, target_server, &MODUSER).is_ok();
-                if !smt && (!on || !manages) {
-                    return Err("Sorry, the needop flag is required.".to_owned());
-                }
-                plan.patch.need_op = Some(on);
-                plan.lines.push(format!(
-                    "NeedOp has been turned {} for {name}",
-                    on_off_word(on)
-                ));
-            }
-            "-autoop" => {
-                let value = value.ok_or("-autoop option must get on/off")?;
-                let on = on_off(value)
-                    .ok_or_else(|| format!("unknown option {value}. -autoop must be on/off"))?;
-                if on && !smt {
-                    return Err("-autoop can only be turned on by SMT+".to_owned());
-                }
-                plan.patch.auto_op = Some(on);
-                plan.lines.push(format!(
-                    "AutoOp has been turned {} for {name}",
-                    on_off_word(on)
-                ));
-            }
+            // MODUSERCommand.cc:169-195.
             "-gl" => {
-                let value = value.ok_or("-gl option must get on/off")?;
-                let on = on_off(value)
-                    .ok_or_else(|| format!("unknown option {value} for -gl must be on/off"))?;
+                let Some(value) = value else {
+                    abort!("-gl option must get on/off")
+                };
+                let Some(on) = on_off(value) else {
+                    abort!(format!("unknown option {value} for -gl must be on/off"))
+                };
                 if on && target_level < Level::Admin && !smt {
-                    return Err("-gl can only be set for ADMINS+".to_owned());
+                    abort!("-gl can only be set for ADMINS+")
                 }
-                plan.patch.get_logs = Some(on);
-                plan.lines.push(format!(
-                    "getLogs have been turned {} for {name}",
+                let patch = OperPatch {
+                    get_logs: Some(on),
+                    ..OperPatch::default()
+                };
+                mod_write(cx, &key, &patch).await;
+                lines.push(format!(
+                    "getLogs have been turned {} for {typed}",
                     on_off_word(on)
                 ));
+                i += 2;
             }
+            // MODUSERCommand.cc:257-280: a bad value is answered and the line goes on.
+            "-autoop" => {
+                let Some(value) = value else {
+                    abort!("-autoop option must get on/off")
+                };
+                match on_off(value) {
+                    Some(true) if !smt => abort!("-autoop can only be turned on by SMT+"),
+                    Some(on) => {
+                        let patch = OperPatch {
+                            auto_op: Some(on),
+                            ..OperPatch::default()
+                        };
+                        mod_write(cx, &key, &patch).await;
+                        lines.push(format!(
+                            "AutoOp has been turned {} for {typed}",
+                            on_off_word(on)
+                        ));
+                    }
+                    None => lines.push(format!("unknown option {value}. -autoop must be on/off")),
+                }
+                i += 2;
+            }
+            // MODUSERCommand.cc:281-302.
             "-mt" => {
-                let value = value.ok_or("-mt option must get message type")?;
-                // `on` means NOTICEs; GNUWorld's n/notice and m/message are understood too.
+                let Some(value) = value else {
+                    abort!("-mt option must get message type")
+                };
+                // GNUWorld's n/notice and m/message; `on` and `off` are understood too.
                 let notice = match value.to_ascii_lowercase().as_str() {
                     "on" | "n" | "notice" => true,
                     "off" | "m" | "message" => false,
-                    _ => {
-                        return Err(format!(
-                            "unknown option {value} for -mt must be n/m/notice/message"
-                        ));
+                    _ => abort!(format!(
+                        "unknown option {value} for -mt must be n/m/notice/message"
+                    )),
+                };
+                let patch = OperPatch {
+                    use_notice: Some(notice),
+                    ..OperPatch::default()
+                };
+                mod_write(cx, &key, &patch).await;
+                let kind = if notice { "NOTICES" } else { "MESSAGES" };
+                lines.push(format!("{typed} will now get {kind}"));
+                i += 2;
+            }
+            // MODUSERCommand.cc:325-361.
+            "-s" => {
+                let Some(pattern) = value else {
+                    abort!("-s option must get a server")
+                };
+                if !smt {
+                    abort!("Sorry, only SMT+ users can change an admins' server")
+                }
+                if pattern.len() > SERVER_MAX_NAME {
+                    abort!("Server name can't be more than 128 characters")
+                }
+                let server = match find_server(cx.store, pattern).await {
+                    Ok(Some(server)) => server,
+                    Ok(None) => abort!(format!(
+                        "I can't see a server in the database that matches {pattern}"
+                    )),
+                    Err(e) => {
+                        log_failure(cx, &key, &e);
+                        abort!(format!(
+                            "I can't see a server in the database that matches {pattern}"
+                        ))
                     }
                 };
-                plan.patch.use_notice = Some(notice);
-                let kind = if notice { "NOTICES" } else { "MESSAGES" };
-                plan.lines.push(format!("{name} will now get {kind}"));
+                let current = cx
+                    .store
+                    .oper_by_account(&key)
+                    .and_then(|o| o.server.clone());
+                if current.is_some_and(|s| s.eq_ignore_ascii_case(&server)) {
+                    // GNUWorld prints the server twice.
+                    lines.push(format!("{server} already is associated with {server}"));
+                } else {
+                    let patch = OperPatch {
+                        server: Some(Some(server.clone())),
+                        ..OperPatch::default()
+                    };
+                    if !mod_write(cx, &key, &patch).await {
+                        abort!(format!("Error while associating {typed} with {server}"))
+                    }
+                    lines.push(format!("{typed} has been associated with {server}"));
+                }
+                i += 2;
             }
-            "-e" => {
-                let email = value.ok_or("-e option requires an e-mail address.")?;
-                plan.patch.email = Some(Some(email.to_owned()));
-                plan.lines
-                    .push(format!("Successfully updated e-mail address for {name}."));
+            // MODUSERCommand.cc:362-385: below SMT the option is refused and skipped with its value; a bad value is
+            // answered and the line goes on.
+            "-op" => {
+                if !smt {
+                    lines.push("Sorry, the needop flag is required.".to_owned());
+                    i += 2;
+                    continue;
+                }
+                let Some(value) = value else {
+                    abort!("-op option must get on/off")
+                };
+                match on_off(value) {
+                    Some(on) => {
+                        let patch = OperPatch {
+                            need_op: Some(on),
+                            ..OperPatch::default()
+                        };
+                        mod_write(cx, &key, &patch).await;
+                        lines.push(format!(
+                            "NeedOp has been turned {} for {typed}",
+                            on_off_word(on)
+                        ));
+                    }
+                    None => lines.push(format!("unknown option {value} for -no must be on/off")),
+                }
+                i += 2;
             }
-            "-uf" => {
-                let value = value.ok_or("-uf option must get an argument.")?;
-                // GNUWorld offers no UHS here: an oper is not demoted to UHS.
-                let new = Level::parse(value)
-                    .filter(|l| *l != Level::Uhs)
-                    .ok_or("Bad option for -uf, must be CODER, SMT, ADMIN or OPER".to_owned())?;
-                may_update_level(actor, new)?;
-                plan.patch.level = Some(new.as_i16());
-                plan.lines
-                    .push(format!("Successfully updated flags for {name}."));
-            }
+            // MODUSERCommand.cc:386-402: a flag without a value; a refusal is answered and the line goes on.
             "-ua" => {
-                // A flag without a value.
-                i -= 1;
-                may_update_access(actor, target_level)?;
-                plan.reset_rights = true;
-                plan.lines
-                    .push(format!("Successfully updated access level for {name}."));
+                match may_update_access(actor, target_level) {
+                    Err(refusal) => lines.push(refusal.to_owned()),
+                    Ok(()) => {
+                        let reset = match cx.store.clear_rights(target.id).await {
+                            Ok(_) => true,
+                            Err(e) => {
+                                log_failure(cx, &key, &e);
+                                false
+                            }
+                        };
+                        lines.push(if reset {
+                            format!("Successfully updated access level for {typed}.")
+                        } else {
+                            format!("Error while updating access level for {typed}.")
+                        });
+                    }
+                }
+                i += 1;
             }
+            // MODUSERCommand.cc:403-437: a bad or refused level is answered and the line goes on.
+            "-uf" => {
+                let Some(value) = value else {
+                    abort!("-uf option must get an argument.")
+                };
+                // GNUWorld offers no UHS here: an oper is not demoted to UHS.
+                match Level::parse(value).filter(|l| *l != Level::Uhs) {
+                    None => lines
+                        .push("Bad option for -uf, must be CODER, SMT, ADMIN or OPER".to_owned()),
+                    Some(new) => match may_update_level(actor, new) {
+                        Err(refusal) => lines.push(refusal.to_owned()),
+                        Ok(()) => {
+                            let patch = OperPatch {
+                                level: Some(new.as_i16()),
+                                ..OperPatch::default()
+                            };
+                            lines.push(if mod_write(cx, &key, &patch).await {
+                                format!("Successfully updated flags for {typed}.")
+                            } else {
+                                format!("Error while updating flags for {typed}.")
+                            });
+                        }
+                    },
+                }
+                i += 2;
+            }
+            // MODUSERCommand.cc:475-491.
+            "-e" => {
+                let Some(email) = value else {
+                    abort!("-e option requires an e-mail address.")
+                };
+                let patch = OperPatch {
+                    email: Some(Some(email.to_owned())),
+                    ..OperPatch::default()
+                };
+                lines.push(if mod_write(cx, &key, &patch).await {
+                    format!("Successfully updated e-mail address for {typed}.")
+                } else {
+                    format!("Error while updating e-mail address for {typed}.")
+                });
+                i += 2;
+            }
+            // MODUSERCommand.cc:492-495.
             _ => {
-                // Skipped on its own, as GNUWorld does; the options around it still apply.
-                i -= 1;
-                plan.lines.push(format!("Unknown option {option}"));
+                lines.push(format!("Unknown option {option}"));
+                i += 1;
             }
         }
     }
-    if plan.patch == OperPatch::default() && !plan.reset_rights {
-        // Only unknown options: nothing to write.
-        return Ok(plan.lines);
-    }
-    let failed = format!("Error while updating {name}");
-    // The rights go first, in one statement: if that fails, nothing else has changed.
-    if plan.reset_rights
-        && let Err(e) = cx.store.clear_rights(target.id).await
-    {
-        log_failure(cx, name, &e);
-        return Err(failed);
-    }
-    if let Err(e) = cx
-        .store
-        .update_oper(name, &plan.patch, &actor.account, now_ms())
-        .await
-    {
-        log_failure(cx, name, &e);
-        return Err(failed);
-    }
-    Ok(plan.lines)
+    Ok(lines)
 }
 
 /// The level a bulk flag (`-allopers`, `-alladmins`, `-allsmts`, `-allcoders`, any case) names.
@@ -501,15 +664,25 @@ async fn addcommand(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
                 return Err(syntax(cx));
             };
             at += 1;
+            // ADDCOMMANDCommand.cc:120-123.
+            if who.len() > 64 {
+                return Err("Oper name can't be more than 64 characters in length.".to_owned());
+            }
             Some(named_oper(cx, who)?)
         }
     };
     let Some(word) = args.get(at) else {
         return Err(syntax(cx));
     };
+    // ADDCOMMANDCommand.cc:134-137.
+    if word.len() > 128 {
+        return Err("Command name can't be more than 128 characters in length.".to_owned());
+    }
     let Some(command) = resolve(word, cx.store.snapshot()) else {
         return Err(format!("Command '{word}' does not exist!"));
     };
+    // ADDCOMMANDCommand.cc:145.
+    cx.chan_log_command();
     let actor = cx.oper;
     // A CODER may hand out any command, even one it was denied.
     if actor.level < Level::Coder.as_i16() && !has_right(actor, command.name, cx.store.snapshot()) {
@@ -592,7 +765,7 @@ async fn addcommand(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
                 command.name,
                 target.account
             );
-            cx.ctx.log_event(LogLevel::INFO, None, &text);
+            cx.chan_log(&text);
         }
         count += 1;
     }
@@ -620,13 +793,22 @@ async fn remcommand(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     let (Some(who), Some(word)) = (args.first(), args.get(1)) else {
         return Err(syntax(cx));
     };
+    // REMCOMMANDCommand.cc:54-57, 102-105.
+    if who.len() > 64 {
+        return Err("Oper name can't be more than 64 characters".to_owned());
+    }
     let targets = match bulk_flag(cx, who)? {
         Some(level) => Targets::Bulk(bulk_targets(cx.store, level, false)),
         None => Targets::One(named_oper(cx, who)?),
     };
+    if word.len() > 128 {
+        return Err("Command name can't be more than 128 characters".to_owned());
+    }
     let Some(command) = resolve(word, cx.store.snapshot()) else {
         return Err(format!("Command {word} does not exist!"));
     };
+    // REMCOMMANDCommand.cc:115.
+    cx.chan_log_command();
     let actor = cx.oper;
     let (opers, bulk) = match targets {
         Targets::One(o) => {
@@ -710,6 +892,8 @@ async fn suspend(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     let Some(target) = cx.store.oper_by_account(account).cloned() else {
         return Err(format!("{account} isn't on my access list"));
     };
+    // SUSPENDCommand.cc:53.
+    cx.chan_log_command();
     let actor = cx.oper;
     may_manage(actor, level_of(&target), target.server.as_deref(), &SUSPEND)?;
     let now = now_ms();
@@ -733,18 +917,21 @@ async fn suspend(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
         }
         (Some(level.as_i16()), 4)
     } else {
-        (None, 2)
+        // SUSPENDCommand.cc:100: OPER unless `-l` says otherwise.
+        (Some(Level::Oper.as_i16()), 2)
     };
-    let Some(reason) = cx.rest(reason_at) else {
+    // SUSPENDCommand.cc:126: the words from the reason on, joined by single spaces.
+    if cx.args.len() <= reason_at {
         return Err(syntax(cx));
-    };
+    }
+    let reason = cx.args[reason_at..].join(" ");
     let length_ms = i64::try_from(length.as_millis()).unwrap_or(i64::MAX);
     let patch = OperPatch {
         suspension: Some(Some(Suspension {
             until: now.saturating_add(length_ms),
             level,
             by: actor.account.clone(),
-            reason: reason.to_owned(),
+            reason,
         })),
         ..OperPatch::default()
     };
@@ -773,6 +960,8 @@ async fn unsuspend(cx: &mut CommandCtx<'_>) -> Result<Reply, Refusal> {
     let Some(target) = cx.store.oper_by_account(account).cloned() else {
         return Err(format!("{account} isn't on my access list"));
     };
+    // UNSUSPENDCommand.cc:56.
+    cx.chan_log_command();
     let actor = cx.oper;
     may_manage(
         actor,
@@ -846,19 +1035,27 @@ pub(crate) fn listusers_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a,
 }
 
 fn listusers(cx: &CommandCtx<'_>) -> Result<Reply, Refusal> {
+    // LISTUSERSCommand.cc:46-64, word for word: `-l` in lower case only; after a level the next word is skipped too;
+    // a bad level is answered with the word after it (empty when there is none).
+    let args = cx.args;
     let mut wanted: Vec<Level> = Vec::new();
-    let mut words = cx.args.iter();
-    while let Some(word) = words.next() {
-        // Other words are skipped, as GNUWorld does.
-        if word.eq_ignore_ascii_case("-l") {
-            let value = words
-                .next()
-                .ok_or("-l option must get the level of the oper to show")?;
-            let level = Level::parse(value).ok_or_else(|| {
-                format!("invalid oper level {value}, valid options are: coder/smt/admin/oper/uhs")
-            })?;
+    let mut pos = 0;
+    while pos < args.len() {
+        if args[pos] == "-l" {
+            pos += 1;
+            let Some(value) = args.get(pos) else {
+                return Err("-l option must get the level of the oper to show".to_owned());
+            };
+            pos += 1;
+            let Some(level) = Level::parse(value) else {
+                let next = args.get(pos).map_or("", String::as_str);
+                return Err(format!(
+                    "invalid oper level {next}, valid options are: coder/smt/admin/oper/uhs"
+                ));
+            };
             wanted.push(level);
         }
+        pos += 1;
     }
     let entries: Vec<String> = cx
         .store
