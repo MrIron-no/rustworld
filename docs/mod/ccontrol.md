@@ -229,8 +229,12 @@ again the module logs `the module task was behind; <n> log lines were not copied
 
 mod.ccontrol holds clients to per-network-block limits (GNUWorld's "ISPs"). `LIMITS` manages **limit groups**, each
 with netblocks, a limit on connections and one on connections with the same ident, and the prefix clients are
-counted on (`LIMITS addisp isp 10 64`; `chccidr` sets the IPv4 and IPv6 prefixes explicitly). `LIMITS list`,
-`list-old`, `info`, `userinfo` and `ipinfo` show the groups and what they count; `clearall -f` removes every group.
+counted on (`LIMITS addisp isp 10 64`: a cidr up to 32 is the IPv4 prefix, above 32 the IPv6 prefix; `chccidr
+<group> <cidr>` reads its cidr the same way, and `chccidr <group> <v4 bits> <v6 bits>` sets both). The flag subcommands
+(`forcecount`, `glunidented`, `active`, `nogline`, `group`) take GNUWorld's `yes`/`no`, and `on`/`off` too. `LIMITS
+list`, `list-old`, `info`, `userinfo` and `ipinfo` show the groups and what they count, in GNUWorld's formats; `list-old`
+and `info` show the prefix of the family a group has netblocks of, both when it has netblocks of both families or
+none. `clearall -f` removes every group.
 `CONFIG` sets the length of the automatic G-lines and the burst pacing.
 
 - **Shared netblocks.** As in GNUWorld, a netblock may belong to several groups; a group holds a block once.

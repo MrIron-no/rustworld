@@ -68,7 +68,6 @@ SGLINECommand.cc), M7 (CLEARCHANCommand.cc:98-106), M14 (cc:685-697).
 - LIST glines;
 - non-canonical IPv4 accepted and rewritten;
 - CLEARCHAN -d OPERPART;
-- "Reloaded %d netblock%s";
 - the ADDISP ident default;
 - `-GTime` effect;
 - `max_clones` 0;
@@ -143,8 +142,8 @@ Final status of each row. Line numbers checked: processGlineQueue is ccontrol.cc
 | T3 | fixed (300). | gline/mod.rs `CHANNEL_MAX` | `channel_names_longer_than_gnuworld_takes_are_refused` |
 | T4 | fixed (`remove a this gline`). | gline/mask.rs | `remgline_and_remgchan_deactivate` |
 | T5 | fixed (two spaces). | cmd_channel.rs | `kick_refusals` |
-| T6 | partly: `exceeed`, ADDISP success without the family suffix, `SQL Insertion failed.` for ADDISP, `LIMITS <args>` msgchan line, CONFIG usage and texts. Not done: `yes/no` flag values (the port keeps `on`/`off` too), `Reloaded %d netblock%s`, CHCCIDR, the GLUNIDENTED note, the reassigned tail, the `:`/`.` refusal, LIST/LIST-OLD widths and columns, the 0/0 counters and the IPv6 /64 display. | cmd_limits/ | `addisp_creates_a_group`, `addisp_cidr_picks_the_family` |
+| T6 | fixed. Earlier: `exceeed`, ADDISP success without the family suffix, `SQL Insertion failed.` for ADDISP, `LIMITS <args>` msgchan line, CONFIG usage and texts. Now: the flags' `<yes\|no>` syntax and `must be yes or no` (input takes `on`/`off` too); `Reloaded %d netblock%s for %s` before each flag and CHCCIDR change (ccontrol.cc:5061); CHCCIDR's `Invalid cidr range. Must be between 8-128` and `%s is now checking clones on /%ds. Limit: %d` (dual prefixes: one cidr up to 32 sets IPv4, above 32 IPv6; two cidrs set both, the reply naming both, and the syntax gives the optional `[IPv6 CloneCidr]`); GLUNIDENTED's reply without the note; the reassigned tail `. 0 users were reassigned from other netblocks` (GNUWorld never counts it, ccontrol.cc:5688) with the netblock as typed; the `':' *or* '.'` refusal after the canonical-form check (it catches the IPv4-mapped forms the port's check lets through); LIST in listIpLExceptions' printf columns; LIST-OLD/INFO without the ident limit, the prefix of the group's one family (both when it has netblocks of both or none: dual prefixes); USERINFO/IPINFO `0/0` when no client has the ident; the IPv6 block shown as GNUWorld prints it (`2001:db8::/64`). Also ADDISP's `Invalid CloneCidr range. Must be 8-128` after the name check (insertIpLisp, ccontrol.cc:5213). Kept: the port's IPv4-of-two and G-line-width refusals of CHCCIDR and ADDISP. | cmd_limits/change.rs, groups.rs, show.rs, mod.rs | `flags_take_yes_or_no_and_reload_the_netblocks`, `chccidr_texts`, `addisp_refuses_an_existing_name_first`, `addnetblock_texts`, `list_has_gnuworlds_columns`, `list_old_and_info_have_gnuworlds_line`, `info_wraps_long_netblock_lists`, `ipinfo_counters_and_the_ipv6_block` (cmd_limits/tests/texts.rs); `addisp_creates_a_group`, `addisp_cidr_picks_the_family`, `netblocks_change_what_ipinfo_and_the_engine_see`, `netblocks_may_be_shared_by_groups` |
 | T7 | fixed. | cmd_gline.rs | `sgline_wants_user_at_host_without_rn` |
 | T8 | fixed (no `\n`, the name as typed). | cmd_channel.rs | `channel_names_longer_than_gnuworld_takes_are_refused` |
 
-Open mismatches: the T6 LIMITS texts listed as not done above.
+Open mismatches: none.

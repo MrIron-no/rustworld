@@ -5,7 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use rustworld_util::ip::Cidr;
 
-use super::change::clone_prefix;
+use super::change::{cidr_in_range, clone_prefix};
 use super::{
     INSERT_FAILED, WRITE_FAILED, actor, blocks_of, clone_bits, find_group, held, held_by,
     log_failure, name_refusal, now_ms,
@@ -29,16 +29,19 @@ pub(super) async fn addisp(cx: &mut CommandCtx<'_>, args: &[String]) -> Result<S
     let Some(max) = max.parse::<i32>().ok().filter(|n| *n > 0) else {
         return Err(syntax());
     };
-    // One prefix in the native bits of either family: up to 32 it can only be IPv4's, above it only IPv6's.
-    let family = match cidr.parse::<u8>() {
-        Ok(0..=32) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-        Ok(33..=128) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
-        _ => return Err("Invalid clone cidr: must be between 0 and 128".to_owned()),
-    };
-    let bits = clone_prefix(cidr, family)?;
+    // LIMITSCommand.cc:92-97, before insertIpLisp looks at the cidr.
     if find_group(cx.store.snapshot(), name).is_some() {
         return Err("An isp already exists with that name.".to_owned());
     }
+    // insertIpLisp (ccontrol.cc:5213-5216).
+    let bits = cidr_in_range(cidr, "Invalid CloneCidr range. Must be 8-128")?;
+    // One prefix in the native bits of either family: up to 32 it can only be IPv4's, above it only IPv6's.
+    let family = if bits <= 32 {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    };
+    let bits = clone_prefix(bits, family)?;
     // insertIpLisp (ccontrol.cc:5234): the ident limit is CONFIG -IClones.
     let iclones = i32::try_from(cx.store.settings().max_ident_clones).unwrap_or(i32::MAX);
     let mut new = NewLimitGroup::new(name, max, iclones);
@@ -80,13 +83,18 @@ pub(super) async fn addnetblock(cx: &mut CommandCtx<'_>, args: &[String]) -> Rep
                 return vec![WRITE_FAILED.to_owned()];
             }
             let users = held_by(&held(cx.store.snapshot(), cx.net), &nb);
+            // insertIpLnb (ccontrol.cc:5838-5851), the netblock as typed. GNUWorld declares `reassignedcount`
+            // (ccontrol.cc:5688) and never counts it, so the tail always says 0.
             let how = if g.force_count {
-                format!("match {cidr}")
+                format!("match {text}")
             } else {
-                format!("have {cidr} as the narrowest match")
+                format!("have {text} as the narrowest match")
             };
             vec![
-                format!("There are currently \u{2}{users} users\u{2} online that {how}"),
+                format!(
+                    "There are currently \u{2}{users} users\u{2} online that {how}. 0 users were reassigned from \
+                     other netblocks"
+                ),
                 format!("Successfully added '{text}' to '{name}'"),
             ]
         }
@@ -94,26 +102,31 @@ pub(super) async fn addnetblock(cx: &mut CommandCtx<'_>, args: &[String]) -> Rep
     }
 }
 
-/// The group `name` and the block `text` to give it, or the refusal. A block other groups hold may be given (the groups
-/// then share it, as GNUWorld's stock groups do); one the group holds already, or that overlaps one of its blocks, is
-/// refused.
+/// The group `name` and the block `text` to give it, or the refusal, in insertIpLnb's order (ccontrol.cc:5687-5778).
+/// A block other groups hold may be given (the groups then share it, as GNUWorld's stock groups do); one the group
+/// holds already, or that overlaps one of its blocks, is refused.
 fn check_netblock(tables: &Snapshot, name: &str, text: &str) -> Result<(LimitGroup, Cidr), String> {
     let g = find_group(tables, name).ok_or("Isp not found. Use ADDISP first")?;
     let invalid = || "Invalid cidr netblock provided".to_owned();
     let (addr, _) = text.split_once('/').ok_or_else(invalid)?;
     let cidr = Cidr::parse(text).map_err(|_| invalid())?;
     let given = addr.parse::<IpAddr>().map_err(|_| invalid())?;
-    if given.to_canonical() != cidr.addr() {
-        return Err(format!(
-            "Unwanted cidr format: {text}  -  Suggestion: {cidr}"
-        ));
-    }
     let bits = clone_bits(g, cidr.addr());
     if !g.is_group && i16::from(cidr.bits()) > bits {
         return Err(format!(
             "{}'s clone limit is per /{bits}. You can't add a netblock smaller than that",
             g.name
         ));
+    }
+    if given.to_canonical() != cidr.addr() {
+        return Err(format!(
+            "Unwanted cidr format: {text}  -  Suggestion: {cidr}"
+        ));
+    }
+    // ccontrol.cc:5739-5742. GNUWorld's canonical-form check refuses such an address first; the port's lets an
+    // IPv4-mapped one through, so this refuses it.
+    if addr.contains('.') && addr.contains(':') {
+        return Err("LIMITS command only accepts ':' *or* '.' chars, not both".to_owned());
     }
     if blocks_of(tables, g.id).any(|n| n.cidr == cidr) {
         return Err(format!(

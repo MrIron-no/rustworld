@@ -27,7 +27,7 @@ fn net() -> State {
 
 /// The fixture over [`net`], with two plain default groups instead of the stock four, so the tests see one group per
 /// family: `default32` (5 per /32, 3 per ident, on 0.0.0.0/0) and `default64` (5 per /64, 3 per ident, on ::/0).
-async fn fixture(test: &str) -> Option<Fixture> {
+pub(super) async fn fixture(test: &str) -> Option<Fixture> {
     let mut f = Fixture::new(test).await?.with_net(net());
     let store = f.store_mut();
     for name in ["default24", "default48"] {
@@ -41,16 +41,16 @@ async fn fixture(test: &str) -> Option<Fixture> {
     Some(f)
 }
 
-async fn say(f: &mut Fixture, text: &str) -> Vec<String> {
+pub(super) async fn say(f: &mut Fixture, text: &str) -> Vec<String> {
     f.notices(1, text).await
 }
 
-fn ip(s: &str) -> IpAddr {
+pub(super) fn ip(s: &str) -> IpAddr {
     s.parse().unwrap()
 }
 
 /// The names of the groups the engine holds `addr` to.
-fn engine_groups(f: &Fixture, addr: &str) -> Vec<String> {
+pub(super) fn engine_groups(f: &Fixture, addr: &str) -> Vec<String> {
     matching(ip(addr), f.store().snapshot())
         .iter()
         .map(|m| m.group.name.clone())
@@ -58,7 +58,7 @@ fn engine_groups(f: &Fixture, addr: &str) -> Vec<String> {
 }
 
 /// Adds group `isp1` (10 connections, 2 per ident) counted per /24, and its netblock 192.168.1.0/24.
-async fn add_isp1(f: &mut Fixture) {
+pub(super) async fn add_isp1(f: &mut Fixture) {
     say(f, "LIMITS addisp isp1 10 24 abuse@isp1.example").await;
     say(f, "LIMITS chilimit isp1 2").await;
     say(f, "LIMITS addnetblock isp1 192.168.1.0/24").await;
@@ -131,16 +131,14 @@ async fn addisp_creates_a_group() {
     ] {
         assert_eq!(say(&mut f, line).await, [syntax], "{line}");
     }
-    // The clone cidr is held to the bounds CHCCIDR holds the prefix of its family to.
-    let range = "Invalid clone cidr: must be between 0 and 128";
+    // insertIpLisp (ccontrol.cc:5213-5216): the clone cidr must be 8-128; the port also holds it to the bounds
+    // CHCCIDR holds the prefix of its family to.
+    let range = "Invalid CloneCidr range. Must be 8-128";
     for (line, reply) in [
         ("LIMITS addisp isp2 5 129", range),
         ("LIMITS addisp isp2 5 x", range),
-        (
-            "LIMITS addisp isp2 5 0",
-            "Refusing /0 for IPv4: automatic G-lines wider than /16 are refused, so clones counted per /0 \
-                 could never be G-lined",
-        ),
+        ("LIMITS addisp isp2 5 0", range),
+        ("LIMITS addisp isp2 5 7", range),
         (
             "LIMITS addisp isp2 5 15",
             "Refusing /15 for IPv4: automatic G-lines wider than /16 are refused, so clones counted per /15 \
@@ -248,7 +246,7 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
         say(&mut f, "LIMITS ipinfo 192.168.1.5").await,
         [
             "--- Listing limits infos for 192.168.1.5 ---",
-            "default32: 1/5 connections for 192.168.1.5/32 (ref: 0.0.0.0/0) - 0/3 connections for \
+            "default32: 1/5 connections for 192.168.1.5/32 (ref: 0.0.0.0/0) - 0/0 connections for \
                  (null)@192.168.1.5/32",
             "--- End of limits infos ---",
         ]
@@ -260,7 +258,8 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
     assert_eq!(
         say(&mut f, "LIMITS addnetblock isp1 192.168.1.0/24").await,
         [
-            "There are currently \u{2}2 users\u{2} online that have 192.168.1.0/24 as the narrowest match",
+            "There are currently \u{2}2 users\u{2} online that have 192.168.1.0/24 as the narrowest match. 0 users \
+             were reassigned from other netblocks",
             "Successfully added '192.168.1.0/24' to 'isp1'",
         ]
     );
@@ -297,7 +296,7 @@ async fn netblocks_change_what_ipinfo_and_the_engine_see() {
     assert_eq!(engine_groups(&f, "192.168.1.5"), ["default32"]);
     assert_eq!(
         say(&mut f, "LIMITS ipinfo 192.168.1.5").await[1],
-        "default32: 1/5 connections for 192.168.1.5/32 (ref: 0.0.0.0/0) - 0/3 connections for \
+        "default32: 1/5 connections for 192.168.1.5/32 (ref: 0.0.0.0/0) - 0/0 connections for \
              (null)@192.168.1.5/32"
     );
     let store = Store::open(f.pool.clone()).await.unwrap();
@@ -337,41 +336,11 @@ async fn ipinfo_counts_connected_clients_and_whole_groups() {
              e@192.168.1.0/24"
     );
     // A group counts all its netblocks together and names the ident count after itself.
-    say(&mut f, "LIMITS group isp1 on").await;
+    say(&mut f, "LIMITS group isp1 yes").await;
     assert_eq!(
         say(&mut f, "LIMITS ipinfo e@172.16.0.1").await[1],
         "isp1: 2/10 connections for 172.16.0.0/24 (ref: 172.16.0.0/24) - 1/2 connections for e@isp1"
     );
-}
-
-#[tokio::test]
-async fn info_wraps_long_netblock_lists() {
-    let Some(mut f) = fixture("info_wraps_long_netblock_lists").await else {
-        return;
-    };
-    add_isp1(&mut f).await;
-    for i in 0..12 {
-        say(&mut f, &format!("LIMITS addnetblock isp1 10.{i}.0.0/16")).await;
-    }
-    let lines = say(&mut f, "LIMITS info isp1").await;
-    assert_eq!(lines.len(), 4, "{lines:#?}");
-    // alice and bob (10.0.0.0/16) and eve and fred (192.168.1.0/24).
-    assert!(
-            lines[1].starts_with(
-                "isp1 (4)   abuse@isp1.example    Limit: 10 per /24 (IPv4), /64 (IPv6)    Ident limit: 2    \
-                 Netblocks: 192.168.1.0/24 (2),  10.0.0.0/16 (2),  10.1.0.0/16 (0),  "
-            ),
-            "{}",
-            lines[1]
-        );
-    assert!(lines[1].len() > 200 && lines[1].len() < 230, "{}", lines[1]);
-    assert!(lines[2].starts_with("        10."), "{}", lines[2]);
-    // Every netblock is listed once, the continuation line without a leading separator.
-    // Line 1 also has " (4)", " (IPv4)" and " (IPv6)".
-    let listed = lines[1].matches(" (").count() - 3 + lines[2].matches(" (").count();
-    assert_eq!(listed, 13);
-    assert!(!lines[2].trim_start().starts_with(','));
-    assert_eq!(lines[3], "-= End of isp info =-");
 }
 
 #[tokio::test]
@@ -464,7 +433,8 @@ async fn netblocks_may_be_shared_by_groups() {
     assert_eq!(
         say(&mut f, "LIMITS addnetblock isp2 0.0.0.0/0").await,
         [
-            "There are currently \u{2}4 users\u{2} online that have 0.0.0.0/0 as the narrowest match",
+            "There are currently \u{2}4 users\u{2} online that have 0.0.0.0/0 as the narrowest match. 0 users \
+             were reassigned from other netblocks",
             "Successfully added '0.0.0.0/0' to 'isp2'",
         ]
     );
@@ -496,31 +466,6 @@ async fn netblocks_may_be_shared_by_groups() {
         "{blocks:?}"
     );
     assert_eq!(blocks.len(), 2, "{blocks:?}");
-}
-
-#[tokio::test]
-async fn list_old_lists_every_group() {
-    let Some(mut f) = fixture("list_old_lists_every_group").await else {
-        return;
-    };
-    add_isp1(&mut f).await;
-    let plain = say(&mut f, "LIMITS list-old").await;
-    assert_eq!(
-        plain,
-        [
-            "-= ISP list - listing a total of 3 ISPs =-",
-            "default32 (2)       Limit: 5 per /32 (IPv4), /64 (IPv6)    Ident limit: 3    Netblocks: 0.0.0.0/0 (2)",
-            "default64 (1)       Limit: 5 per /32 (IPv4), /64 (IPv6)    Ident limit: 3    Netblocks: ::/0 (1)",
-            "isp1 (2)       Limit: 10 per /24 (IPv4), /64 (IPv6)    Ident limit: 2    Netblocks: 192.168.1.0/24 (2)",
-            "-= End of isp list =-",
-        ]
-    );
-    // `-e` shows the contact addresses.
-    assert_eq!(
-        say(&mut f, "LIMITS list-old -E").await[3],
-        "isp1 (2)   abuse@isp1.example    Limit: 10 per /24 (IPv4), /64 (IPv6)    Ident limit: 2    \
-         Netblocks: 192.168.1.0/24 (2)"
-    );
 }
 
 #[tokio::test]
@@ -582,38 +527,6 @@ async fn delnetblock_refusals() {
         assert_eq!(say(&mut f, line).await, [reply], "{line}");
     }
     assert_eq!(f.store().netblocks().len(), 3);
-}
-
-#[tokio::test]
-async fn list_and_info() {
-    let Some(mut f) = fixture("list_and_info").await else {
-        return;
-    };
-    add_isp1(&mut f).await;
-    say(&mut f, "LIMITS nogline isp1 on").await;
-    assert_eq!(
-        say(&mut f, "LIMITS list").await,
-        [
-            "IP              Count  Limit       ISP count  ISP        Tags",
-            "0.0.0.0/0       2      5 per /32   2          default32",
-            "::/0            1      5 per /64   1          default64",
-            "192.168.1.0/24  2      10 per /24  2          isp1       [NO G]",
-        ]
-    );
-    assert_eq!(
-        say(&mut f, "LIMITS info ISP1").await,
-        [
-            "-= ISP info for: isp1 =-",
-            "isp1 (2)  [NO G]  abuse@isp1.example    Limit: 10 per /24 (IPv4), /64 (IPv6)    Ident limit: 2    \
-                 Netblocks: 192.168.1.0/24 (2)",
-            "-= End of isp info =-",
-        ]
-    );
-    assert_eq!(
-        say(&mut f, "LIMITS info nosuch").await,
-        ["No ISP found with name: nosuch"]
-    );
-    assert_eq!(say(&mut f, "LIMITS info").await, ["SYNTAX: info <isp>"]);
 }
 
 #[tokio::test]
@@ -707,134 +620,6 @@ async fn chlimit_chilimit_chname_chemail() {
     assert!(g.modified_at.is_some());
     assert!(f.store().limit_group_by_name("isp1").is_none());
     assert_eq!(engine_groups(&f, "192.168.1.5"), ["isp2"]);
-}
-
-#[tokio::test]
-async fn flags_toggle() {
-    let Some(mut f) = fixture("flags_toggle").await else {
-        return;
-    };
-    add_isp1(&mut f).await;
-    for (line, reply) in [
-        (
-            "LIMITS forcecount isp1 on",
-            "forcecount for isp1 is now enabled",
-        ),
-        (
-            "LIMITS forcecount isp1 OFF",
-            "forcecount for isp1 is now disabled",
-        ),
-        (
-            "LIMITS glunidented isp1 on",
-            "glunidented for isp1 is now enabled (unidented clients are only reported, never refused or \
-                 G-lined)",
-        ),
-        (
-            "LIMITS glunidented isp1 off",
-            "glunidented for isp1 is now disabled",
-        ),
-        ("LIMITS group isp1 yes", "group for isp1 is now enabled"),
-        ("LIMITS group isp1 no", "group for isp1 is now disabled"),
-        (
-            "LIMITS nogline isp1 on",
-            "G-lines on isp1 deactivated. Limits will keep being enforced via iauth.",
-        ),
-        ("LIMITS nogline isp1 off", "G-lines on isp1 activated."),
-        (
-            "LIMITS active isp1 off",
-            "Limits are no longer enforced on isp1",
-        ),
-        (
-            "LIMITS forcecount isp1",
-            "SYNTAX: FORCECOUNT <isp> <on|off>",
-        ),
-        (
-            "LIMITS glunidented isp1",
-            "SYNTAX: GLUNIDENTED <isp> <on|off>",
-        ),
-        ("LIMITS group isp1", "SYNTAX: GROUP <isp> <on|off>"),
-        ("LIMITS nogline isp1", "SYNTAX: NOGLINE <isp> <on|off>"),
-        ("LIMITS active isp1", "SYNTAX: ACTIVE <isp> <on|off>"),
-        ("LIMITS active isp1 maybe", "must be on or off"),
-        ("LIMITS active nosuch on", "Isp not found."),
-    ] {
-        assert_eq!(say(&mut f, line).await, [reply], "{line}");
-    }
-    // An inactive group no longer applies.
-    assert_eq!(engine_groups(&f, "192.168.1.5"), ["default32"]);
-    let g = Store::open(f.pool.clone()).await.unwrap();
-    let g = g.limit_group_by_name("isp1").unwrap();
-    assert!(!g.active && !g.force_count && !g.gline_unidented && !g.is_group && !g.no_gline);
-    assert_eq!(
-        say(&mut f, "LIMITS active isp1 on").await,
-        ["Limits are now enforced on isp1"]
-    );
-    say(&mut f, "LIMITS forcecount isp1 on").await;
-    say(&mut f, "LIMITS glunidented isp1 on").await;
-    say(&mut f, "LIMITS group isp1 on").await;
-    say(&mut f, "LIMITS nogline isp1 on").await;
-    let g = f.store().limit_group_by_name("isp1").unwrap();
-    assert!(g.active && g.force_count && g.gline_unidented && g.is_group && g.no_gline);
-}
-
-#[tokio::test]
-async fn chccidr_bounds() {
-    let Some(mut f) = fixture("chccidr_bounds").await else {
-        return;
-    };
-    say(&mut f, "LIMITS addisp isp1 10 32").await;
-    for (line, reply) in [
-        (
-            "LIMITS chccidr isp1 24 48",
-            "isp1 is now checking clones on /24 (IPv4) and /48 (IPv6). Limit: 10",
-        ),
-        // Without an IPv6 prefix the current one is kept.
-        (
-            "LIMITS chccidr isp1 32",
-            "isp1 is now checking clones on /32 (IPv4) and /48 (IPv6). Limit: 10",
-        ),
-        (
-            "LIMITS chccidr isp1",
-            "SYNTAX: CHCCIDR <isp> <v4 bits> [v6 bits]",
-        ),
-        ("LIMITS chccidr nosuch 24", "Isp not found."),
-        (
-            "LIMITS chccidr isp1 33",
-            "Invalid IPv4 clone cidr: must be between 0 and 32",
-        ),
-        (
-            "LIMITS chccidr isp1 x",
-            "Invalid IPv4 clone cidr: must be between 0 and 32",
-        ),
-        (
-            "LIMITS chccidr isp1 24 129",
-            "Invalid IPv6 clone cidr: must be between 0 and 128",
-        ),
-        (
-            "LIMITS chccidr isp1 15",
-            "Refusing /15 for IPv4: automatic G-lines wider than /16 are refused, so clones counted per /15 \
-                 could never be G-lined",
-        ),
-        (
-            "LIMITS chccidr isp1 24 31",
-            "Refusing /31 for IPv6: automatic G-lines wider than /32 are refused, so clones counted per /31 \
-                 could never be G-lined",
-        ),
-    ] {
-        assert_eq!(say(&mut f, line).await, [reply], "{line}");
-    }
-    say(&mut f, "LIMITS chccidr isp1 24").await;
-    say(&mut f, "LIMITS addnetblock isp1 192.168.1.0/24").await;
-    assert_eq!(
-        say(&mut f, "LIMITS chccidr isp1 16").await,
-        [
-            "You have at least one netblock that matches connections for a /24, you cannot set your limit per \
-                 /16. new CloneCidr must be >23 if you're not deleting netblocks"
-        ]
-    );
-    let g = Store::open(f.pool.clone()).await.unwrap();
-    let g = g.limit_group_by_name("isp1").unwrap();
-    assert_eq!((g.clone_cidr_v4, g.clone_cidr_v6), (24, 48));
 }
 
 /// CONFIGCommand.cc:48-180: each option in turn; `-GTime` keeps GNUWorld's `maxGlineLen`, which does not set the
@@ -1007,3 +792,5 @@ async fn config_without_arguments_gives_the_usage() {
     assert_eq!(say(&mut f, "CONFIG").await, [usage]);
     assert_eq!(say(&mut f, "CONFIG -GBCount").await, [usage]);
 }
+
+mod texts;

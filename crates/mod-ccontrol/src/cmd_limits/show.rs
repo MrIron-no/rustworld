@@ -6,15 +6,14 @@ use std::net::IpAddr;
 
 use rustworld_core::NetQuery;
 use rustworld_util::irc::{casefold, nick_user_host};
-use rustworld_util::text::columns;
 
 use super::{Held, blocks_of, clone_bits, find_group, held, held_by};
 use crate::commands::{CommandCtx, Reply};
 use crate::limits::{Counting, Limits, Matched, counting, matching};
 use crate::store::{LimitGroup, Netblock, Snapshot};
 
-/// The tags `list` and `info` show for `g`.
-fn tags(g: &LimitGroup) -> Vec<&'static str> {
+/// The tags `list` and `info` show for `g`, each led by a space (ccontrol.cc:5111-5121, 5170-5182).
+fn tags(g: &LimitGroup) -> String {
     [
         (!g.active, "[INACTIVE]"),
         (g.no_gline, "[NO G]"),
@@ -24,11 +23,13 @@ fn tags(g: &LimitGroup) -> Vec<&'static str> {
     ]
     .into_iter()
     .filter_map(|(on, tag)| on.then_some(tag))
+    .map(|tag| format!(" {tag}"))
     .collect()
 }
 
 /// The `userinfo` / `ipinfo` line of every group the engine holds `ip` to: the connections in the block it counts
-/// and, with `ident`, the connections with that ident there (`(null)` and 0 without one).
+/// and, with `ident`, the connections with that ident there (`(null)` without one). As in ipLuserInfo and ipLipInfo
+/// (ccontrol.cc:5291-5301, 5361-5371), the ident limit is shown only when there are such connections: `0/0` otherwise.
 fn info_lines(
     ip: IpAddr,
     ident: Option<&str>,
@@ -44,49 +45,48 @@ fn info_lines(
         };
         let count = limits.count(net, &area, None);
         let ident_count = ident.map_or(0, |i| limits.count(net, &area, Some(i)));
+        let ident_limit = if ident_count == 0 { 0 } else { group.max_ident };
         let owner = if group.is_group { &group.name } else { &label };
         out.push(format!(
-            "{}: {count}/{} connections for {label} (ref: {}) - {ident_count}/{} connections for {}@{owner}",
+            "{}: {count}/{} connections for {label} (ref: {}) - {ident_count}/{ident_limit} connections for {}@{owner}",
             group.name,
             group.max_clones,
             block.cidr,
-            group.max_ident,
             ident.unwrap_or("(null)"),
         ));
     }
     out
 }
 
-/// `list`: one row per netblock of each group, with the users the block holds and those the whole group holds.
+/// `list`: one row per netblock of each group, with the users the block holds and those the whole group holds, in
+/// listIpLExceptions' columns (ccontrol.cc:5161-5199).
 pub(super) fn list(cx: &CommandCtx<'_>) -> Reply {
     let tables = cx.store.snapshot();
     let held = held(tables, cx.net);
-    let mut rows = vec![
-        ["IP", "Count", "Limit", "ISP count", "ISP", "Tags"]
-            .map(str::to_owned)
-            .to_vec(),
-    ];
+    let mut out = vec![format!(
+        "{:<31}  {:<5}  {:<13}  {:<9}  {:<20}  {:<10}",
+        "IP", "Count", "Limit", "ISP count", "ISP", "Tags"
+    )];
     for g in tables.limit_groups.values() {
         let blocks: Vec<&Netblock> = blocks_of(tables, g.id).collect();
         let total = group_total(&held, &blocks);
-        let tags = tags(g).join(" ");
+        let tags = tags(g);
         for b in blocks {
             let limit = if g.is_group {
-                format!("{} total", g.max_clones)
+                "total".to_owned()
             } else {
-                format!("{} per /{}", g.max_clones, clone_bits(g, b.cidr.addr()))
+                format!("per /{}", clone_bits(g, b.cidr.addr()))
             };
-            rows.push(vec![
+            out.push(format!(
+                "{:<31}  {:<5}  {:>4} {limit:<8}  {total:<9}  {:<20} {tags}",
                 b.cidr.to_string(),
-                held_by(&held, b).to_string(),
-                limit,
-                total.to_string(),
-                g.name.clone(),
-                tags.clone(),
-            ]);
+                held_by(&held, b),
+                g.max_clones,
+                g.name,
+            ));
         }
     }
-    columns(&rows)
+    out
 }
 
 /// Netblock text past which `info` starts a new line.
@@ -102,14 +102,22 @@ fn group_total(held: &Held, blocks: &[&Netblock]) -> usize {
         .len()
 }
 
-/// The lines `info` and `list-old` show for the group `g`: its settings and its netblocks with the users each holds,
-/// wrapped past [`INFO_LINE`]; with its contact address when `email`.
+/// The lines `info` and `list-old` show for the group `g` (listIpLExceptionsOld, ccontrol.cc:5089-5159): its settings
+/// and its netblocks with the users each holds, wrapped past [`INFO_LINE`]; with its contact address when `email`.
+/// GNUWorld's ISP is of one family; a group of the port holds both (agreed deviation), so its prefix is shown for the
+/// family it has netblocks of, and both prefixes when it has netblocks of both families or none.
 fn group_lines(tables: &Snapshot, held: &Held, g: &LimitGroup, email: bool) -> Reply {
     let blocks: Vec<&Netblock> = blocks_of(tables, g.id).collect();
     let total = group_total(held, &blocks);
-    let tags: String = tags(g).iter().map(|t| format!(" {t}")).collect();
+    let tags = tags(g);
+    let v4 = blocks.iter().any(|b| b.cidr.addr().is_ipv4());
+    let v6 = blocks.iter().any(|b| !b.cidr.addr().is_ipv4());
     let limit = if g.is_group {
         format!("{} total", g.max_clones)
+    } else if v4 && !v6 {
+        format!("{} per /{}", g.max_clones, g.clone_cidr_v4)
+    } else if v6 && !v4 {
+        format!("{} per /{}", g.max_clones, g.clone_cidr_v6)
     } else {
         format!(
             "{} per /{} (IPv4), /{} (IPv6)",
@@ -123,8 +131,8 @@ fn group_lines(tables: &Snapshot, held: &Held, g: &LimitGroup, email: bool) -> R
     };
     let mut out = Vec::new();
     let mut line = format!(
-        "{} ({total}) {tags}  {email}    Limit: {limit}    Ident limit: {}    Netblocks: ",
-        g.name, g.max_ident
+        "{} ({total}) {tags}  {email}    Limit: {limit}    Netblocks: ",
+        g.name
     );
     let mut on_line = 0usize;
     let mut wrapped = false;

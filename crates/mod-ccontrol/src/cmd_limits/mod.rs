@@ -7,9 +7,10 @@
 //!   GNUWorld keeps one in the native bits of the family it counts. `addisp <name> <max connections> <clones cidr>
 //!   [email]` takes GNUWorld's arguments: a `<clones cidr>` up to 32 sets the IPv4 prefix and one above 32 (up to 128)
 //!   the IPv6 prefix, the other keeping its default, each held to the bounds `chccidr` holds it to; so
-//!   `addisp isp 10 64` adds an IPv6 group. `chccidr <group> <v4 bits> [v6 bits]` sets both prefixes explicitly. The
-//!   ident limit starts equal to the connection limit (`chilimit` changes it);
-//! - the flag subcommands take `on`/`off` (or GNUWorld's `yes`/`no`);
+//!   `addisp isp 10 64` adds an IPv6 group. `chccidr <group> <cidr>` reads its cidr the same way, and
+//!   `chccidr <group> <v4 bits> <v6 bits>` sets both prefixes. `list-old` and `info` show the prefix of the family a
+//!   group has netblocks of, and both when it has netblocks of both families or none;
+//! - the flag subcommands take GNUWorld's `yes`/`no`, and `on`/`off` too;
 //! - `glunidented` only makes the engine report unidented clients: they are never refused or G-lined;
 //! - `nogline` stops the automatic G-lines of the group's excess connections, which are reported instead; clients over
 //!   its connection limit are still refused when they register, as in GNUWorld;
@@ -186,12 +187,12 @@ async fn limits(cx: &mut CommandCtx<'_>) -> Reply {
         "chilimit" => one(chlimit(cx, args, true).await),
         "chname" => one(chname(cx, args).await),
         "chemail" => one(chemail(cx, args).await),
-        "chccidr" => one(chccidr(cx, args).await),
-        "forcecount" => one(toggle(cx, Flag::ForceCount, args).await),
-        "glunidented" => one(toggle(cx, Flag::Glunidented, args).await),
-        "active" => one(toggle(cx, Flag::Active, args).await),
-        "nogline" => one(toggle(cx, Flag::NoGline, args).await),
-        "group" => one(toggle(cx, Flag::Group, args).await),
+        "chccidr" => chccidr(cx, args).await,
+        "forcecount" => toggle(cx, Flag::ForceCount, args).await,
+        "glunidented" => toggle(cx, Flag::Glunidented, args).await,
+        "active" => toggle(cx, Flag::Active, args).await,
+        "nogline" => toggle(cx, Flag::NoGline, args).await,
+        "group" => toggle(cx, Flag::Group, args).await,
         "userinfo" => userinfo(cx, args),
         "ipinfo" => ipinfo(cx, args),
         _ => vec![cx.usage()],
