@@ -115,7 +115,7 @@ Every message then passes these checks, in GNUWorld's order:
 4. An oper whose own `-op` flag is set and who is not an IRC operator is told `You must be oper'd to use this
    command`, whatever the command.
 5. A command the oper holds no right to: `You don't have access to that command`.
-6. A suspended oper: `Sorry, you are suspended`.
+6. A suspended oper: `Sorry, you are suspended`, told to an IRC operator only.
 7. A disabled command: `Sorry, this command is currently disabled`.
 8. Too few arguments: the line is audited and logged to the msgchan like a command that runs (unless the command is
    marked `-nl`), then answered `Usage:  <command> <arguments>`, under the name the command answers to (its new
@@ -318,7 +318,7 @@ logged to the msgchan unless an oper marked it `-nl`.
 | `REMGLINE <user@host>` | OPER | Remove a G-line; an address block is looked up written canonically. A mask GLINE refuses as too wide is REMSGLINE's |
 | `REMSGLINE [-fr] <user@host>` | CODER | Remove the G-line on exactly the mask, including ones REMGLINE refuses; `-fr` removes the stored G-lines the mask matches, a bounded number at a time |
 | `SCANGLINE <mask>\|ID <trackingid>` | OPER | Search the stored and network G-lines by mask or by tracking id |
-| `GCHAN <#channel> <duration\|-per> <reason>` | CODER | G-line a channel name for a duration, or `-per` for good; the reason is sent as given, with ` - ID: <tracking id>` |
+| `GCHAN <#channel> <duration\|-per> <reason>` | CODER | G-line a channel name (no wildcards) for a duration, or `-per` for good; the reason is sent as given, with ` - ID: <tracking id>` |
 | `REMGCHAN <#channel>` | CODER | Remove a channel G-line |
 | `SCHANGLINE [-u] <#channel> [duration] <reason>` | CODER | G-line the address of every member of a channel (`-u`: only unidented members). Takes at least two words after the channel (three arguments, four with `-u`). Each reason is sent as given, with ` - ID: <tracking id>`. A member on an address an IRC operator opered from stops it once, naming both; the same oper sending it again within 5 minutes sets it |
 | `FORCECHANGLINE [-u] <#channel> [duration] <reason>` | ADMIN | As SCHANGLINE with GNUWorld's safety checks: refuses a channel holding an IRC operator or a service, a NOMODE channel and anything over 24 h |
@@ -514,7 +514,10 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
 - **G-lines.** No G-line may hit a network service (`+k`). Durations take the compound forms (`1d12h`) and a malformed
   one is refused. Channel G-line reasons are held to 255 characters like GLINE's. GLINE, GCHAN, SCHANGLINE, MODE,
   OP, DEOP, MODERATE, UNMODERATE, INVITE, TOPIC, REOP and CLEARCHAN confirm what they did, and KICK's notice comes once
-  the network confirms the kick. The `[n]` user count of a channel G-line is counted when it is queued.
+  the network confirms the kick. The `[n]` user count of a channel G-line is counted when it is queued. GCHAN refuses
+  a channel name with a wildcard (`*` or `?`): `#*` would ban every channel. REMGCHAN still removes one.
+- **Suspended opers are told.** An IRC operator who is suspended gets `Sorry, you are suspended`; GNUWorld's inverted
+  condition tells only a service (`+k`) and leaves opers in silence.
 - **Remote oper (auto_op)** removes the `+o` it gave when the oper logs out, changes account, is removed or suspended,
   or has `auto_op` turned off, and re-classes on a level change; an operator who opered himself is never deopered.
 - **CONFIG `-GBCount` and `-GBInterval`** refuse 0: the network's pacing sends at least one G-line per interval of at

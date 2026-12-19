@@ -131,7 +131,7 @@ Final status of each row. Line numbers checked: processGlineQueue is ccontrol.cc
 | M15 | fixed: expiry-0 (permanent) G-lines hidden from SCANGLINE and LIST glines. | cmd_gline.rs, cmd_info/list.rs | `scangline_by_mask_and_by_id`, `list_glines_lists_the_stored_glines` |
 | M16 | fixed: LIST glines from the table, GNUWorld's format, no cap. | cmd_info/list.rs | `list_glines_lists_the_stored_glines` |
 | M17 | fixed: no `-fr` cap. | cmd_gline.rs | `remsgline_fr_removes_every_match` |
-| M18 | fixed: GCHAN/REMGCHAN take any `#…` up to 300 (so `#*` is a CODER's to set). | cmd_gline.rs `valid_channel` | `gchan_channels_start_with_a_hash`, security `gchan_takes_any_name_starting_with_a_hash` |
+| M18 | fixed: GCHAN/REMGCHAN take any `#…` up to 300. Then, by the user's decision, GCHAN refuses `*` and `?` (deviation: `GCHAN: Wildcards are not allowed in channel names`); REMGCHAN still takes them. | cmd_gline.rs `valid_channel` | `gchan_channels_start_with_a_hash`, security `gchan_refuses_wildcards_and_names_without_a_hash` |
 | M19 | fixed: 255 on the bare reason, `[n]` and ID suffix unbounded; channel G-lines held to 255 too (user's addition). | gline/send.rs | `built_glines_carry_their_tracking_id_in_the_reason`, `the_tracking_id_is_appended_without_cutting` |
 | M20 | fixed: exact ident comparison. | limits.rs | `ident_limit_is_case_sensitive` |
 | M21 | deviation (user) | — | — |

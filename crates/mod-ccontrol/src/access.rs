@@ -730,8 +730,9 @@ impl Gate {
             };
         }
         if suspended(oper, now) {
-            // GNUWorld's condition is inverted: only a service that is an IRC operator is told.
-            return if service && irc_operator {
+            // GNUWorld's condition is inverted (only a service that is an IRC operator is told), a bug: the port
+            // tells the senders it tells of the other refusals, IRC operators that are no service.
+            return if !service && irc_operator {
                 reply("Sorry, you are suspended")
             } else {
                 silent
@@ -1262,25 +1263,28 @@ mod tests {
     }
 
     /// ccontrol.cc:822-824: GNUWorld's condition is inverted, so only a service (+k) that is an IRC operator is told
-    /// it is suspended; any other suspended oper is refused in silence, and charged nothing.
+    /// it is suspended. The port fixes the bug: an IRC operator that is no service is told, anyone else is refused in
+    /// silence, and charged nothing.
     #[test]
     fn gate_refuses_suspended_opers_until_the_suspension_ends() {
         let mut store = bob_without_need_op();
         let silent = GateResult::Ignore { flood: false };
         store.opers.get_mut("bob").unwrap().suspended_until = Some(NOW + 60_000);
+        // bob is no IRC operator.
         assert_eq!(check(&store, 2, "HELP"), silent);
         // GNUWorld's order: an unknown command and a missing right come first.
         assert_eq!(check(&store, 2, "NOSUCH"), reply("Unknown command"));
         assert_eq!(check(&store, 2, "ANNOUNCE x"), silent);
+        // alice is an IRC operator: told.
         store.opers.get_mut("alice").unwrap().suspended_until = Some(NOW + 60_000);
-        assert_eq!(check(&store, 1, "WHOIS bob"), silent);
-        // A +k IRC operator is told.
-        let mut net = net();
-        net.users.get_mut(&SessionId(1)).unwrap().umodes.chserv = true;
         assert_eq!(
-            Gate.check(&msg(1, "WHOIS bob"), &net, &store, NOW),
+            check(&store, 1, "WHOIS bob"),
             reply("Sorry, you are suspended")
         );
+        // A +k IRC operator is never answered.
+        let mut net = net();
+        net.users.get_mut(&SessionId(1)).unwrap().umodes.chserv = true;
+        assert_eq!(Gate.check(&msg(1, "WHOIS bob"), &net, &store, NOW), silent);
         store.opers.get_mut("bob").unwrap().suspended_until = Some(NOW - 1);
         assert!(matches!(check(&store, 2, "HELP"), GateResult::Run { .. }));
     }

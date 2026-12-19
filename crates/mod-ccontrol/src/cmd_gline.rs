@@ -282,6 +282,10 @@ fn parse_mask(mask: &str) -> Result<UserHostMask, Reply> {
     UserHostMask::parse(mask).map_err(|_| vec![crate::gline::BAD_HOST.to_owned()])
 }
 
+/// GCHAN's refusal of a channel name with a wildcard (`*` or `?`), which GNUWorld takes. REMGCHAN still takes one, so
+/// an imported wildcard GCHAN can be removed.
+const GCHAN_WILDCARD: &str = "GCHAN: Wildcards are not allowed in channel names";
+
 /// Whether `name` is a channel GCHAN and REMGCHAN take, as GCHANCommand.cc:63 and REMGCHANCommand.cc:47 check it:
 /// a name starting with `#`, at most [`CHANNEL_MAX`] long.
 fn valid_channel(name: &str) -> bool {
@@ -614,6 +618,10 @@ async fn gchan(cx: &mut CommandCtx<'_>) -> Result<Reply, Reply> {
             "GCHAN: Please specify a legal channel name (must start with # and no longer than {CHANNEL_MAX} \
              characters)"
         )]);
+    }
+    // Not in GNUWorld: a wildcard would ban every matching channel on the network (`#*`: all of them).
+    if channel.contains(['*', '?']) {
+        return Err(vec![GCHAN_WILDCARD.to_owned()]);
     }
     let mut lines = Vec::new();
     let (secs, permanent, reason_at) = if arg(cx, 1).eq_ignore_ascii_case("-per") {

@@ -868,11 +868,12 @@ async fn a_suspended_oper_is_refused_everything() {
     for (text, out) in h.say_all(SUSP, &commands).await {
         assert!(out.no_effect(), "{text}: {:?}", out.actions);
         // As in GNUWorld (ccontrol.cc:781-824), an unknown command and a missing right are answered before the
-        // suspension is checked; the suspension itself is told only to a service, so an oper gets silence.
+        // suspension is checked. GNUWorld tells the suspension only to a service (an inverted condition); the port
+        // tells the oper.
         let expected: Vec<&str> = match text.as_str() {
             "NOSUCH" => vec!["Unknown command"],
             "UNSUSPEND susp" | "ADDUSER x uhs" => vec!["You don't have access to that command"],
-            _ => vec![],
+            _ => vec!["Sorry, you are suspended"],
         };
         assert_eq!(out.replies, expected, "{text}");
     }
@@ -1022,12 +1023,21 @@ async fn masks_wider_than_gline_takes_are_refused_by_gline_and_forcegline() {
 /// The user's decision (M18): GCHAN takes any name starting with `#`, as GNUWorld does (GCHANCommand.cc:63), so a
 /// BADCHAN on a mask such as `#*` is a CODER's to set. A name without `#` is still refused.
 #[tokio::test]
-async fn gchan_takes_any_name_starting_with_a_hash() {
+async fn gchan_refuses_wildcards_and_names_without_a_hash() {
     let mut h = harness!("gchan_wild", base().build());
-    let out = h.say(COD, "GCHAN #* 1h reason").await;
-    assert_eq!(out.glines().len(), 1);
+    for name in ["#*", "#?", "#chan*", "#c?an"] {
+        let out = h.say(COD, &format!("GCHAN {name} 1h reason")).await;
+        assert!(out.glines().is_empty(), "{name}");
+        assert_eq!(
+            out.replies,
+            vec!["GCHAN: Wildcards are not allowed in channel names"],
+            "{name}"
+        );
+    }
     let out = h.say(COD, "GCHAN chan 1h reason").await;
     assert!(out.glines().is_empty());
+    let out = h.say(COD, "GCHAN #bad.chan 1h reason").await;
+    assert_eq!(out.glines().len(), 1);
 }
 
 #[tokio::test]
