@@ -23,6 +23,15 @@ fn durations_are_gnuworlds() {
     }
 }
 
+/// dronescan.cc 4464-4500 on a negative duration: C's `/` and `%` truncate, no unit above zero is printed, and the
+/// seconds' remainder is printed because nothing came before.
+#[test]
+fn negative_durations_print_as_gnuworlds() {
+    for (secs, text) in [(-5, "-5s"), (-3700, "-40s"), (-90_000, "0s"), (-60, "0s")] {
+        assert_eq!(duration_string(secs), text, "{secs}");
+    }
+}
+
 /// `#Drones` with `n` members, created at 1 700 000 000 s.
 fn channel(n: u128) -> Channel {
     let mut b = StateBuilder::new();
@@ -71,12 +80,14 @@ fn the_modes_are_i_r_k_l_with_key_and_limit() {
     );
 }
 
+/// A channel created in the future has a negative age, printed as GNUWorld's `Ago` prints it (dronescan.cc
+/// 4503-4510): 1 - 1 700 000 000 s keeps -19 s.
 #[test]
-fn a_long_line_is_not_cut_and_a_future_channel_is_zero_seconds_old() {
+fn a_long_line_is_not_cut_and_a_future_channel_has_a_negative_age() {
     let mut c = channel(1000);
     c.name = "#a-very-long-channel-name-indeed".to_owned();
     assert_eq!(
         report_line(50, &c, 1_000),
-        "[50] (1000) #a-very-long-channel-name-indeed +   (0s)"
+        "[50] (1000) #a-very-long-channel-name-indeed +   (-19s)"
     );
 }

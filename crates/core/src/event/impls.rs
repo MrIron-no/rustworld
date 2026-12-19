@@ -100,12 +100,14 @@ impl PartialEq for NetEvent {
                 E::Join {
                     channel: c1,
                     session: s1,
+                    kind: k1,
                 },
                 E::Join {
                     channel: c2,
                     session: s2,
+                    kind: k2,
                 },
-            ) => c1 == c2 && s1 == s2,
+            ) => c1 == c2 && s1 == s2 && k1 == k2,
             (
                 E::Part {
                     channel: c1,
@@ -388,10 +390,15 @@ impl fmt::Debug for NetEvent {
                 .debug_struct("ChannelDestroyed")
                 .field("channel", channel)
                 .finish(),
-            E::Join { channel, session } => f
+            E::Join {
+                channel,
+                session,
+                kind,
+            } => f
                 .debug_struct("Join")
                 .field("channel", channel)
                 .field("session", session)
+                .field("kind", kind)
                 .finish(),
             E::Part {
                 channel,

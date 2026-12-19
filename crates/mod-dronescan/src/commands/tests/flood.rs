@@ -50,6 +50,7 @@ async fn join(f: &mut Fixture, sessions: impl IntoIterator<Item = u128>) {
         f.deliver(NetEvent::Join {
             channel: "#Flood".to_owned(),
             session: SessionId(s),
+            kind: rustworld_core::JoinKind::Live,
         })
         .await;
     }
@@ -98,10 +99,8 @@ async fn set_gl_turns_glines_off_and_on() {
     assert!(f.module_mut().floods.gline_enable);
     assert_eq!(f.console().await, ["[I] bob is activating auto-glines"]);
     assert_eq!(f.send(2, "SET GL maybe").await, ["Syntax: set GL <ON|OFF>"]);
-    assert_eq!(
-        f.send(2, "SET GL").await,
-        ["SYNTAX: SET <CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>"]
-    );
+    // dronescan.cc 691-692: fewer than three words, nothing.
+    assert!(f.send(2, "SET GL").await.is_empty());
     // No check of every channel, no topic.
     assert!(f.sent().is_empty());
     assert!(f.console().await.is_empty());

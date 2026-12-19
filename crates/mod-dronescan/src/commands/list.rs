@@ -1,76 +1,69 @@
-//! `LIST <what>`: the lists GNUWorld's LIST shows, one [`ListSubcommand`] each, in [`LIST_SUBCOMMANDS`]; LIST's
-//! syntax and HELP LIST follow the table. GNUWorld's FAKECLIENTS is gone with the fake
-//! clients.
+//! `LIST <what>` (GNUWorld's `LISTCommand.cc`): ACTIVE, JOINFLOOD, USERS and EXCEPTIONALCHANNELS, one
+//! [`ListSubcommand`] each, in [`LIST_SUBCOMMANDS`]. LIST's syntax, its description and HELP LIST are GNUWorld's text
+//! word for word, FAKECLIENTS included; FAKECLIENTS itself is gone with the fake clients, so it is silent like any
+//! other unknown word (`LISTCommand.cc` 42-44, 127).
 
 use rustworld_core::BoxFuture;
 
 use super::{CommandCtx, Reply};
 
-/// LIST's description in HELP.
-pub(super) const DESCRIPTION: &str = "List active channels, users or exceptional channels";
+/// LIST's description in HELP (GNUWorld's `HELPCommand.cc` 46-50).
+pub(super) const DESCRIPTION: &str = "List active channels, fake clients, floods, or users";
+
+/// LIST's syntax (`dronescan.cc` 279).
+pub(super) const SYNTAX: &str = "(active|fakeclients|joinflood|users)";
 
 /// One thing LIST shows.
 pub struct ListSubcommand {
     /// Its name, upper case.
     pub name: &'static str,
-    /// What it shows, for HELP LIST.
-    pub help: &'static str,
     /// The reply.
     pub run: fn(&CommandCtx<'_>) -> Reply,
 }
 
-/// Every LIST subcommand, in the order HELP shows them.
+/// Every LIST subcommand.
 pub static LIST_SUBCOMMANDS: &[ListSubcommand] = &[
     ListSubcommand {
         name: "ACTIVE",
-        help: "Show channels currently flagged as active",
         run: super::drone::active_lines,
     },
     ListSubcommand {
         name: "JOINFLOOD",
-        help: "Show channels currently being join flooded",
         run: joinflood,
     },
     ListSubcommand {
         name: "USERS",
-        help: "Show all users in the system",
         run: users,
     },
     ListSubcommand {
         name: "EXCEPTIONALCHANNELS",
-        help: "Show the channels exempt from join-flood G-lines",
         run: exceptional_channels,
     },
 ];
 
-/// LIST's syntax: `(users|exceptionalchannels|...)`, from [`LIST_SUBCOMMANDS`].
-pub(super) fn syntax() -> String {
-    let names: Vec<String> = LIST_SUBCOMMANDS
-        .iter()
-        .map(|s| s.name.to_ascii_lowercase())
-        .collect();
-    format!("({})", names.join("|"))
-}
-
-/// HELP LIST's lines for the subcommands.
+/// HELP LIST's lines for the subcommands (`HELPCommand.cc` 417-422).
 pub(super) fn help_lines() -> Reply {
-    LIST_SUBCOMMANDS
-        .iter()
-        .map(|s| format!("  LIST {:<12} - {}", s.name.to_ascii_lowercase(), s.help))
-        .collect()
+    [
+        " ",
+        "Subcommands:",
+        "  LIST active      - Show channels currently flagged as active",
+        "  LIST fakeclients - Show all registered fake clients",
+        "  LIST joinflood   - Show channels with active join flood data",
+        "  LIST users       - Show all users in the system",
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
-/// `LIST <what>`; without one, or with one the table lacks, the syntax.
+/// `LIST <what>`; without one, the syntax; with one the table lacks, nothing.
 pub(super) fn list_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
-    let lines = cx
-        .args
-        .first()
-        .and_then(|w| {
-            LIST_SUBCOMMANDS
-                .iter()
-                .find(|s| s.name.eq_ignore_ascii_case(w))
-        })
-        .map_or_else(|| cx.usage(), |s| (s.run)(cx));
+    let lines = match cx.args.first() {
+        None => cx.usage(),
+        Some(w) => LIST_SUBCOMMANDS
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(w))
+            .map_or_else(Vec::new, |s| (s.run)(cx)),
+    };
     Box::pin(async move { lines })
 }
 

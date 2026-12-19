@@ -3,11 +3,13 @@
 //! - `Ready` (leaving BURSTING) and `ServerLinked` set the last link time, `ServerSplit` the last split time: the
 //!   grace periods count from them. RustWorld has no per-server lag, so GNUWorld's lag exclusion
 //!   (`jcIgnoreJoinFloodLag`) is gone.
-//! - Joins, parts and nick changes count only while RUNNING; the timers run in either state, as GNUWorld's.
+//! - Joins (live ones only: the caller leaves out burst and create joins), parts and nick changes count only while
+//!   RUNNING; the timers run in either state, as GNUWorld's.
 //! - The join counter's timer runs every `jc_interval`, the nick counter's every `nc_interval`, from `init`.
-//! - The G-line queue's timer is armed when the queue has G-lines and fires every `gb_interval` until it is empty.
-//!   Each time it sends up to `gb_count` of them as server-sourced G-lines on `<user>@<ip>` for `jc_gline_length`,
-//!   with the reason [`gline_reason`]: the user count is that of the mask on the live state when it is sent.
+//! - The G-line queue's timer runs every `gb_interval` from `init`, as GNUWorld's (`dronescan.cc` 1221-1226). When the
+//!   queue holds G-lines it sends up to `gb_count` of them as server-sourced G-lines on `<user>@<ip>` for
+//!   `jc_gline_length`, with the reason [`gline_reason`]: the user count is that of the mask on the live state when it
+//!   is sent. An empty queue logs nothing.
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Source, State};
@@ -131,7 +133,6 @@ impl Dronescan {
         log_lines(ctx, &self.config, &processed.lines);
         crate::metrics::glines_queued(ctx, processed.queued);
         crate::metrics::queue_length(ctx, self.floods.queue.len());
-        self.arm_gline_queue(ctx);
         self.join_timer = crate::detect::arm(ctx, self.config.jc_interval, "join counter");
     }
 
@@ -142,23 +143,23 @@ impl Dronescan {
         self.nick_timer = crate::detect::arm(ctx, self.config.nc_interval, "nick counter");
     }
 
-    /// Arms the join and nick counters' timers (from `init`).
+    /// Arms the join and nick counters' and the G-line queue's timers (from `init`).
     pub(crate) fn arm_flood_timers(&mut self, ctx: &Ctx) {
         self.join_timer = crate::detect::arm(ctx, self.config.jc_interval, "join counter");
         self.nick_timer = crate::detect::arm(ctx, self.config.nc_interval, "nick counter");
+        self.arm_gline_queue(ctx);
     }
 
-    /// Arms the G-line queue's timer for `gb_interval` when the queue has G-lines and it is not armed.
+    /// Arms the G-line queue's timer for `gb_interval`.
     pub(crate) fn arm_gline_queue(&mut self, ctx: &Ctx) {
-        if self.gline_timer.is_none() && !self.floods.queue.is_empty() {
-            self.gline_timer = crate::detect::arm(ctx, self.config.gb_interval, "G-line queue");
-        }
+        self.gline_timer = crate::detect::arm(ctx, self.config.gb_interval, "G-line queue");
     }
 
-    /// The G-line queue's timer fired (GNUWorld's `processGlineQueue`): send up to `gb_count`, skipping IPs G-lined
-    /// recently, then arm it again while G-lines are left. A G-line the host does not take goes back to the front.
+    /// The G-line queue's timer fired (GNUWorld's `processGlineQueue`, `dronescan.cc` 1541-1592): with G-lines queued,
+    /// send up to `gb_count`, skipping IPs G-lined recently; then arm it again. A G-line the host does not take goes
+    /// back to the front.
     pub(crate) fn on_gline_timer(&mut self, ctx: &Ctx) {
-        self.gline_timer = None;
+        self.arm_gline_queue(ctx);
         if self.floods.queue.is_empty() {
             return;
         }
@@ -212,6 +213,5 @@ impl Dronescan {
         );
         console::log(ctx, &self.config, ConsoleLevel::Debug, &text);
         crate::metrics::queue_length(ctx, self.floods.queue.len());
-        self.arm_gline_queue(ctx);
     }
 }

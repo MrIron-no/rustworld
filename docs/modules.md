@@ -363,6 +363,19 @@ Build it from the config, as the rest of the manifest: mod.ccontrol's classes ar
 `HydraChange` toggles a flag and carries no value: read the current value from `snapshot` instead of folding the
 toggles.
 
+`Join { channel, session, kind }` says how the member arrived, as GNUWorld's `JoinKind` does (`JOIN`, `CREATE` or
+`BURST`):
+
+| `kind` | When |
+|---|---|
+| `JoinKind::Live` | A live join to a channel that existed: a mesh client's join or a P10 `JOIN` |
+| `JoinKind::Create` | The join that created the channel: a P10 `CREATE`, or a join to a channel that did not exist |
+| `JoinKind::Burst` | A membership that came with a burst: a P10 `BURST`, a service's burst join (`Action::BurstJoin`), a linking server merged into the mesh, or any membership no join accounts for (a correction after a rewind) |
+
+A module that reacts to users joining (flood counting, greetings) usually wants `Live` only, as GNUWorld modules that
+override `OnJoin` for `JoinKind::Join` do. The kind is read from the ircu3 events of the update; when one update
+empties a channel and fills it again, the rejoin counts as `Live`.
+
 G-line and jupe events carry the record as `GlineInfo` / `JupeInfo` (the types `ctx.net()` returns), keyed by the
 state key in `mask` (the casefolded G-line mask, the lowercased server name). Removing a G-line or unjuping a server
 only deactivates the record, which stays until it expires: you get `GlineChanged` / `JupeChanged` with

@@ -484,6 +484,7 @@ async fn subscription_filter_is_respected() {
     let join = NetEvent::Join {
         channel: "#c".into(),
         session: SessionId(1),
+        kind: rustworld_core::JoinKind::Live,
     };
     h.deliver(delivery(join.clone()));
     assert_eq!(next_event(&mut rx).await, join);

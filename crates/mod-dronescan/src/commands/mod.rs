@@ -1,6 +1,7 @@
 //! Command dispatch, as GNUWorld's `dronescan::OnPrivateMessage`.
 //!
-//! A PRIVMSG to the pseudo-user is a command when:
+//! A PRIVMSG to the pseudo-user that starts with `\1` is a CTCP, answered for any client ([`ctcp`]). Any other is a
+//! command when:
 //!
 //! - the sender is an IRC operator (anyone else is ignored silently, as in GNUWorld);
 //! - the sender is a user: its services account names a row of the users table, and the account's ID is non-zero and
@@ -16,6 +17,7 @@
 //! denied."). Replies are PRIVMSGs from the pseudo-user (GNUWorld's `Reply` sends `Message`), split to fit.
 
 mod channels;
+pub mod ctcp;
 mod drone;
 mod help;
 mod info;
@@ -35,6 +37,8 @@ use crate::drone::Detector;
 use crate::flood::Floods;
 use crate::store::{Store, UserRecord};
 use crate::{Dronescan, RunState};
+
+pub(crate) use crate::cnum::atoi;
 
 pub use list::LIST_SUBCOMMANDS;
 
@@ -74,11 +78,10 @@ pub struct CommandInfo {
 }
 
 impl CommandInfo {
-    /// GNUWorld's `Usage`: `SYNTAX: <name> <syntax>`.
+    /// GNUWorld's `Usage` (`dronescan.cc` 4513-4515, `getInfo`): `SYNTAX: <name> <syntax>`, the space kept when the
+    /// syntax is empty (`SYNTAX: STATUS `).
     pub fn usage(&self) -> String {
         format!("SYNTAX: {} {}", self.name, (self.syntax)())
-            .trim_end()
-            .to_owned()
     }
 }
 
@@ -152,7 +155,7 @@ pub static COMMANDS: &[CommandInfo] = &[
         name: "LIST",
         level: level::ANY,
         denied: None,
-        syntax: list::syntax,
+        syntax: || list::SYNTAX.to_owned(),
         description: list::DESCRIPTION,
         handler: list::list_command,
     },
@@ -280,22 +283,6 @@ pub(crate) fn now_ms() -> i64 {
     i64::try_from(now_unix_ms()).unwrap_or(i64::MAX)
 }
 
-/// C's `atoi` on a word: an optional sign and the leading digits, 0 without any (GNUWorld reads numbers so).
-pub(crate) fn atoi(word: &str) -> i64 {
-    let (negative, digits) = match word.as_bytes().first() {
-        Some(b'-') => (true, &word[1..]),
-        Some(b'+') => (false, &word[1..]),
-        _ => (false, word),
-    };
-    let n = digits
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .fold(0i64, |n, d| {
-            n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
-        });
-    if negative { -n } else { n }
-}
-
 /// GNUWorld's `prettyTime`: `YYYY-MM-DD HH:MM:SS` (UTC) for unix ms.
 pub(crate) fn pretty_time(unix_ms: i64) -> String {
     let full = format_time(u64::try_from(unix_ms).unwrap_or(0));
@@ -304,6 +291,14 @@ pub(crate) fn pretty_time(unix_ms: i64) -> String {
 
 /// Handles a message to the module (see the module documentation).
 pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, net: &State) {
+    // A CTCP goes to GNUWorld's OnCTCP, answered for anyone (msg_P.cc 229, dronescan.cc 425-446).
+    if msg.kind == MsgKind::Privmsg
+        && matches!(msg.target, InboundTarget::Pseudo(_))
+        && msg.text.starts_with('\u{1}')
+    {
+        ctcp::answer(ctx, msg);
+        return;
+    }
     let Dronescan {
         config,
         store,

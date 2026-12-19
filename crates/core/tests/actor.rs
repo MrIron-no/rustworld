@@ -609,6 +609,7 @@ async fn rewind_with_a_join_hint_emits_only_the_join() {
         NetEvent::Join {
             channel: "#rw".into(),
             session: sid(2),
+            kind: rustworld_core::JoinKind::Live,
         }
     );
     assert_eq!(*snaps(&tag)[0], corrected);

@@ -26,7 +26,7 @@ use rustworld_mesh::State;
 use rustworld_util::irc::casefold;
 use tokio::time::Instant;
 
-use super::join::{IpJoins, JoinWindow, user_ip};
+use super::join::{IpJoins, JoinWindow, numeric_ip, user_ip};
 use super::per_ip::IpTracker;
 use crate::config::Config;
 
@@ -60,9 +60,11 @@ impl Grace {
         self.passed(self.last_burst, self.period)
     }
 
-    /// Whether half the period has passed since the last link and since the last split: G-lines need this.
+    /// Whether half the period has passed since the last link and since the last split: G-lines need this. Half is
+    /// in whole seconds, as GNUWorld's `jcGracePeriodBurstOrSplit / 2` on an `unsigned int` (`dronescan.cc` 1266):
+    /// half of 5 s is 2 s.
     pub fn half_passed(&self) -> bool {
-        let half = self.period / 2;
+        let half = Duration::from_secs(self.period.as_secs() / 2);
         self.passed(self.last_burst, half) && self.passed(self.last_split, half)
     }
 }
@@ -116,7 +118,7 @@ fn present_nicks<'n>(net: &'n State, key: &str, ip: &IpJoins) -> Vec<&'n str> {
     ip.sessions
         .iter()
         .filter_map(|s| net.users.get(s))
-        .filter(|u| user_ip(u).is_some_and(|a| a.to_string() == key))
+        .filter(|u| user_ip(u).is_some_and(|a| numeric_ip(a) == key))
         .map(|u| u.nick.as_str())
         .collect()
 }
@@ -161,8 +163,8 @@ pub fn window_report(
             }
             names.push(' ');
             names.push_str(&temp);
-            if ok && let Ok(addr) = key.parse::<IpAddr>() {
-                report.glines.push(addr);
+            if ok {
+                report.glines.push(ip.ip);
                 floodbots += nicks.len();
             }
         } else {
@@ -215,7 +217,10 @@ pub fn per_ip_glines(
             .map_or((0, String::new(), String::new()), |f| {
                 (f.count, f.nicks.join(","), f.channels.join(","))
             });
-        temp.push_str(&format!(" {ip}[{count}]<{nicks}>({channels})"));
+        temp.push_str(&format!(
+            " {}[{count}]<{nicks}>({channels})",
+            numeric_ip(ip)
+        ));
         report.glines.push(ip);
     }
     if !report.glines.is_empty() {

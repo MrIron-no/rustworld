@@ -134,6 +134,8 @@ pub enum NetEvent {
         channel: String,
         /// The user.
         session: SessionId,
+        /// How the membership arrived: a live join, a channel creation or a net burst (see [`JoinKind`]).
+        kind: JoinKind,
     },
     /// A user left a channel.
     Part {
@@ -394,6 +396,21 @@ pub enum PoolEvent {
         /// The users refused in the missed events: tag and reason.
         refused: Vec<(u64, String)>,
     },
+}
+
+/// How a member arrived in a channel ([`NetEvent::Join`]), as GNUWorld's `JoinKind` (`include/events.h`) tells a
+/// `JOIN` from a `CREATE` and a `BURST` line. RustWorld reads it from the ircu3 events that made the membership (see
+/// [`crate::derive`], "Join kinds").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum JoinKind {
+    /// A live join to a channel that existed (GNUWorld's `JoinKind::Join`): a mesh `ChannelJoin` or a P10 `JOIN`.
+    Live,
+    /// The join that created the channel (GNUWorld's `JoinKind::Create`): a P10 `CREATE`, or a mesh `ChannelJoin` or
+    /// P10 `JOIN` to a channel that did not exist.
+    Create,
+    /// A membership that came with a net burst (GNUWorld's `JoinKind::Burst`): a P10 `BURST`, a service's burst join,
+    /// a merge of a linking server, or any membership no join event accounts for.
+    Burst,
 }
 
 /// How a pool user left the network.

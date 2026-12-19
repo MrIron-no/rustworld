@@ -7,10 +7,9 @@ use rustworld_mesh::State;
 use super::{CommandCtx, Reply, atoi, now_ms, pretty_time};
 use crate::store::{NewUser, UserRecord};
 
-/// `last_seen` as ACCESS shows it.
+/// `last_seen` as ACCESS shows it: GNUWorld's 0 for never, `1970-01-01 00:00:00` (`ACCESSCommand.cc` 62).
 fn seen(user: &UserRecord) -> String {
-    user.last_seen
-        .map_or_else(|| "Never".to_owned(), pretty_time)
+    pretty_time(user.last_seen.unwrap_or(0))
 }
 
 /// The lines ACCESS shows for `user`.
@@ -114,12 +113,8 @@ pub(super) fn moduser_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, R
             ];
         }
         let access = i32::try_from(access).unwrap_or(i32::MAX);
-        let by = cx.sender();
-        match cx
-            .store
-            .set_access(&target.account, access, &by, now_ms())
-            .await
-        {
+        // MODUSERCommand.cc 80-81: the access alone; the last update and its author stay.
+        match cx.store.set_access(&target.account, access).await {
             Ok(user) => vec![format!(
                 "Successfully changed {}'s access to {access}.",
                 user.account

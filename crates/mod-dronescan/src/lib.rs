@@ -32,6 +32,7 @@
 
 #![warn(missing_docs)]
 
+mod cnum;
 pub mod commands;
 pub mod config;
 pub mod console;
@@ -42,8 +43,11 @@ pub mod grant;
 mod metrics;
 pub mod store;
 
+use std::sync::OnceLock;
+
 use rustworld_core::{
-    BoxFuture, Ctx, Delivery, EventKind, Manifest, Module, ModuleError, NetEvent, Subscription,
+    BoxFuture, Ctx, Delivery, EventKind, JoinKind, Manifest, Module, ModuleError, NetEvent,
+    Subscription,
 };
 use rustworld_db::migrate;
 use sqlx::migrate::Migrator;
@@ -76,7 +80,7 @@ pub struct Dronescan {
     config: Config,
     /// The tables and their cache; set by `init`.
     store: Option<Store>,
-    /// When `init` ran (unix ms): STATUS's uptime.
+    /// When the process started, as far as the module knows (unix ms; [`process_started_ms`]): STATUS's uptime.
     started_ms: u64,
     /// The network state the module is in.
     state: RunState,
@@ -92,7 +96,7 @@ pub struct Dronescan {
     join_timer: Option<u64>,
     /// The nick counter's timer, once armed.
     nick_timer: Option<u64>,
-    /// The G-line queue's timer, while armed.
+    /// The G-line queue's timer, once armed (it runs from `init`).
     gline_timer: Option<u64>,
 }
 
@@ -104,7 +108,7 @@ impl Dronescan {
             floods: Floods::new(&config),
             config,
             store: None,
-            started_ms: rustworld_util::time::now_unix_ms(),
+            started_ms: process_started_ms(),
             state: RunState::Burst,
             expiry_timer: None,
             recalibration_timer: None,
@@ -113,6 +117,14 @@ impl Dronescan {
             gline_timer: None,
         }
     }
+}
+
+/// When the process started (unix ms), for STATUS's uptime (GNUWorld's server start, `STATUSCommand.cc` 50): the
+/// core does not expose it, so it is the time this module's code first ran in the process, the first instance made.
+/// Reloads and further instances keep it.
+pub fn process_started_ms() -> u64 {
+    static STARTED: OnceLock<u64> = OnceLock::new();
+    *STARTED.get_or_init(rustworld_util::time::now_unix_ms)
 }
 
 /// Factory, registered under [`KIND`].
@@ -183,7 +195,6 @@ impl Module for Dronescan {
             );
             metrics::register(ctx);
             self.store = Some(store);
-            self.started_ms = rustworld_util::time::now_unix_ms();
             self.arm_expiry(ctx);
             self.arm_recalibration(ctx);
             self.arm_flood_timers(ctx);
@@ -199,16 +210,24 @@ impl Module for Dronescan {
         Box::pin(async move {
             match &d.event {
                 NetEvent::Message(msg) => commands::dispatch(self, ctx, msg, &d.snapshot).await,
-                NetEvent::Join { channel, session } => {
+                NetEvent::Join {
+                    channel,
+                    session,
+                    kind,
+                } => {
                     let settings = &self.drone.settings;
-                    console::on_join(ctx, &d.snapshot, &self.config, settings, channel, *session);
-                    self.on_channel_join(ctx, &d.snapshot, channel);
-                    self.on_flood_join(ctx, &d.snapshot, channel, *session);
+                    let net = &d.snapshot;
+                    console::on_join(ctx, net, &self.config, settings, channel, *session, *kind);
+                    // GNUWorld's OnJoin returns for a create or a burst join (dronescan.cc 555-561).
+                    if *kind == JoinKind::Live {
+                        self.on_channel_join(ctx, net, channel);
+                        self.on_flood_join(ctx, net, channel, *session);
+                    }
                 }
                 NetEvent::Part {
                     channel, session, ..
                 } => self.on_flood_part(&d.snapshot, channel, *session),
-                NetEvent::ServerLinked { .. } => self.mark_link(),
+                NetEvent::ServerLinked { .. } => self.on_server_linked(ctx, &d.snapshot),
                 NetEvent::ServerSplit { .. } => self.mark_split(),
                 NetEvent::Ready => self.on_ready(ctx, &d.snapshot),
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),

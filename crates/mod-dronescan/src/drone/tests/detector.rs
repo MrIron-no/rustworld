@@ -67,22 +67,20 @@ fn the_vote_cutoff_decides() {
     );
 }
 
+/// GNUWorld's checkChannels skips only the channels below channelCutoff (dronescan.cc 1956-1983), exceptional ones
+/// included; the periodic calibration's skipping of active channels is RustWorld's.
 #[test]
-fn checking_every_channel_skips_small_exceptional_and_optionally_active_ones() {
+fn checking_every_channel_skips_small_and_optionally_active_ones() {
     let net = net();
     let mut d = Detector::new(&config());
-    let sweep = d.check_channels(&net, 0, |_| false, false);
+    let sweep = d.check_channels(&net, 0, false);
     assert_eq!((sweep.channels, sweep.failures, sweep.drones), (3, 1, 10));
-    // Exceptional channels are skipped (compared as the caller decides).
-    let mut d = Detector::new(&config());
-    let sweep = d.check_channels(&net, 0, |c| c == "#drones", false);
-    assert_eq!((sweep.failures, d.active().count()), (0, 0));
     // A smaller cutoff takes #small in.
     d.settings.channel_cutoff = 3;
-    assert_eq!(d.check_channels(&net, 0, |_| false, false).failures, 2);
+    assert_eq!(d.check_channels(&net, 0, false).failures, 2);
     // Active channels: checked (and reported) again, or skipped.
-    assert_eq!(d.check_channels(&net, 9, |_| false, false).reports.len(), 2);
-    let again = d.check_channels(&net, 10, |_| false, true);
+    assert_eq!(d.check_channels(&net, 9, false).reports.len(), 2);
+    let again = d.check_channels(&net, 10, true);
     assert_eq!((again.channels, again.failures), (3, 0));
     let joins: Vec<u64> = d.active().map(|(_, a)| a.last_join_ms).collect();
     assert_eq!(joins, [9, 9], "skipped channels keep their time");
@@ -201,16 +199,36 @@ fn settings_take_test_variables_by_name() {
     let mut d = Detector::new(&config());
     assert_eq!(
         d.settings.set_test_variable("MAXCHANS", "5"),
-        Ok("MAXCHANS")
+        Some("MAXCHANS")
     );
-    assert_eq!(
-        d.settings.set_test_variable("NOPE", "5"),
-        Err("No test accepted the variable NOPE".to_owned())
-    );
+    assert_eq!(d.settings.set_test_variable("NOPE", "5"), None);
+    // GNUWorld's tests take any value (RANGETest.cc 56-63).
     assert_eq!(
         d.settings.set_test_variable("CHANNELRANGE", "2"),
-        Err("2 is not a number from 0 to 1".to_owned())
+        Some("RANGE")
     );
     let status: Vec<String> = d.settings.tests.iter().map(|t| t.status()).collect();
     assert_eq!(status[4], "maxChans: 5");
+    assert_eq!(status[5], "channelRange: 2");
+}
+
+/// The active list is keyed by the exact channel name, as GNUWorld's `droneChannels` (`std::map<string>`), so LIST
+/// ACTIVE and the expiry list `#B` before `#a`; a join finds the channel by its name.
+#[test]
+fn the_active_list_is_in_exact_name_order() {
+    let mut net = net();
+    for (from, to) in [("#drones", "#B"), ("#fine", "#a")] {
+        let mut c = net.channels.remove(&casefold(from)).unwrap();
+        c.name = to.to_owned();
+        net.channels.insert(casefold(to), c);
+    }
+    let mut d = Detector::new(&config());
+    d.settings.vote_cutoff = 0;
+    d.settings.channel_cutoff = 5;
+    assert_eq!(d.check_channels(&net, 1, false).failures, 2);
+    let names: Vec<&str> = d.active().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(names, ["#B", "#a"]);
+    assert_eq!(d.on_join(&net, "#b", 7, |_| false), None);
+    assert_eq!(d.active().next().unwrap().1.last_join_ms, 7);
+    assert_eq!(d.expire(100, Duration::from_millis(50)), ["#B", "#a"]);
 }

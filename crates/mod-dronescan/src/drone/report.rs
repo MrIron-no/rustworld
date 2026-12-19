@@ -10,9 +10,11 @@ use rustworld_mesh::Channel;
 /// The width the line is padded to before the age (GNUWorld's 40).
 const PAD: usize = 40;
 
-/// GNUWorld's `Duration`: days, hours and minutes when not zero, then seconds when not zero or when nothing came
-/// before (`1d2h`, `5m3s`, `0s`).
-pub fn duration_string(secs: u64) -> String {
+/// GNUWorld's `Duration` (`dronescan.cc` 4464-4500): days, hours and minutes when above zero, then seconds when above
+/// zero or when nothing came before (`1d2h`, `5m3s`, `0s`). C's truncating division and remainder are kept, so a
+/// negative duration (a channel created in the future) prints its remainder of seconds: `-5s`, `-40s` for -3700, `0s`
+/// for -90000.
+pub fn duration_string(secs: i64) -> String {
     let (days, rest) = (secs / 86_400, secs % 86_400);
     let (hours, rest) = (rest / 3600, rest % 3600);
     let (mins, secs) = (rest / 60, rest % 60);
@@ -58,7 +60,9 @@ pub fn report_line(failed: u32, channel: &Channel, now_ms: u64) -> String {
     while line.len() < PAD {
         line.push(' ');
     }
-    let age = (now_ms / 1000).saturating_sub(channel.created.wall_ms / 1000);
+    // GNUWorld's `Ago`: now less the creation time, in whole seconds, negative for a channel from the future.
+    let secs = |ms: u64| i64::try_from(ms / 1000).unwrap_or(i64::MAX);
+    let age = secs(now_ms).saturating_sub(secs(channel.created.wall_ms));
     line.push_str(&format!("  ({})", duration_string(age)));
     line
 }

@@ -164,7 +164,7 @@ fn only_the_drone_channel_is_reported() {
     let net = golden();
     let mut d = Detector::new(&config());
     d.calibrate(&net);
-    let sweep = d.check_channels(&net, 0, |_| false, false);
+    let sweep = d.check_channels(&net, 0, false);
     assert_eq!((sweep.channels, sweep.failures, sweep.drones), (3, 1, 10));
     assert_eq!(
         sweep.reports,

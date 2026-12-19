@@ -12,27 +12,33 @@ Status values: same, fixed, deviation, gone, missing, mismatch.
 
 ## Open mismatches (block phase 4)
 
-| # | GNUWorld | RustWorld | Difference | Decision |
+None. The rows found by the audit are resolved below.
+
+## Resolved mismatches (2026-12-19)
+
+Tests are named by path under `R` (`…::tests::…`) or, for the core, under crates/core/tests.
+
+| # | GNUWorld | RustWorld | Test | Status |
 |---|---|---|---|---|
-| M1 | dc:555-561 OnJoin returns unless `JoinKind::Join` | core derive.rs:561 makes `Join` for every new member, including burst and create joins; R drone/mod.rs:272, flood/mod.rs:103 | Burst and create joins run the drone check and the flood counter; a long netjoin can be counted as a join flood | needs core: mark live joins (verified at the source) |
-| M2 | dc:495 OnNetJoin → BURST; dc:490 EOB → updateState; dc:1627-1631 leaving BURST recalibrates, sets lastBurstTime, checks all channels | ServerLinked only sets the grace time (R flood/wire.rs:49); the module stays RUN | No BURST gate and no recalibration after a net join (verified) | fix: ServerLinked = net join and burst end (ircu3 merges atomically) |
-| M3 | dc:1956-1983 checkChannels skips only `size < channelCutoff` | R drone/mod.rs:240 also skips exceptional channels | Exceptional channels are not reported at calibration, SET or RESET (verified) | fix to GNUWorld |
-| M5 | dc:1840 handleNickChange is never called (only EVT_NICK, a new connection, is registered: dc:342); ncChanMap stays empty | R detect.rs:221, flood/mod.rs:170 check and count nick changes; reworded texts | A new feature, not parity (verified) | deviation (user, 2026-12-19): kept as a new feature, texts as reworded |
-| M6 | dc:1654, 491, 1660, 1890-1945 | missing; `Average entropy: %lf ` trailing space dropped | Console lines missing: `Changed state in: %u ms` (INFO); DBG `Caught EOB. Resetting frequencies.`, `Server %s is bursting`, `Calculated/Normalised frequencies in: %u ms`, `Found entropy in: %u ms`, `Set all nick states in: %u ms` | fix |
-| M7 | dc:425-446 OnCTCP | dropped (R commands/mod.rs:321) | DCC → `REJECT`, PING echoed, VERSION `GNUWorld DroneScan v0.0.9.2` | fix; VERSION answers `RustWorld DroneScan <version>` (user, 2026-12-19) |
-| M9 | LISTCommand.cc:42-44, 126; HELPCommand.cc:46-50 | R commands/list.rs:47, 64 | Usage `(active\|fakeclients\|joinflood\|users)`; an unknown subcommand is silent; HELP LIST texts | fix to GNUWorld texts (fakeclients stays gone, so it falls to the silent path) |
-| M10 | dc:663-766 | R commands/drone.rs | STATS line 1 `Allocated custom data: %d`; RESET, INFO (no argument, unknown nick) and SET (short, success, CM/NM out of range) are silent in GNUWorld; atoi/atof take non-numbers as 0; no console line for CC/CM/NM | fix to GNUWorld (STATS line 1: print the scored-client count in GNUWorld's wording) |
-| M12 | jfChannel.cc:30-50 | R flood/join.rs JoinRecord::of | Oper and logged-in flags are read when GNUWorld adds the join (replay at the cutoff), not at arrival; logged-in is umode +r in GNUWorld | fix to GNUWorld timing |
-| M13 | dc:1266 | R flood/decide.rs:64 | Half grace in integer seconds | fix |
-| M14 | dc:1531-1538, 1547 | no CR LF | GNUWorld appends `\r\n` to console lines | fixed (GNUWorld bug), recorded |
-| M15 | dc:1221-1226 | R flood/wire.rs:129-160 | The G-line queue timer runs every gbInterval from attach | fix |
-| M16 | std::map order on exact names | casefolded or canonical order | Order of console lines | fix to GNUWorld order where it is defined |
-| M17 | INVITE (dc:650), REHASH failure (REHASHCommand.cc:49) | extra replies | GNUWorld is silent | fix |
-| M18 | ACCESSCommand.cc:62 | `Never` | GNUWorld prints `1970-01-01 00:00:00` for 0 | fix |
-| M19 | MODUSERCommand.cc:79-80 | store set_access writes updated_by and updated_at | GNUWorld changes the access only | fix |
-| M20 | CHECKCommand.cc:72-76 `(%s)` is getCharYY(), the server's 2-character numeric | 32-hex session ID | No P10 server numeric exists for a mesh user | deviation (user, 2026-12-19): the field shows the user's server name |
-| M21 | STATUSCommand.cc:51; Usage and HELP lines | uptime from module init; trailing spaces trimmed | Uptime is from the server's (process) start; keep trailing spaces | fix |
-| M22 | dc:4503-4510 | R drone/report.rs:15 clamps to 0s | A negative duration prints `-5s` | fix |
+| M1 | dc:555-568 OnJoin returns unless `JoinKind::Join`, before opInConsole | core: `NetEvent::Join { kind: JoinKind }` (Live/Create/Burst) from the hints, crates/core/src/derive.rs "Join kinds", docs/modules.md; R lib.rs (drone check and flood count for `Live` only), console.rs `on_join` (op for `Live` only; the pseudo-user's own landing still sets the topic) | core derive_join_kind.rs (all); R detect::tests::burst_and_create_joins_check_nothing, flood::tests::wire::burst_and_create_joins_are_not_counted, console::tests::only_a_live_join_is_opped | fixed (same) |
+| M2 | dc:495, 490-493, 1617-1655 | R detect.rs `on_server_linked`, `end_of_burst`: ServerLinked while RUN = change to BURST and back, calibration, lastBurstTime, every channel checked; while BURST only the grace | R detect::tests::a_server_linking_is_a_net_join_and_its_end_of_burst | same (ircu3 merges atomically, so no BURST window between) |
+| M3 | dc:1956-1983 | R drone/mod.rs `check_channels` skips only `< channel_cutoff`; joins (dc:1672) and parts (dc:1799) still skip exceptional channels | R drone::tests::detector::checking_every_channel_skips_small_and_optionally_active_ones, commands::tests::drone::checking_every_channel_reports_exceptional_channels | same (periodic skipping of active channels: agreed deviation) |
+| M5 | dc:1840, 342 | unchanged; R detect.rs, flood/mod.rs | existing | deviation (user, 2026-12-19), stated in docs/mod/dronescan.md "Differences" |
+| M6 | dc:491, 1654, 1660, 1880-1953 | R detect.rs `calibration_lines`, `changed_state`, `reset_and_check`; drone/score.rs `from_users_timed` | R detect::tests::ready_calibrates_and_reports_each_drone_channel, detect::tests::a_server_linking_is_a_net_join_and_its_end_of_burst | same; `Server %s is bursting` (dc:1660) cannot occur: no server is bursting once ircu3 merged it |
+| M7 | dc:425-446, client.cc 268-286, msg_P.cc 229-292 | R commands/ctcp.rs, commands/mod.rs `dispatch` (before the oper check, any client) | R commands::ctcp::tests::ctcp_replies_are_gnuworlds, commands::ctcp::tests::other_ctcps_get_nothing, commands::tests::ctcps_are_answered_for_anyone_by_notice | same; VERSION text deviation (user, 2026-12-19) |
+| M9 | LISTCommand.cc:42-44, 127; dc:279; HELPCommand.cc:46-50, 416-422 | R commands/list.rs | R commands::tests::info::list_help_is_gnuworlds, commands::tests::info::list_users_the_syntax_and_silence_for_unknown_words, commands::tests::info::help_for_a_command | same (FAKECLIENTS silent: gone) |
+| M10 | dc:650-763; COMMONREALTest.cc:61, MAXCHANSTest.cc:56 | R commands/drone.rs (INFO, SET, RESET, STATS), drone/channel_tests.rs, cnum.rs | R commands::tests::drone::set_changes_a_setting_and_checks_every_channel_again, …::set_before_the_calibration_checks_nothing, …::reset_scores_again_and_checks_every_channel, …::info_says_whether_a_user_is_normal, …::before_the_calibration_there_is_nothing_to_check, …::stats_list_active_and_status_show_the_detector, drone::tests::channel_tests::values_are_read_as_gnuworld_reads_them, cnum::tests | same; STATS line 1 counts scored clients in GNUWorld's words (decision); CHANNELRANGE by `atof` (fixed bug, RANGETest.cc:60) |
+| M12 | jfChannel.cc:30-50; iClient.h:80 (`MODE_REGISTERED` = account set) | R flood/join.rs (`joiners` are sessions), flood/mod.rs `on_join` (IP and flags read at the replay) | R flood::tests::the_oper_and_logged_in_flags_are_read_when_the_join_is_added, flood::tests::the_replay_skips_the_users_gone_and_ip_less_joins | same (logged in = an account in the state, which is what GNUWorld's +r means) |
+| M13 | dc:1266 | R flood/decide.rs `Grace::half_passed` | R flood::tests::parity::half_the_grace_is_in_whole_seconds | same |
+| M14 | dc:1531-1538, 1547 | no CR LF | — | fixed (GNUWorld bug) |
+| M15 | dc:1221-1226, 357 | R flood/wire.rs `arm_flood_timers`, `on_gline_timer` | R flood::tests::wire::the_gline_queue_timer_runs_from_init, flood::tests::wire::a_join_flood_is_reported_queued_and_glined_at_the_pace | same |
+| M16 | dronescan.h:805 (`droneChannels`, exact), 845, 848 (`noCaseCompare`), jfChannel.h:35 (IP text) | R drone/mod.rs (active list by exact name), flood/join.rs `window_key` (ASCII lower case), `numeric_ip` (ircd_ntoa) | R drone::tests::detector::the_active_list_is_in_exact_name_order, flood::tests::parity::windows_are_in_strcasecmp_order, flood::tests::parity::ips_print_as_gnuworlds_get_numeric_ip | same |
+| M17 | dc:650-653; REHASHCommand.cc:47-54 | R commands/info.rs | R commands::tests::info::invite_invites_the_sender_to_the_console, commands::tests::info::rehash_reloads_the_caches | same |
+| M18 | ACCESSCommand.cc:62 | R commands/users.rs `seen` | R commands::tests::users::access_shows_the_caller_or_another_user | same |
+| M19 | MODUSERCommand.cc:80-81, sqlUser.cc:34-64 | R store/users.rs `set_access` | R store::tests::users_are_added_changed_seen_and_removed, commands::tests::users::moduser_access_sets_a_level_below_the_callers | same |
+| M20 | CHECKCommand.cc:72-76 | R commands/drone.rs `server_name` | R commands::tests::drone::check_shows_a_channels_members_and_each_test | deviation (user, 2026-12-19): the server's name |
+| M21 | STATUSCommand.cc:50; dc:4513-4515; HELPCommand.cc:409-411, 452-457 | R lib.rs `process_started_ms`, commands/info.rs `status_lines`, commands/mod.rs `usage`, commands/help.rs | R commands::tests::info::the_uptime_is_the_processs, …::status_lines_show_uptime_queue_and_state, …::status_runs_after_ready_and_takes_no_arguments, …::help_for_a_command, …::help_lists_every_command | same, but the start is when the module's code first ran in the process (the core exposes no start time) |
+| M22 | dc:4464-4510 | R drone/report.rs `duration_string(i64)` | R drone::tests::report::negative_durations_print_as_gnuworlds, drone::tests::report::a_long_line_is_not_cut_and_a_future_channel_has_a_negative_age | same |
 
 ## Deviations recorded
 
@@ -53,7 +59,15 @@ Minor ones not yet recorded, to confirm:
 - extra config validation;
 - console and reply lines split at 400 instead of truncated at 511 and 512;
 - exceptional channels keyed by RFC 1459 casefold;
-- the users cache always reloads.
+- the users cache always reloads;
+- a G-line on an IP names the IP as the state has it (`*@::2`), where GNUWorld used its printed text (`*@0::2`); an
+  IPv6 address `ircd_ntoa` prints wrongly is so G-lined as itself;
+- the nick-change checks and the nick flood counter (M5, user decision 2026-12-19).
+
+New this round:
+- a channel emptied and joined again within one mesh update counts the rejoin as a live join, where GNUWorld would see
+  a create (crates/core/src/derive.rs, "Join kinds");
+- STATUS's uptime counts from the module code's first run in the process (M21).
 
 ## Fixed GNUWorld bugs
 
@@ -65,15 +79,18 @@ Minor ones not yet recorded, to confirm:
 - `%` in a channel key was used as a format string.
 - Exceptional-channel cache and database could diverge.
 - CR LF in console lines.
+- RANGE's variable set with `atoi` by SET too (now `atof`).
 
 ## Untested (same, no test yet)
 
-- The failure replies of ADDUSER, MODUSER, REMUSER and ADD/REMEXCEPTIONALCHANNEL.
-- last_seen set for an unknown word and for a denied command.
-- HELP with three or more tokens.
-- A join flood with IPv6 users.
-- Burst and create joins excluded (M1).
-- The C++ transcription for the golden tests (`tests/parity/`, plan §3) does not exist yet: today's golden tests were worked by hand.
+- The C++ transcription for the golden tests (`tests/parity/`, plan §3) does not exist yet: today's golden tests were
+  worked by hand.
+
+Tested this round: the failure replies of ADDUSER, MODUSER, REMUSER and ADD/REMEXCEPTIONALCHANNEL
+(R commands::tests::users::failed_writes_answer_in_gnuworlds_words, with the database closed); last_seen for an
+unknown word and a denied command (R commands::tests::users::an_unknown_word_and_a_denied_command_mark_the_user_seen);
+HELP with three or more tokens (R commands::tests::info::help_for_a_command); a join flood with IPv6 users
+(R flood::tests::parity::an_ipv6_join_flood_is_listed_and_glined_by_ip); burst and create joins excluded (M1).
 
 ## Same (summary)
 

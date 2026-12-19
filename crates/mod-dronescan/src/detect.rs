@@ -1,11 +1,17 @@
 //! Drone detection wired to the network: when the [`Detector`] calibrates and checks, and what reaches the console.
 //!
 //! - **Calibration** runs when the network is first seen whole (`Ready`, the end of GNUWorld's burst: the state goes
-//!   from BURSTING to RUNNING), at every `Resync` while RUNNING (the snapshot was rebuilt), and every
-//!   `recalibrate_interval` while RUNNING (not in GNUWorld, which recalibrates only after a burst). A lost link
-//!   (`LinkLost`) goes back to BURSTING until the next `Ready`. Each calibration is followed by a check of every
-//!   channel; the periodic one leaves out the channels already on the active list, so a drone channel is not reported
-//!   again every interval.
+//!   from BURSTING to RUNNING), when a server links (`ServerLinked`: ircu3 merges a linking server at once, so it is
+//!   GNUWorld's net join and the end of its burst together), at every `Resync` while RUNNING (the snapshot was
+//!   rebuilt), and every `recalibrate_interval` while RUNNING (not in GNUWorld, which recalibrates only after a burst).
+//!   A lost link (`LinkLost`) goes back to BURSTING until the next `Ready`. Each calibration is followed by a check of
+//!   every channel; the periodic one leaves out the channels already on the active list, so a drone channel is not
+//!   reported again every interval.
+//! - **The state changes** log as GNUWorld's `OnBurstComplete` and `changeState` (`dronescan.cc` 490-493, 1617-1655):
+//!   `[D] Caught EOB. Resetting frequencies.`, the calibration's DEBUG lines, the check of every channel, then
+//!   `[I] Changed state in: <ms> ms`; a server linking while RUNNING first logs the change to BURSTING
+//!   (`[I] Changed state in: <ms> ms`). GNUWorld's `Server <name> is bursting` never appears: no server is still
+//!   bursting when ircu3 has merged it.
 //! - **While RUNNING**, a client that connects is scored, a join checks its channel and a nick change checks the
 //!   user's channels. While BURSTING none of this happens, as in GNUWorld.
 //! - **The active list** is swept every `dc_interval` by a timer: a channel nobody joined for that long leaves it.
@@ -16,10 +22,12 @@
 use rustworld_core::Ctx;
 use rustworld_mesh::{SessionId, State};
 use rustworld_util::time::now_unix_ms;
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::console::{self, ConsoleLevel};
 use crate::drone::Detector;
+use crate::drone::score::{Calibration, CalibrationTimes};
 use crate::store::Store;
 use crate::{Dronescan, RunState};
 
@@ -73,7 +81,6 @@ pub(crate) fn check_all(
     ctx: &Ctx,
     config: &Config,
     drone: &mut Detector,
-    store: Option<&Store>,
     net: &State,
     trigger: Trigger,
     skip_active: bool,
@@ -85,7 +92,7 @@ pub(crate) fn check_all(
         "Checking channels for drones:",
     );
     let started = tokio::time::Instant::now();
-    let sweep = drone.check_channels(net, now_unix_ms(), exceptional(store), skip_active);
+    let sweep = drone.check_channels(net, now_unix_ms(), skip_active);
     post(ctx, config, drone, &sweep.reports, trigger);
     let text = format!(
         "Finished checking {} channels. {}/{} total possible channels/clients. Duration: {} ms",
@@ -98,62 +105,112 @@ pub(crate) fn check_all(
     crate::metrics::active(ctx, drone.active().count());
 }
 
+/// The DEBUG lines of GNUWorld's `calculateEntropy` and `setNickStates` (`dronescan.cc` 1880-1953).
+pub fn calibration_lines(c: &Calibration, times: CalibrationTimes, states_ms: u128) -> Vec<String> {
+    vec![
+        format!("Calculated frequencies in: {} ms", times.counted_ms),
+        format!("Normalised frequencies in: {} ms", times.normalised_ms),
+        format!("Total entropy  : {:.6}", c.total_score),
+        format!("Total nicks    : {}", c.total_nicks),
+        // GNUWorld's format ends in a space: "Average entropy: %lf ".
+        format!("Average entropy: {:.6} ", c.average),
+        format!("Found entropy in: {} ms", times.averaged_ms),
+        states_line(states_ms),
+    ]
+}
+
+/// GNUWorld's `setNickStates` line.
+fn states_line(ms: u128) -> String {
+    format!("Set all nick states in: {ms} ms")
+}
+
+/// Calibrates over `net` and scores every client, with GNUWorld's DEBUG lines.
+fn calibrate_logged(ctx: &Ctx, config: &Config, drone: &mut Detector, net: &State) {
+    let (times, states_ms) = drone.calibrate_timed(net);
+    if let Some(c) = drone.calibration() {
+        for line in calibration_lines(c, times, states_ms) {
+            console::log(ctx, config, ConsoleLevel::Debug, &line);
+        }
+    }
+    crate::metrics::calibration(ctx);
+}
+
 /// Calibrates over `net`, logs the figures at DEBUG, then checks every channel.
 pub(crate) fn calibrate(
     ctx: &Ctx,
     config: &Config,
     drone: &mut Detector,
-    store: Option<&Store>,
     net: &State,
     trigger: Trigger,
 ) {
-    let c = drone.calibrate(net);
-    let lines = [
-        format!("Total entropy  : {:.6}", c.total_score),
-        format!("Total nicks    : {}", c.total_nicks),
-        format!("Average entropy: {:.6}", c.average),
-    ];
-    for line in lines {
-        console::log(ctx, config, ConsoleLevel::Debug, &line);
-    }
-    crate::metrics::calibration(ctx);
+    calibrate_logged(ctx, config, drone, net);
     let skip_active = trigger == Trigger::Recalibration;
-    check_all(ctx, config, drone, store, net, trigger, skip_active);
+    check_all(ctx, config, drone, net, trigger, skip_active);
 }
 
 /// GNUWorld's `resetAndCheck` (SET and RESET): the console topic, every client scored again against the current
 /// calibration, every channel checked. Before the first calibration only the topic.
-pub(crate) fn reset_and_check(
-    ctx: &Ctx,
-    config: &Config,
-    drone: &mut Detector,
-    store: Option<&Store>,
-    net: &State,
-) {
+pub(crate) fn reset_and_check(ctx: &Ctx, config: &Config, drone: &mut Detector, net: &State) {
     console::set_topic(ctx, net, config, &drone.settings);
     if drone.calibration().is_none() {
         return;
     }
-    drone.rescore(net);
-    check_all(ctx, config, drone, store, net, Trigger::Recheck, false);
+    let ms = drone.rescore(net);
+    console::log(ctx, config, ConsoleLevel::Debug, &states_line(ms));
+    check_all(ctx, config, drone, net, Trigger::Recheck, false);
+}
+
+/// GNUWorld's `changeState` closing line.
+fn changed_state(ctx: &Ctx, config: &Config, started: Instant) {
+    let text = format!("Changed state in: {} ms", started.elapsed().as_millis());
+    console::log(ctx, config, ConsoleLevel::Info, &text);
 }
 
 impl Dronescan {
-    /// `Ready`: the network is whole. Leaving BURSTING calibrates.
+    /// `Ready`: the network is whole, GNUWorld's end of burst. Leaving BURSTING calibrates.
     pub(crate) fn on_ready(&mut self, ctx: &Ctx, net: &State) {
         if self.state == RunState::Run {
             return;
         }
-        self.state = RunState::Run;
+        self.end_of_burst(ctx, net);
+    }
+
+    /// `ServerLinked`: GNUWorld's net join (`OnNetJoin`, `changeState(BURST)`) and, since ircu3 merges a linking
+    /// server at once, its end of burst (`OnBurstComplete`): while RUNNING the module goes to BURSTING and back,
+    /// calibrating and checking every channel. While BURSTING only the grace period starts again.
+    pub(crate) fn on_server_linked(&mut self, ctx: &Ctx, net: &State) {
+        if self.state != RunState::Run {
+            self.mark_link();
+            return;
+        }
+        let started = Instant::now();
+        self.state = RunState::Burst;
+        changed_state(ctx, &self.config, started);
+        self.end_of_burst(ctx, net);
+    }
+
+    /// GNUWorld's `OnBurstComplete` and `changeState(RUN)` from BURSTING (`dronescan.cc` 490-493, 1617-1655): the
+    /// calibration, the last burst time, every channel checked, then the time it took.
+    fn end_of_burst(&mut self, ctx: &Ctx, net: &State) {
+        console::log(
+            ctx,
+            &self.config,
+            ConsoleLevel::Debug,
+            "Caught EOB. Resetting frequencies.",
+        );
+        let started = Instant::now();
+        calibrate_logged(ctx, &self.config, &mut self.drone, net);
         self.mark_link();
-        calibrate(
+        self.state = RunState::Run;
+        check_all(
             ctx,
             &self.config,
             &mut self.drone,
-            self.store.as_ref(),
             net,
             Trigger::Calibration,
+            false,
         );
+        changed_state(ctx, &self.config, started);
     }
 
     /// `Resync`: the snapshot was rebuilt. While RUNNING it calibrates again; while BURSTING the `Ready` to come does.
@@ -163,7 +220,6 @@ impl Dronescan {
                 ctx,
                 &self.config,
                 &mut self.drone,
-                self.store.as_ref(),
                 net,
                 Trigger::Calibration,
             );
@@ -177,7 +233,6 @@ impl Dronescan {
                 ctx,
                 &self.config,
                 &mut self.drone,
-                self.store.as_ref(),
                 net,
                 Trigger::Recalibration,
             );

@@ -201,28 +201,27 @@ fn variables_are_set_by_their_upper_case_name() {
     );
 }
 
+/// GNUWorld's setVariables take any value: `atoi` into an unsigned short for realCutoff (COMMONREALTest.cc 61) and
+/// maxChans (MAXCHANSTest.cc 56); channelRange with `atof`, where GNUWorld's `atoi` was a bug (RANGETest.cc 60).
 #[test]
-fn bad_values_are_refused_and_change_nothing() {
+fn values_are_read_as_gnuworld_reads_them() {
     let mut c = CommonReal { real_cutoff: 4 };
-    for bad in ["x", "-1", "1.5", ""] {
-        assert!(
-            matches!(c.set_variable("REALCUTOFF", bad), SetVariable::Invalid(_)),
-            "{bad}"
-        );
+    for (value, n) in [
+        ("x", 0),
+        ("-1", 65_535),
+        ("1.5", 1),
+        ("", 0),
+        ("70000", 4464),
+    ] {
+        assert_eq!(c.set_variable("REALCUTOFF", value), SetVariable::Set);
+        assert_eq!(c.real_cutoff, n, "{value}");
     }
-    assert_eq!(c.real_cutoff, 4);
     let mut m = MaxChans { max_chans: 2 };
-    assert!(matches!(
-        m.set_variable("MAXCHANS", "two"),
-        SetVariable::Invalid(_)
-    ));
-    assert_eq!(m.max_chans, 2);
+    assert_eq!(m.set_variable("MAXCHANS", "two"), SetVariable::Set);
+    assert_eq!(m.max_chans, 0);
     let mut r = Range { channel_range: 0.2 };
-    for bad in ["x", "1.5", "-0.1", "NaN"] {
-        assert!(
-            matches!(r.set_variable("CHANNELRANGE", bad), SetVariable::Invalid(_)),
-            "{bad}"
-        );
+    for (value, v) in [("x", 0.0), ("1.5", 1.5), ("-0.1", -0.1), ("0.35abc", 0.35)] {
+        assert_eq!(r.set_variable("CHANNELRANGE", value), SetVariable::Set);
+        assert!(close(r.channel_range, v), "{value}");
     }
-    assert!(close(r.channel_range, 0.2));
 }

@@ -1,30 +1,43 @@
 //! The drone detection commands: CHECK (GNUWorld's `CHECKCommand.cc`) and GNUWorld's hidden SET, INFO, STATS and
-//! RESET (`dronescan::OnPrivateMessage`), here documented commands with levels.
+//! RESET (`dronescan::OnPrivateMessage`, `dronescan.cc` 658-763), here documented commands any user may run.
 //!
-//! - `CHECK <#channel|nick>`: a channel's members with their state and score, the channel's score range and each
-//!   test's result; or a user's score and state. As in GNUWorld the scores shown are those of the current nicks;
-//!   the state is the one stored when the client was scored.
-//! - `SET <option> <value>` (750): `CC` (`channel_cutoff`), `CM` (`channel_margin`), `NM` (`nick_margin`) or a test
-//!   variable (`REALCUTOFF`, `MAXCHANS`, `CHANNELRANGE`); then GNUWorld's `resetAndCheck` (the console topic, every
-//!   client scored again, every channel checked). The change lasts until the instance is reloaded. `SET GL ON|OFF`
-//!   turns join-flood G-lines on (only when `jc_gline_enable` is set in the config) or off, in GNUWorld's words,
-//!   without the check.
-//! - `INFO <nick>`: whether a user is normal.
-//! - `STATS`: the scored clients and the margins and counters.
-//! - `RESET` (750): `resetAndCheck` alone.
+//! - `CHECK <#channel|nick>`: a channel's members with their state, server, score, mask and real name, the channel's
+//!   score range and each test's result; or a user's score and state. As in GNUWorld the scores shown are those of
+//!   the current nicks; the state is the one stored when the client was scored.
+//! - `SET <option> <value>`: `CC` (`channel_cutoff`, `atoi`), `CM` (`channel_margin`) or `NM` (`nick_margin`), both
+//!   `atof` and ignored outside 0 to 1, or a test variable (`REALCUTOFF`, `MAXCHANS`, `CHANNELRANGE`, logged at INFO);
+//!   then GNUWorld's `resetAndCheck` (the console topic, every client scored again, every channel checked). Nothing is
+//!   answered but `No test accepted the variable <OPTION>`. The change lasts until the instance is reloaded.
+//!   `SET GL ON|OFF` turns join-flood G-lines on (only when `jc_gline_enable` is set in the config) or off, in
+//!   GNUWorld's words, without the check.
+//! - `INFO <nick>`: whether a user is normal; silent without a nick or for an unknown one.
+//! - `STATS`: the scored clients (GNUWorld's `Allocated custom data`) and the margins and counters.
+//! - `RESET`: `resetAndCheck` alone, silent.
 //!
-//! Before the first calibration there are no scores: CHECK, INFO and RESET say so (GNUWorld asserted).
+//! Before the first calibration there are no scores: CHECK, INFO (for a known nick) and RESET say so (GNUWorld
+//! asserted).
 
 use rustworld_core::BoxFuture;
+use rustworld_mesh::{State, User};
 use rustworld_util::irc::{casefold, nick_user_host};
 
 use super::{CommandCtx, Reply};
+use crate::cnum::{atof, atoi_u32};
 use crate::console::{self, ConsoleLevel};
 use crate::detect;
 use crate::drone::channel_tests::score_range;
 
 /// The reply before the first calibration.
 const NOT_CALIBRATED: &str = "The network has not been calibrated yet.";
+
+/// The name of `user`'s server: the network member's, else its ID.
+fn server_name(net: &State, user: &User) -> String {
+    let id = user.owner.server;
+    net.network
+        .as_ref()
+        .and_then(|n| n.members.iter().find(|m| m.id == id))
+        .map_or_else(|| id.0.to_string(), |m| m.name.clone())
+}
 
 /// CHECK <#channel|nick>.
 pub(super) fn check_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
@@ -73,9 +86,11 @@ fn check_lines(cx: &CommandCtx<'_>) -> Reply {
         .filter_map(|s| net.users.get(s).map(|u| (*s, u)))
         .map(|(s, u)| {
             let score = calibration.score(&u.nick);
+            // CHECKCommand.cc 72-76 shows the server's numeric (`getCharYY`); here its name (user decision).
             out.push(format!(
-                "[{}] ({s}) {score:.3} {} ({})",
+                "[{}] ({}) {score:.3} {} ({})",
                 if cx.drone.is_normal(s) { "N" } else { "A" },
+                server_name(net, u),
                 nick_user_host(&u.nick, &u.ident, &u.host),
                 u.realname
             ));
@@ -114,72 +129,78 @@ fn check_lines(cx: &CommandCtx<'_>) -> Reply {
     out
 }
 
-/// INFO <nick>.
+/// INFO <nick> (`dronescan.cc` 676-685): silent without a nick or for an unknown one, as GNUWorld.
 pub(super) fn info_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
-    let lines = match cx.args.first() {
-        None => cx.usage(),
-        Some(_) if cx.drone.calibration().is_none() => vec![NOT_CALIBRATED.to_owned()],
-        Some(nick) => match cx
-            .net
+    let found = cx.args.first().and_then(|nick| {
+        cx.net
             .nicks
             .get(&casefold(nick))
             .and_then(|s| cx.net.users.get(s).map(|u| (*s, u)))
-        {
-            None => vec![format!("Unable to find user {nick}.")],
-            Some((session, user)) => vec![format!(
-                "Status of {}: {}",
-                user.nick,
-                if cx.drone.is_normal(session) {
-                    "Normal"
-                } else {
-                    "Abnormal"
-                }
-            )],
-        },
+    });
+    let lines = match found {
+        None => Vec::new(),
+        // GNUWorld asserted here before its first calibration.
+        Some(_) if cx.drone.calibration().is_none() => vec![NOT_CALIBRATED.to_owned()],
+        Some((session, user)) => vec![format!(
+            "Status of {}: {}",
+            user.nick,
+            if cx.drone.is_normal(session) {
+                "Normal"
+            } else {
+                "Abnormal"
+            }
+        )],
     };
     Box::pin(async move { lines })
 }
 
-/// `value` as a fraction from 0 to 1.
-fn fraction(value: &str) -> Option<f64> {
-    value
-        .parse::<f64>()
-        .ok()
-        .filter(|v| (0.0..=1.0).contains(v))
+/// What `SET <option> <value>` did to the settings.
+enum SetOutcome {
+    /// A margin or the cutoff was set: no line, then `resetAndCheck`.
+    Silent,
+    /// A test variable was set: the console line, then `resetAndCheck`.
+    Logged(String),
+    /// Nothing was set and nothing is said (CM or NM out of range).
+    Ignored,
+    /// No test took the variable: the reply.
+    Refused(String),
 }
 
-/// Applies `SET <option> <value>`: the reply, or the error, and the line for the console.
-fn apply_set(cx: &mut CommandCtx<'_>, option: &str, value: &str) -> Result<String, String> {
+/// Applies `SET <option> <value>` as GNUWorld does (`dronescan.cc` 729-763): `CC` with `atoi`, `CM` and `NM` with
+/// `atof` (silently ignored outside 0 to 1), any other option offered to the tests.
+#[allow(clippy::manual_range_contains)]
+fn apply_set(cx: &mut CommandCtx<'_>, option: &str, value: &str) -> SetOutcome {
     let settings = &mut cx.drone.settings;
-    let invalid = |what: &str| format!("Invalid value {value} for {option}: {what}");
-    let test = match option {
+    match option {
         "CC" => {
-            settings.channel_cutoff = value
-                .parse()
-                .map_err(|_| invalid("a whole number from 0"))?;
-            None
+            settings.channel_cutoff = atoi_u32(value);
+            SetOutcome::Silent
         }
-        "CM" => {
-            settings.channel_margin =
-                fraction(value).ok_or_else(|| invalid("a number from 0 to 1"))?;
-            None
+        "CM" | "NM" => {
+            let v = atof(value);
+            // Not `contains`: GNUWorld's comparisons let a NaN through.
+            if v < 0.0 || v > 1.0 {
+                return SetOutcome::Ignored;
+            }
+            if option == "CM" {
+                settings.channel_margin = v;
+            } else {
+                settings.nick_margin = v;
+            }
+            SetOutcome::Silent
         }
-        "NM" => {
-            settings.nick_margin =
-                fraction(value).ok_or_else(|| invalid("a number from 0 to 1"))?;
-            None
-        }
-        _ => Some(settings.set_test_variable(option, value)?),
-    };
-    let nick = cx
-        .net
-        .users
-        .get(&cx.msg.from)
-        .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str());
-    Ok(match test {
-        Some(test) => format!("{nick} set {option} to {value} in {test}"),
-        None => format!("{nick} set {option} to {value}"),
-    })
+        _ => match settings.set_test_variable(option, value) {
+            Some(test) => {
+                let nick = cx
+                    .net
+                    .users
+                    .get(&cx.msg.from)
+                    .map_or(cx.msg.from_nick.as_str(), |u| u.nick.as_str());
+                SetOutcome::Logged(format!("{nick} set {option} to {value} in {test}"))
+            }
+            None => SetOutcome::Refused(format!("No test accepted the variable {option}")),
+        },
+    }
 }
 
 /// SET GL <ON|OFF> (GNUWorld's words): join-flood G-lines on (only when `jc_gline_enable` is set) or off.
@@ -217,43 +238,51 @@ fn set_gl(cx: &mut CommandCtx<'_>, value: &str) -> String {
     reply.to_owned()
 }
 
-/// SET <option> <value>, then GNUWorld's `resetAndCheck`; SET GL alone.
+/// SET <option> <value>, then GNUWorld's `resetAndCheck`; SET GL alone. Silent with fewer than two words, as
+/// GNUWorld (`dronescan.cc` 691-692).
 pub(super) fn set_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let lines = match cx.args {
         [option, value, ..] if option.eq_ignore_ascii_case("GL") => vec![set_gl(cx, value)],
         [option, value, ..] => {
             let option = option.to_ascii_uppercase();
             match apply_set(cx, &option, value) {
-                Err(e) => vec![e],
-                Ok(line) => {
+                SetOutcome::Ignored => Vec::new(),
+                SetOutcome::Refused(reply) => vec![reply],
+                SetOutcome::Silent => {
+                    detect::reset_and_check(cx.ctx, cx.config, cx.drone, cx.net);
+                    Vec::new()
+                }
+                SetOutcome::Logged(line) => {
                     console::log(cx.ctx, cx.config, ConsoleLevel::Info, &line);
-                    detect::reset_and_check(cx.ctx, cx.config, cx.drone, Some(&*cx.store), cx.net);
-                    vec![format!("{option} set to {value}.")]
+                    detect::reset_and_check(cx.ctx, cx.config, cx.drone, cx.net);
+                    Vec::new()
                 }
             }
         }
-        _ => cx.usage(),
+        _ => Vec::new(),
     };
     Box::pin(async move { lines })
 }
 
-/// RESET: GNUWorld's `resetAndCheck`.
+/// RESET: GNUWorld's `resetAndCheck`, silent (`dronescan.cc` 673-676). Before the first calibration it says so, where
+/// GNUWorld asserted.
 pub(super) fn reset_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let calibrated = cx.drone.calibration().is_some();
-    detect::reset_and_check(cx.ctx, cx.config, cx.drone, Some(&*cx.store), cx.net);
-    let line = if calibrated {
-        "Scored every user again and checked every channel."
+    detect::reset_and_check(cx.ctx, cx.config, cx.drone, cx.net);
+    let lines = if calibrated {
+        Vec::new()
     } else {
-        NOT_CALIBRATED
+        vec![NOT_CALIBRATED.to_owned()]
     };
-    Box::pin(async move { vec![line.to_owned()] })
+    Box::pin(async move { lines })
 }
 
-/// STATS: the scored clients and the margins and counters (GNUWorld's lines; its first counted allocations).
+/// STATS (`dronescan.cc` 663-670): GNUWorld's first line counted its allocated client data, one per client; here the
+/// scored clients.
 pub(super) fn stats_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let s = &cx.drone.settings;
     let lines = vec![
-        format!("Scored clients: {}", cx.drone.scores().len()),
+        format!("Allocated custom data: {}", cx.drone.scores().len()),
         format!(
             "CM/NM/CC: {:.2}/{:.2}/{}",
             s.channel_margin, s.nick_margin, s.channel_cutoff
@@ -281,7 +310,7 @@ pub(super) fn active_lines(cx: &CommandCtx<'_>) -> Reply {
     let mut out = vec!["Active drone channels:".to_owned()];
     for (key, a) in active {
         let last_join = a.last_join_ms / 1000;
-        out.push(match cx.net.channels.get(key) {
+        out.push(match cx.net.channels.get(&casefold(key)) {
             Some(channel) => format!(
                 "  [{:4}] ({last_join}) {}",
                 channel.members.len(),

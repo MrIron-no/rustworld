@@ -41,9 +41,12 @@ fn window(joins: u32, parts: u32) -> JoinWindow {
 
 fn entry(joins: u32, parts: u32) -> IpJoins {
     IpJoins {
+        ip: std::net::IpAddr::from([192, 0, 2, 1]),
         joins,
         parts,
-        ..IpJoins::default()
+        seen_oper: false,
+        seen_logged_in: false,
+        sessions: Vec::new(),
     }
 }
 
@@ -126,6 +129,7 @@ fn the_report_lists_glines_and_exclusions() {
         w.by_ip.insert(
             ip.to_owned(),
             IpJoins {
+                ip: ip.parse().unwrap(),
                 joins,
                 parts,
                 seen_oper: oper,

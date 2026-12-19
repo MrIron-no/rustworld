@@ -13,13 +13,17 @@
 //! | RANGE | the range of the members' scores is at most `channelRange` | `channelRange` |
 //!
 //! RANGE keeps GNUWorld's way of finding the lowest score: a score of 0 (a client never scored) restarts it. Its
-//! variable is read as a number with a fraction, where GNUWorld's `atoi` cut `0.2` to 0.
+//! variable is read with `atof`, where GNUWorld's `atoi` cut `0.2` to 0.
+//!
+//! SET reads the variables as GNUWorld's `setVariable`s do: any value is taken, `realCutoff` and `maxChans` with
+//! `atoi` into an `unsigned short` (`x` is 0, `-1` is 65535), `channelRange` with `atof`.
 
 use std::collections::BTreeMap;
 
 use rustworld_mesh::{Channel, State};
 
 use super::score::{Scores, is_normal, score_of};
+use crate::cnum::{atof, atoi_u16};
 use crate::config;
 
 /// The weight of every test (GNUWorld registers each with 10).
@@ -36,14 +40,12 @@ pub struct TestCx<'a> {
 }
 
 /// The answer of [`ChannelTest::set_variable`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetVariable {
     /// The test has no variable of that name.
     NotMine,
     /// The variable was set.
     Set,
-    /// The variable is the test's, but the value is not one it takes: why.
-    Invalid(String),
 }
 
 /// One channel test.
@@ -66,13 +68,6 @@ pub trait ChannelTest: std::fmt::Debug + Send + Sync {
     fn status(&self) -> String {
         String::new()
     }
-}
-
-/// `value` as a count, or why not.
-fn count(value: &str) -> Result<u32, SetVariable> {
-    value
-        .parse()
-        .map_err(|_| SetVariable::Invalid(format!("{value} is not a whole number from 0")))
 }
 
 /// ABNORMALS: the share of abnormal members.
@@ -124,13 +119,9 @@ impl ChannelTest for CommonReal {
         if var != "REALCUTOFF" {
             return SetVariable::NotMine;
         }
-        match count(value) {
-            Ok(n) => {
-                self.real_cutoff = n;
-                SetVariable::Set
-            }
-            Err(e) => e,
-        }
+        // COMMONREALTest.cc 61: `realCutoff = atoi(value)`, an unsigned short.
+        self.real_cutoff = u32::from(atoi_u16(value));
+        SetVariable::Set
     }
     fn status(&self) -> String {
         format!("realCutoff: {}", self.real_cutoff)
@@ -200,13 +191,9 @@ impl ChannelTest for MaxChans {
         if var != "MAXCHANS" {
             return SetVariable::NotMine;
         }
-        match count(value) {
-            Ok(n) => {
-                self.max_chans = n;
-                SetVariable::Set
-            }
-            Err(e) => e,
-        }
+        // MAXCHANSTest.cc 56: `maxChans = atoi(value)`, an unsigned short.
+        self.max_chans = u32::from(atoi_u16(value));
+        SetVariable::Set
     }
     fn status(&self) -> String {
         format!("maxChans: {}", self.max_chans)
@@ -251,13 +238,9 @@ impl ChannelTest for Range {
         if var != "CHANNELRANGE" {
             return SetVariable::NotMine;
         }
-        match value.parse::<f64>() {
-            Ok(v) if (0.0..=1.0).contains(&v) => {
-                self.channel_range = v;
-                SetVariable::Set
-            }
-            _ => SetVariable::Invalid(format!("{value} is not a number from 0 to 1")),
-        }
+        // RANGETest.cc 60 read it with `atoi`, a GNUWorld bug: `atof` here.
+        self.channel_range = atof(value);
+        SetVariable::Set
     }
     fn status(&self) -> String {
         format!("channelRange: {}", self.channel_range)

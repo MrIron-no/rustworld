@@ -91,17 +91,19 @@ async fn users_are_added_changed_seen_and_removed() {
             "{bad:?}"
         );
     }
-    let changed = store.set_access("ALICE", 750, "carol", 5).await.unwrap();
+    // MODUSER changes the access alone (MODUSERCommand.cc 80-81).
+    let before = store.snapshot().user("alice").unwrap().clone();
+    let changed = store.set_access("ALICE", 750).await.unwrap();
     assert_eq!(
         (
             changed.access,
             changed.updated_at,
             changed.updated_by.as_deref()
         ),
-        (750, 5, Some("carol"))
+        (750, before.updated_at, before.updated_by.as_deref())
     );
     assert!(matches!(
-        store.set_access("nobody", 1, "x", 0).await,
+        store.set_access("nobody", 1).await,
         Err(StoreError::NotFound)
     ));
     store.touch_user("alice", 42).await.unwrap();

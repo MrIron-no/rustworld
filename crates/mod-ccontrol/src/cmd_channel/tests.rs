@@ -751,6 +751,7 @@ async fn a_joining_irc_operator_is_opped_in_an_oper_channel() {
                 event: NetEvent::Join {
                     channel: channel.to_owned(),
                     session: SessionId(session),
+                    kind: rustworld_core::JoinKind::Live,
                 },
                 snapshot: Arc::clone(&snapshot),
                 seq: None,

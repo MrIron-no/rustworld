@@ -58,8 +58,9 @@ async fn exceptional_channels_are_added_listed_and_removed() {
 }
 
 #[tokio::test]
-async fn list_users_and_the_syntax_for_anything_else() {
-    let Some(mut f) = Fixture::new("list_users_and_the_syntax_for_anything_else").await else {
+async fn list_users_the_syntax_and_silence_for_unknown_words() {
+    let Some(mut f) = Fixture::new("list_users_the_syntax_and_silence_for_unknown_words").await
+    else {
         return;
     };
     assert_eq!(
@@ -72,24 +73,26 @@ async fn list_users_and_the_syntax_for_anything_else() {
             "Username: dave       Access:  300",
         ]
     );
-    let syntax = ["SYNTAX: LIST (active|joinflood|users|exceptionalchannels)"];
+    // LISTCommand.cc 42-44: no subcommand gets the syntax; an unknown one (FAKECLIENTS, gone) nothing (127).
+    let syntax = ["SYNTAX: LIST (active|fakeclients|joinflood|users)"];
     assert_eq!(f.send(3, "LIST").await, syntax);
-    assert_eq!(f.send(3, "LIST fakeclients").await, syntax);
+    assert!(f.send(3, "LIST fakeclients").await.is_empty());
+    assert!(f.send(3, "LIST bogus").await.is_empty());
 }
 
+/// LIST's syntax and HELP LIST are GNUWorld's text (dronescan.cc 279, HELPCommand.cc 416-422).
 #[test]
-fn list_follows_its_subcommand_table() {
-    assert_eq!(
-        list::syntax(),
-        "(active|joinflood|users|exceptionalchannels)"
-    );
+fn list_help_is_gnuworlds() {
+    assert_eq!(list::SYNTAX, "(active|fakeclients|joinflood|users)");
     assert_eq!(
         list::help_lines(),
         [
-            "  LIST active       - Show channels currently flagged as active",
-            "  LIST joinflood    - Show channels currently being join flooded",
-            "  LIST users        - Show all users in the system",
-            "  LIST exceptionalchannels - Show the channels exempt from join-flood G-lines",
+            " ",
+            "Subcommands:",
+            "  LIST active      - Show channels currently flagged as active",
+            "  LIST fakeclients - Show all registered fake clients",
+            "  LIST joinflood   - Show channels with active join flood data",
+            "  LIST users       - Show all users in the system",
         ]
     );
 }
@@ -102,8 +105,9 @@ fn help_lists_every_command() {
         lines[2],
         "  ACCESS () (<user>)             - View access level of yourself or another user"
     );
-    assert!(lines.contains(&"  LASTCOM (<count>) (<days>)".to_owned()));
-    assert!(lines.contains(&"  REHASH".to_owned()));
+    // HELPCommand.cc 452-457: `  %-30s %s` keeps the space before an empty description.
+    assert!(lines.contains(&format!("  {:<30} ", "LASTCOM (<count>) (<days>)")));
+    assert!(lines.contains(&format!("  {:<30} ", "REHASH")));
     assert_eq!(lines.len(), COMMANDS.len() + 4);
     assert_eq!(
         lines.last().unwrap(),
@@ -125,22 +129,37 @@ fn help_for_a_command() {
             "  MODUSER ACCESS SomeUser 200",
         ]
     );
-    assert_eq!(one("status")[1], "Syntax     : STATUS");
-    assert_eq!(one("LIST")[3..5], [" ", "Subcommands:"]);
+    // HELPCommand.cc 410-411: `Syntax     : %s %s` keeps its space with no syntax.
+    assert_eq!(one("status")[1], "Syntax     : STATUS ");
+    assert_eq!(
+        one("LIST")[..5],
+        [
+            "Command    : LIST",
+            "Syntax     : LIST (active|fakeclients|joinflood|users)",
+            "Description: List active channels, fake clients, floods, or users",
+            " ",
+            "Subcommands:",
+        ]
+    );
     assert_eq!(one("ACCESS").len(), 7);
     assert_eq!(
         one("rehash"),
-        ["Command    : REHASH", "Syntax     : REHASH"]
+        ["Command    : REHASH", "Syntax     : REHASH "]
     );
     assert_eq!(
         one("hello"),
         ["Unknown command 'HELLO'. Type HELP for a list."]
     );
-    // More than one word: the list, as in GNUWorld.
-    assert_eq!(
-        help::help_lines(&["list".to_owned(), "users".to_owned()])[0],
-        "Available commands:"
-    );
+    // More than one word: the list, as in GNUWorld (HELPCommand.cc 390, 442): two words, three or more.
+    let all = help::help_lines(&[]);
+    for words in [
+        &["list", "users"][..],
+        &["list", "users", "now"],
+        &["a", "b", "c", "d"],
+    ] {
+        let words: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+        assert_eq!(help::help_lines(&words), all, "{words:?}");
+    }
 }
 
 /// HELP is for every user, whatever their level.
@@ -253,6 +272,22 @@ fn status_lines_show_uptime_queue_and_state() {
         status_lines(0, RunState::Run, 0, Vec::new(), 0)[3],
         "Current State: RUNNING"
     );
+    // STATUSCommand.cc 50: whole seconds of now less whole seconds of the start.
+    assert_eq!(
+        status_lines(1_999, RunState::Run, 3_000, Vec::new(), 0)[0],
+        "Uptime: 2 (2s)"
+    );
+}
+
+/// The uptime counts from the process's start (GNUWorld's server start, STATUSCommand.cc 50), not the instance's:
+/// every instance, and one made later, shares it.
+#[test]
+fn the_uptime_is_the_processs() {
+    let start = crate::process_started_ms();
+    let config = crate::Config::parse(&toml::Table::new()).unwrap();
+    assert_eq!(crate::Dronescan::new(config.clone()).started_ms, start);
+    assert_eq!(crate::Dronescan::new(config).started_ms, start);
+    assert_eq!(crate::process_started_ms(), start);
 }
 
 #[tokio::test]
@@ -269,7 +304,8 @@ async fn status_runs_after_ready_and_takes_no_arguments() {
         f.send(3, "STATUS").await.last().unwrap(),
         "Current State: RUNNING"
     );
-    assert_eq!(f.send(3, "STATUS now").await, ["SYNTAX: STATUS"]);
+    // STATUSCommand.cc 46-48 and dronescan.cc 4513-4515: `SYNTAX: %s`, of `getInfo()` = name + ' ' + help.
+    assert_eq!(f.send(3, "STATUS now").await, ["SYNTAX: STATUS "]);
 }
 
 /// REHASH reloads what was written behind the cache's back.
@@ -293,14 +329,12 @@ async fn rehash_reloads_the_caches() {
     );
     assert_eq!(f.store().snapshot().user("carol").unwrap().access, 400);
     assert!(f.store().is_exceptional("#x"));
-    // A failed reload keeps the caches.
+    // A failed reload keeps the caches, and answers as GNUWorld does whatever its reloads did (REHASHCommand.cc
+    // 47-54).
     f.pool.close().await;
     assert_eq!(
         f.send(2, "REHASH").await,
-        [
-            "Reloading all caches from the database...",
-            "Reloading failed; the caches are unchanged."
-        ]
+        ["Reloading all caches from the database...", "Done."]
     );
     assert!(f.module_mut().store.as_ref().unwrap().is_exceptional("#x"));
 }

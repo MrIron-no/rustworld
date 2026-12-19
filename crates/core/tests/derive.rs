@@ -665,6 +665,7 @@ fn channel_created_before_join_and_status() {
             NetEvent::Join {
                 channel: "#New".into(),
                 session: sid(1),
+                kind: rustworld_core::JoinKind::Burst,
             },
             NetEvent::MemberStatus {
                 channel: "#New".into(),
@@ -754,6 +755,7 @@ fn new_user_gets_field_events_then_memberships() {
             NetEvent::Join {
                 channel: "#c".into(),
                 session: sid(1),
+                kind: rustworld_core::JoinKind::Burst,
             },
             NetEvent::MemberStatus {
                 channel: "#c".into(),
@@ -1345,7 +1347,7 @@ fn swap_pair() -> impl Strategy<Value = (Spec, Spec)> {
 }
 
 /// Strips what hints decorate: `Kick` becomes `Part`, `UserKilled` becomes `UserQuit`, and reasons, kickers, killers
-/// and topic setters are blanked.
+/// and topic setters are blanked, and every join kind is `Burst`.
 fn normalise(events: &[NetEvent]) -> Vec<NetEvent> {
     events
         .iter()
@@ -1373,6 +1375,13 @@ fn normalise(events: &[NetEvent]) -> Vec<NetEvent> {
                 channel,
                 topic,
                 by: None,
+            },
+            NetEvent::Join {
+                channel, session, ..
+            } => NetEvent::Join {
+                channel,
+                session,
+                kind: rustworld_core::JoinKind::Burst,
             },
             other => other,
         })

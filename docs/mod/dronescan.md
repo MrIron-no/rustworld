@@ -113,10 +113,16 @@ an account ID later. Remove the key afterwards.
 ## Commands
 
 A command is a PRIVMSG to the pseudo-user; the first word, any case, names it. An unknown word is ignored, and so are
-NOTICEs, CTCPs and channel messages. Every command that runs is logged to the module's log target and written to the
-audit log, and marks the user seen. A user below the command's level is refused silently, as in GNUWorld (REHASH says
-`Access denied.`). Replies are PRIVMSGs from the pseudo-user, in GNUWorld's words. A wrong number of arguments gets
-`SYNTAX: <command> <syntax>`.
+NOTICEs and channel messages. Every command that runs is logged to the module's log target and written to the audit
+log. A user is marked seen by anything it sends, an unknown word or a refused command too, as in GNUWorld. A user below
+the command's level is refused silently, as in GNUWorld (REHASH says `Access denied.`). Replies are PRIVMSGs from the
+pseudo-user, in GNUWorld's words. A wrong number of arguments gets `SYNTAX: <command> <syntax>` (`SYNTAX: STATUS `,
+with GNUWorld's trailing space, for a command without arguments); GNUWorld's unlisted INFO and SET say nothing
+instead.
+
+A CTCP to the pseudo-user is answered for any client, IRC operator or not, by a NOTICE from the pseudo-user, as
+GNUWorld's `OnCTCP`: `DCC …` gets the request back with ` REJECT` added, `PING …` is echoed, and `VERSION` gets
+`VERSION RustWorld DroneScan <version>` (GNUWorld's said `GNUWorld DroneScan v0.0.9.2`). Other CTCPs get nothing.
 
 | Command | Level | What |
 |---|---|---|
@@ -126,20 +132,22 @@ audit log, and marks the user seen. A user below the command's level is refused 
 | `REMUSER <account>` | 750 | Removes a user whose level is below yours |
 | `ADDEXCEPTIONALCHANNEL <#channel>` | 750 | Exempts a channel from drone detection, join floods and nick floods |
 | `REMEXCEPTIONALCHANNEL <#channel>` | 750 | Takes the exemption away |
-| `CHECK <#channel\|nick>` | any | A channel's users with their state and score, its score range and each test's result; or a user's score and state ([below](#check)) |
-| `INFO <nick>` | any | `Status of <nick>: Normal` or `Abnormal` |
-| `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | any | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels |
+| `CHECK <#channel\|nick>` | any | A channel's users with their state, server and score, its score range and each test's result; or a user's score and state ([below](#check)) |
+| `INFO <nick>` | any | `Status of <nick>: Normal` or `Abnormal`; nothing without a nick or for an unknown one |
+| `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | any | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels. Without a word, GNUWorld's syntax (`SYNTAX: LIST (active\|fakeclients\|joinflood\|users)`); an unknown word, FAKECLIENTS included, gets nothing |
 | `LASTCOM [count] [days]` | 300 | The instance's latest audited commands, newest first: `count` of them (20 by default, at most 100 from the audit log), within the last `days` days (at most 365) when given. Needs the `[audit]` log |
-| `STATUS` | 300 | Uptime, the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-lines waiting in the queue (`GLINEQUEUE : 2`) and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
-| `REHASH` | 750 | Reloads the users and exceptional channels from the database |
-| `RESET` | any | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel |
+| `STATUS` | 300 | Uptime (since the process started), the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-lines waiting in the queue (`GLINEQUEUE : 2`) and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
+| `REHASH` | 750 | Reloads the users and exceptional channels from the database; answers `Reloading all caches from the database...` and `Done.` whatever the reload did, as GNUWorld (a failure is logged and keeps the caches) |
+| `RESET` | any | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel. No reply |
 | `SET <option> <value>` | any | Changes a drone detection setting until the instance is reloaded, then does what RESET does; `SET GL ON\|OFF` turns join-flood G-lines on or off ([below](#set)) |
-| `INVITE` | any | Invites you to the console channel, from the pseudo-user (no reply) |
-| `STATS` | any | The scored clients, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
+| `INVITE` | any | Invites you to the console channel, from the pseudo-user (no reply, ever) |
+| `STATS` | any | `Allocated custom data: <scored clients>`, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
 | `HELP [command]` | any | Every command with its syntax, or one command's help |
 
 Levels are compared as GNUWorld does: ADDUSER and MODUSER want a level from 1 to below yours, REMUSER a target below
-you. MODUSER also wants a target below you, where GNUWorld let a user with 750 lower a 1000.
+you. MODUSER also wants a target below you, where GNUWorld let a user with 750 lower a 1000. MODUSER changes the level
+alone: the last update and its author stay, as in GNUWorld. ACCESS shows a user who has sent nothing as last seen at
+`1970-01-01 00:00:00`, GNUWorld's 0.
 
 ## Console channel
 
@@ -151,8 +159,9 @@ The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`
   (`  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  ncInterval: 10  ncCutoff: 10`),
   on the grant's authority (`channel.topic`); SET and RESET set it again with the values SET left;
 - reports [drone channels](#drone-detection), [join floods](#join-floods) and [nick floods](#nick-floods) at WARN;
-- gives `+o` to an IRC operator who joins it without ops, on the grant's authority (`channel.mode`), from the member
-  while the pseudo-user is away.
+- gives `+o` to an IRC operator who joins it live without ops, on the grant's authority (`channel.mode`), from the
+  member while the pseudo-user is away. A burst join (a linking server's users) or the join that creates the channel
+  is not opped, as GNUWorld's `OnJoin` ignores them.
 
 ## Drone detection
 
@@ -178,12 +187,23 @@ score.
 **When it calibrates.** GNUWorld calibrates when a burst ends. RustWorld calibrates at the equivalent points:
 
 - at `Ready`, when the network is first seen whole (STATUS goes from `BURSTING` to `RUNNING`);
+- when a server links (`ServerLinked`). ircu3 merges a linking server at once, so this is GNUWorld's net join and the
+  end of its burst together: the module goes to `BURSTING` and back, calibrates, checks every channel and starts the
+  join-flood grace again;
 - at each later `Resync`, when the snapshot is rebuilt;
 - every `recalibrate_interval` (default `30m`, `"0"` turns it off). GNUWorld recalibrates only after a burst, so on a
   long-running network its table ages.
 
 A lost link (`LinkLost`) goes back to `BURSTING` until the next `Ready`. While `BURSTING` nothing is scored and joins
 and nick changes are not checked, as in GNUWorld.
+
+The end of a burst (`Ready`, `ServerLinked`) logs as GNUWorld's: `[D] Caught EOB. Resetting frequencies.`, the
+calibration's DEBUG lines (`Calculated frequencies in: <n> ms`, `Normalised frequencies in: <n> ms`,
+`Total entropy  : <x>`, `Total nicks    : <n>`, `Average entropy: <x> ` with GNUWorld's trailing space,
+`Found entropy in: <n> ms`, `Set all nick states in: <n> ms`), the check of every channel, and
+`[I] Changed state in: <n> ms`; a server linking while `RUNNING` first logs `[I] Changed state in: <n> ms` for the
+change to `BURSTING`. GNUWorld's `Server <name> is bursting` never appears: no server is still bursting once ircu3
+has merged it.
 
 ### Tests and the vote
 
@@ -210,19 +230,22 @@ how long ago the channel was created. The channel then goes on the **active list
 
 ### When channels are checked
 
-Channels with fewer than `channel_cutoff` users, and exceptional channels, are never checked.
+Channels with fewer than `channel_cutoff` users are never checked. Exceptional channels are checked with every
+channel (a calibration, SET, RESET), as GNUWorld's `checkChannels` does, but not on a join or a nick change.
 
 - **Every channel** after each calibration. GNUWorld's checks log `[I] Checking channels for drones:` and
   `[I] Finished checking <n> channels. <drone channels>/<their users> total possible channels/clients. Duration: <ms> ms`.
   The periodic calibration leaves out the channels already on the active list, so they are not reported every
   interval. A calibration at `Ready` or `Resync`, SET and RESET check them all, as GNUWorld's do.
-- **A channel someone joins.** A channel already on the active list is not checked again: its last join time is
-  refreshed instead.
+- **A channel someone joins** live. A channel already on the active list is not checked again: its last join time is
+  refreshed instead. The users of a linking server (burst joins) and the join that creates a channel check nothing,
+  as GNUWorld's `OnJoin` ignores them.
 - **The channels of a user who changes nick**, the same way. A channel already on the active list gets its last nick
   change time set, which does not keep it on the list.
 
 A timer runs every `dc_interval`. It drops from the active list each channel nobody has joined for `dc_interval`
-(`[D] Removing <channel>.`). A dropped channel can be reported again.
+(`[D] Removing <channel>.`). A dropped channel can be reported again. The active list is kept by the channel's exact
+name, as GNUWorld's `droneChannels`, so LIST ACTIVE and the removals come in that order (`#B` before `#a`).
 
 ### CHECK
 
@@ -230,7 +253,7 @@ A timer runs every `dc_interval`. It drops from the active list each channel nob
 
 ```
 Checking channel #drones:
-[A] (00000000000000000000000000000065) 1.400 qqqqq0!d@d.example (bot)
+[A] (hub.example.net) 1.400 qqqqq0!d@d.example (bot)
 …
 min/avg/max channel entropy : 1.400 / 1.400 / 1.400
 Range above/below/total     : 0.000 / 0.000 / 0.000
@@ -242,34 +265,30 @@ Range above/below/total     : 0.000 / 0.000 / 0.000
                RANGE: FAILED
 ```
 
-Each user line has `N` (normal) or `A` (abnormal), the session ID (where GNUWorld showed the numeric), the score,
-`nick!ident@host` and the real name. As in GNUWorld, the scores are those of the current nicks, while `N`/`A` is the
+Each user line has `N` (normal) or `A` (abnormal), the name of the user's server (where GNUWorld showed the server's
+numeric), the score, `nick!ident@host` and the real name. As in GNUWorld, the scores are those of the current nicks, while `N`/`A` is the
 state stored when the client was scored. `CHECK nick` shows `  User entropy: 1.400 (Abnormal)`. CHECK reports nothing to
-the console and does not touch the active list. Before the first calibration CHECK, INFO and RESET answer
-`The network has not been calibrated yet.`
+the console and does not touch the active list. Before the first calibration CHECK, INFO (for a nick that exists) and
+RESET answer `The network has not been calibrated yet.`, where GNUWorld stopped on an assertion.
 
 ### SET
 
-`SET <option> <value>` changes a setting in memory. A reload of the instance restores the config's values.
+`SET <option> <value>` changes a setting in memory, as GNUWorld's hidden SET does. A reload of the instance restores
+the config's values. With fewer than two words it does nothing.
 
-| Option | Setting | Value |
+| Option | Setting | Read as |
 |---|---|---|
-| `CC` | `channel_cutoff` | a whole number from 0 |
-| `CM` | `channel_margin` | from 0 to 1 |
-| `NM` | `nick_margin` | from 0 to 1 |
-| `REALCUTOFF` | `[tests] real_cutoff` | a whole number from 0 |
-| `MAXCHANS` | `[tests] max_chans` | a whole number from 0 |
-| `CHANNELRANGE` | `[tests] channel_range` | from 0 to 1 |
+| `CC` | `channel_cutoff` | C's `atoi` into an unsigned number: `x` is 0, `-1` is 4294967295 |
+| `CM` | `channel_margin` | C's `atof`; outside 0 to 1 nothing is set |
+| `NM` | `nick_margin` | C's `atof`; outside 0 to 1 nothing is set |
+| `REALCUTOFF` | `[tests] real_cutoff` | `atoi` into 16 bits: `-1` is 65535 |
+| `MAXCHANS` | `[tests] max_chans` | `atoi` into 16 bits |
+| `CHANNELRANGE` | `[tests] channel_range` | `atof` (GNUWorld's `atoi` cut `0.2` to 0) |
 
-After a change, SET:
-
-1. logs `[I] <nick> set <OPTION> to <value>` (with ` in <TEST>` for a test variable);
-2. answers `<OPTION> set to <value>.`;
-3. does what RESET does: it sets the topic, scores every client again against the current calibration (so a new
-   `NM` applies at once) and checks every channel.
-
-A value out of range is refused (`Invalid value 2 for CM: a number from 0 to 1`). So is an unknown option
-(`No test accepted the variable <OPTION>`).
+After a change, SET logs `[I] <nick> set <OPTION> to <value> in <TEST>` for a test variable (nothing for `CC`, `CM`
+and `NM`), then does what RESET does: it sets the topic, scores every client again against the current calibration
+(so a new `NM` applies at once) and checks every channel. It answers nothing, as GNUWorld, except for an unknown
+option: `No test accepted the variable <OPTION>`.
 
 `SET GL ON|OFF` turns the [join-flood G-lines](#join-floods) on or off, in GNUWorld's words, until the instance is
 reloaded. It checks no channel and sets no topic:
@@ -291,6 +310,8 @@ floods to the console and, with G-lines on, G-lines the IPs that flood.
 
 A join counts when:
 
+- it is a live join: the users of a linking server (burst joins) and the join that creates a channel do not count, as
+  GNUWorld's `OnJoin` ignores them;
 - the module is `RUNNING` (not `BURSTING`);
 - the channel has at least `channel_cutoff` users (SET CC applies) and is not exceptional;
 - `jc_grace_period_burst_or_split` has passed since the last link: `Ready` (leaving `BURSTING`) or a `ServerLinked`
@@ -302,9 +323,13 @@ joins are kept **per IP**: the joins so far (of users still on the network) and 
 
 - its joins and parts;
 - the users who joined from it;
-- whether an IRC operator joined from it (`O`), or a logged-in client (one with an account, `L`).
+- whether an IRC operator joined from it (`O`), or a logged-in client (`L`: GNUWorld's `+r`, a client with an
+  account).
 
-The flags are read from the snapshot when each join arrives. A **part** counts, overall and for its IP, only while the
+As in GNUWorld, a user's IP and flags are read when its join is added to the IP's record: for the joins before the
+cutoff, when the cutoff comes. IPs are shown as GNUWorld's `xIP::GetNumericIP` prints them (ircu's `ircd_ntoa`:
+`2001:db8::1`, but `0::2` for `::2`), and listed in that text's order. The windows are kept by the channel name in
+ASCII case (GNUWorld's `strcasecmp`), so `#[x]` is reported before `#b`. A **part** counts, overall and for its IP, only while the
 channel is join flooded (not in exceptional channels). Kicks and quits do not count, as in GNUWorld.
 
 ### Every jc_interval
@@ -327,7 +352,8 @@ A listed IP with an IRC operator or a logged-in client is **excluded** (`[O]`, `
 IP is shown with its joins and the nicks of its users still on that IP. It is **G-lined** when all of these hold:
 
 - G-lines are on (`jc_gline_enable`, or SET GL);
-- half of `jc_grace_period_burst_or_split` has passed since the last link, and since the last split (`ServerSplit`);
+- half of `jc_grace_period_burst_or_split`, in whole seconds (half of 5 s is 2 s), has passed since the last link,
+  and since the last split (`ServerSplit`);
 - the flood has more than `jc_min_jf_size_to_gline` joins;
 - the flood has more than `jc_min_jf_size_to_gline` parts, or the IP has at least `jc_min_join_to_gline_jonly` joins
   in a flood of at least `jc_min_jf_jonly_size_to_gline`.
@@ -350,8 +376,9 @@ no split.
 
 ### The G-line queue
 
-G-lines are not set at once. Each goes into a queue as `*@<ip>`, unless that mask is already waiting. A timer sends
-`gb_count` of them every `gb_interval` while the queue holds any. Each is a G-line set by the member (server-sourced)
+G-lines are not set at once. Each goes into a queue as `*@<ip>`, unless that mask is already waiting. A timer runs
+every `gb_interval` from the start, as GNUWorld's, and sends `gb_count` of them each time the queue holds any; an
+empty queue logs nothing. Each is a G-line set by the member (server-sourced)
 for `jc_gline_length`, with the reason
 
 ```
@@ -387,7 +414,16 @@ What GNUWorld does that may look wrong, kept on purpose:
 - **RANGE's lowest score:** a score of 0 (a client never scored) resets it, as in GNUWorld's loop. MAXCHANS's "3 users"
   is GNUWorld's constant.
 - **The report line** keeps GNUWorld's format, its 40-character padding and GNUWorld's `Duration` for the age
-  (`1d2h`, `0s`). LIST ACTIVE shows the last join as unix seconds, as GNUWorld did.
+  (`1d2h`, `0s`), with C's arithmetic: a channel created in the future has a negative age printed as GNUWorld prints
+  it (`-5s`, and only the seconds' remainder for a longer one). LIST ACTIVE shows the last join as unix seconds, as
+  GNUWorld did.
+- **SET** reads its values with C's `atoi` and `atof` into GNUWorld's types (a word is 0, `-1` wraps) and answers
+  nothing but an unknown option; INFO, RESET and INVITE answer nothing, LIST says nothing for an unknown word, and
+  REHASH says `Done.` whatever the reload did.
+- **Texts keep GNUWorld's spaces**: `SYNTAX: STATUS `, HELP's `Syntax     : REHASH ` and its list lines padded to
+  30 with a space before an empty description, and `Average entropy: <x> `.
+- **Join kinds.** Only a live join checks its channel, counts towards a join flood or gets an IRC operator opped in
+  the console: GNUWorld's `OnJoin` ignores burst joins and the join that creates a channel.
 - **Join floods.** The conditions are GNUWorld's, word for word: joins are counted only after the whole grace period
   since a link, while G-lines wait for half of it since a link and since a split; the flood size must *exceed*
   `jc_min_jf_size_to_gline` while the other thresholds are minimums. The cross-channel G-lines check neither the
@@ -398,6 +434,10 @@ What GNUWorld does that may look wrong, kept on purpose:
   `user@ip` G-line keeps `*@ip` out too. An IP keeps its cross-channel count after it is G-lined, so each further
   flood join queues it again; the 120 seconds keep it from being sent again.
 - **LIST JOINFLOOD** prints its header whenever a window exists, even when none reached `jc_cutoff`.
+- **IPs are printed as ircu's `ircd_ntoa`** prints them, `0::2` for `::2`, and a few addresses with several zero runs
+  wrongly (`1:0:2:0:3:0:0:4` as `1:0:2:0::4`); the per-IP lists use that text and its order.
+- **Orders** are GNUWorld's maps': the active list by exact channel name, the join windows and nick counts by name in
+  ASCII case, the per-IP lists by the IP text.
 
 GNUWorld bugs that are fixed:
 
@@ -405,45 +445,49 @@ GNUWorld bugs that are fixed:
   fraction.
 - **`activeChannel::setLastNick`** wrote the last join time. Here it sets the last nick change time, and only the last
   join keeps a channel on the active list.
-- **The nick-change check** (`handleNickChange`) was never called, and it stopped at the user's first channel below
-  `channelCutoff`. Here it runs on each nick change and visits all the user's channels. The same goes for the nick
-  flood counter, which GNUWorld therefore never ran. Its report said `Total joins` for the nick changes; here it says
-  `Total nick changes`, and the counter's DEBUG line names the nick counter.
 - **`jfChannel`** left `joinFlooded`, `partFlooded` and `lastJoinFlood` uninitialised, and `lastSplitTime` was never
   set before the first split. Here every window starts unflooded at zero, and "no link or split yet" never holds back
   a G-line.
 - **LIST JOINFLOOD** printed the window's address (`%u` of a pointer). Here it prints the window's joins.
 - **The cross-channel cleanup** compared `start - now` as unsigned, so it ran on almost every timer. Here it runs on
   every timer on purpose, dropping the records older than `jc_joins_per_ip_time`; the counts are the same.
+- **CHECK, INFO and RESET before the first calibration** stopped GNUWorld on an assertion. Here they answer
+  `The network has not been calibrated yet.`
+- **Console lines** ended in CR LF in GNUWorld's G-line code (`\r\n`); here they do not.
+- **A G-line on an IP** names the IP as the state has it (`*@::2`), not GNUWorld's printed text, so an IPv6 address
+  `ircd_ntoa` prints wrongly is G-lined as itself.
 
 ## Differences from GNUWorld
 
 - Access is by account and account ID only: no HELLO, no `fakeOperLevel` record for IRC operators without an account,
   and the first user comes from `bootstrap_user`.
-- QUOTE, RELOAD, FAKE and ANALYSE are gone; LIST FAKECLIENTS with the fake clients.
-- LIST without a known subcommand answers with its syntax, where GNUWorld said nothing.
+- QUOTE, RELOAD, FAKE and ANALYSE are gone; LIST FAKECLIENTS with the fake clients (it now says nothing, like any
+  unknown word, while LIST's syntax and HELP LIST still name it, in GNUWorld's words).
 - LASTCOM reads the shared audit log, so it lists what the audit log recorded (the command and its arguments, by
   account) rather than GNUWorld's raw lines.
-- ACCESS shows `Never` for a user who has not run a command, where GNUWorld showed the epoch.
-- STATUS's uptime is the instance's, not the server's.
-- Drone detection: the periodic recalibration (`recalibrate_interval`) is new. Exceptional channels are skipped by
-  every check, where GNUWorld skipped them only on a join. A periodic calibration does not report channels that are
-  already active.
+- STATUS's uptime counts from when the module's code first ran in the process (the first instance), since the core
+  does not expose the process's start; GNUWorld counted from the server's start.
+- CHECK shows the name of each user's server where GNUWorld showed its two-character P10 numeric, which a mesh user
+  does not have (user decision).
+- CTCP VERSION answers `RustWorld DroneScan <version>` (user decision).
+- Drone detection: the periodic recalibration (`recalibrate_interval`) is new, and does not report channels that are
+  already active. The calibration also runs at each `Resync`.
+- **Nick changes are checked** (user decision): GNUWorld's `handleNickChange` was never called (only new connections
+  are registered), so it neither checked a channel on a nick change nor counted nick floods. Here each nick change
+  checks the user's channels (all of them, skipping small and exceptional ones; GNUWorld's code stopped at the first
+  small one) and counts towards nick floods, reported as `Nick flood over in <channel>. Total nick changes: <n>.
+  Total size: <users>` (GNUWorld's text said `Total joins`) and `Clearing <n> records from the nick counter.`.
 - GNUWorld's unlisted commands INVITE, INFO, RESET, SET and STATS are listed in HELP, with GNUWorld's access: none
   beyond being a user.
-- SET answers each change and refuses bad values with a reason, where GNUWorld said nothing or took `atoi`'s 0. INFO
-  and CHECK answer for an unknown nick (`Unable to find user <nick>.`); GNUWorld's INFO said nothing. RESET answers.
-- STATS's first line counts the scored clients (`Scored clients:`), where GNUWorld counted its allocations.
+- STATS's first line keeps GNUWorld's words, `Allocated custom data: <n>`, but counts the scored clients: RustWorld
+  allocates nothing per client.
 - Join floods: `jcIgnoreJoinFloodLag` and `jcIgnoreJoinFloodLagTS` are gone, since RustWorld's state has no
   per-server lag; the grace periods count from `Ready` and `ServerLinked` (GNUWorld's end of a burst) and from
-  `ServerSplit`. The operator and logged-in flags are read when each join arrives; GNUWorld read those of the joins
-  before the cutoff when the cutoff came. Users are grouped by their IP as the state records it (canonical, an
-  IPv4-mapped IPv6 address as IPv4); a user without a known IP counts in the flood's size but is grouped under no
-  IP, so it is never G-lined. Windows are kept by case-folded channel name, in that order.
-- Nick floods skip exceptional channels, as every check here does; GNUWorld's (never-run) counter did not.
-- The G-line queue's timer runs only while the queue has G-lines; GNUWorld's ran every `gbInterval`. A G-line the
-  core does not take (its queue is full) goes back to the front and waits for the next run. The log lines lose
-  GNUWorld's trailing CR LF, and the `ENABLE_LOG4CPLUS` logs (`JF_GLINED`, `JF_CSERVICE`) are not ported.
+  `ServerSplit`. A user without a known IP counts in the flood's size but is grouped under no IP, so it is never
+  G-lined. A join is live, a create or a burst as the ircu3 events that made it say (see
+  [modules.md](../modules.md)); a channel emptied and joined again within one mesh update counts the rejoin as live.
+- The G-line queue's timer: a G-line the core does not take (its queue is full) goes back to the front and waits for
+  the next run. The `ENABLE_LOG4CPLUS` logs (`JF_GLINED`, `JF_CSERVICE`) are not ported.
 
 ## Metrics
 

@@ -37,7 +37,9 @@ pub use ctx::{
     CtxParts, HostRequest, LookupError, MAX_PACED_QUEUED, MIN_PACED_INTERVAL, PacedBatch, PacedId,
     SubmitError,
 };
-pub use event::{Delivery, EventKind, GoneReason, NetEvent, PoolEvent, StateSeq, Subscription};
+pub use event::{
+    Delivery, EventKind, GoneReason, JoinKind, NetEvent, PoolEvent, StateSeq, Subscription,
+};
 pub use grant::{Grant, NetworkNeeds, RegistrationCheck};
 pub use handover::{
     CoreHandoverBlob, HandoverError, ModuleBlob, SystemWallClock, TestWallClock, TimerBlob,

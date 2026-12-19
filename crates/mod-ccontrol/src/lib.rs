@@ -542,7 +542,9 @@ impl Module for CControl {
             }
             match &d.event {
                 // A user kicked from an oper channel is not opped there first.
-                NetEvent::Join { channel, session } => {
+                NetEvent::Join {
+                    channel, session, ..
+                } => {
                     let kicked =
                         self.operchan
                             .on_join(ctx, &d.snapshot, &self.config, channel, *session);

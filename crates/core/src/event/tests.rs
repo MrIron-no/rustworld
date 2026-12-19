@@ -60,5 +60,6 @@ pub(super) fn join(channel: &str) -> NetEvent {
     NetEvent::Join {
         channel: channel.into(),
         session: sid(1),
+        kind: crate::event::JoinKind::Live,
     }
 }

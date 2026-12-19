@@ -8,8 +8,11 @@
 //!   weights of those that fail add up. A channel whose failed weight reaches `vote_cutoff` is a **drone channel**: it
 //!   is reported ([`report`]) and goes on the **active list**.
 //! - **Triggers** ([`Detector::check_channels`], [`Detector::on_join`], [`Detector::on_nick_change`]): channels of
-//!   fewer than `channel_cutoff` members and exceptional channels are skipped. A join or nick change checks only a channel
-//!   not on the active list; one on it has its last join (or last nick change) time refreshed instead.
+//!   fewer than `channel_cutoff` members are skipped; a join or nick change also skips exceptional channels (GNUWorld's
+//!   `checkChannels` does not, `dronescan.cc` 1956-1983). A join or nick change checks only a channel not on the
+//!   active list; one on it has its last join (or last nick change) time refreshed instead.
+//! - **The active list** is keyed by the channel's exact name, as GNUWorld's `droneChannels` (`std::map<string>`), so
+//!   it lists in that order.
 //! - **Expiry** ([`Detector::expire`]): a channel leaves the active list when no one has joined it for `dc_interval`.
 //!
 //! Nothing here acts on the network: drone channels are reported only.
@@ -25,7 +28,7 @@ use rustworld_mesh::{Channel, SessionId, State};
 use rustworld_util::irc::casefold;
 
 use self::channel_tests::{ChannelTest, SetVariable, TestCx, battery};
-use self::score::{Calibration, ClientScore, Scores, client_state};
+use self::score::{Calibration, CalibrationTimes, ClientScore, Scores, client_state};
 use crate::config::Config;
 
 /// The settings SET may change at run time; they start from the config and are lost on reload.
@@ -55,16 +58,12 @@ impl Settings {
         }
     }
 
-    /// Sets the test variable `var` (upper case) to `value`: the name of the test that took it, or why none did.
-    pub fn set_test_variable(&mut self, var: &str, value: &str) -> Result<&'static str, String> {
-        for test in &mut self.tests {
-            match test.set_variable(var, value) {
-                SetVariable::NotMine => {}
-                SetVariable::Set => return Ok(test.name()),
-                SetVariable::Invalid(why) => return Err(why),
-            }
-        }
-        Err(format!("No test accepted the variable {var}"))
+    /// Sets the test variable `var` (upper case) to `value` (GNUWorld's `setTestVariable`): the name of the test that
+    /// took it, or `None` when none did.
+    pub fn set_test_variable(&mut self, var: &str, value: &str) -> Option<&'static str> {
+        self.tests
+            .iter_mut()
+            .find_map(|t| (t.set_variable(var, value) == SetVariable::Set).then(|| t.name()))
     }
 }
 
@@ -117,7 +116,7 @@ pub struct Detector {
     pub settings: Settings,
     calibration: Option<Calibration>,
     scores: Scores,
-    /// By casefolded channel name.
+    /// By exact channel name (GNUWorld's `droneChannels`).
     active: BTreeMap<String, ActiveChannel>,
 }
 
@@ -144,21 +143,25 @@ impl Detector {
 
     /// Calibrates over `net` and scores every client (GNUWorld's `calculateEntropy` then `setNickStates`).
     pub fn calibrate(&mut self, net: &State) -> &Calibration {
-        let calibration = self.calibration.insert(Calibration::from_state(net));
-        let margin = self.settings.nick_margin;
-        self.scores = net
-            .users
-            .iter()
-            .map(|(s, u)| (*s, client_state(calibration, margin, u)))
-            .collect();
-        calibration
+        self.calibrate_timed(net);
+        // Set by `calibrate_timed`; the fallback never runs.
+        self.calibration
+            .get_or_insert_with(|| Calibration::from_state(net))
+    }
+
+    /// [`Detector::calibrate`], with how long the calibration's steps took and then the scoring (in ms).
+    pub fn calibrate_timed(&mut self, net: &State) -> (CalibrationTimes, u128) {
+        let (calibration, times) = Calibration::from_users_timed(net.users.values());
+        self.calibration = Some(calibration);
+        (times, self.rescore(net))
     }
 
     /// Scores every client of `net` again against the current calibration (GNUWorld's `setNickStates`, run by
-    /// `resetAndCheck`); nothing before the first calibration.
-    pub fn rescore(&mut self, net: &State) {
+    /// `resetAndCheck`); nothing before the first calibration. How long it took, in ms.
+    pub fn rescore(&mut self, net: &State) -> u128 {
+        let started = tokio::time::Instant::now();
         let Some(calibration) = &self.calibration else {
-            return;
+            return 0;
         };
         let margin = self.settings.nick_margin;
         self.scores = net
@@ -166,6 +169,7 @@ impl Detector {
             .iter()
             .map(|(s, u)| (*s, client_state(calibration, margin, u)))
             .collect();
+        started.elapsed().as_millis()
     }
 
     /// Scores `session`, a client that connected after the calibration; nothing before the first one.
@@ -226,7 +230,7 @@ impl Detector {
             return None;
         }
         self.active.insert(
-            casefold(&channel.name),
+            channel.name.clone(),
             ActiveChannel {
                 name: channel.name.clone(),
                 last_join_ms: now_ms,
@@ -242,19 +246,15 @@ impl Detector {
             || exceptional(&channel.name)
     }
 
-    /// Checks every channel of `net` (GNUWorld's `checkChannels`) but those too small, exceptional, or (with
-    /// `skip_active`) already on the active list.
-    pub fn check_channels(
-        &mut self,
-        net: &State,
-        now_ms: u64,
-        exceptional: impl Fn(&str) -> bool,
-        skip_active: bool,
-    ) -> Sweep {
+    /// Checks every channel of `net` (GNUWorld's `checkChannels`, `dronescan.cc` 1956-1983) but those too small
+    /// (exceptional ones too, as GNUWorld) or, with `skip_active`, already on the active list.
+    pub fn check_channels(&mut self, net: &State, now_ms: u64, skip_active: bool) -> Sweep {
+        let cutoff = usize::try_from(self.settings.channel_cutoff).unwrap_or(usize::MAX);
         let mut sweep = Sweep::default();
-        for (key, channel) in &net.channels {
+        for channel in net.channels.values() {
             sweep.channels += 1;
-            if self.skipped(channel, &exceptional) || (skip_active && self.active.contains_key(key))
+            if channel.members.len() < cutoff
+                || (skip_active && self.active.contains_key(&channel.name))
             {
                 continue;
             }
@@ -276,17 +276,16 @@ impl Detector {
         now_ms: u64,
         exceptional: impl Fn(&str) -> bool,
     ) -> Option<String> {
-        let key = casefold(channel);
-        let channel = net.channels.get(&key)?;
+        let channel = net.channels.get(&casefold(channel))?;
         if self.skipped(channel, &exceptional) {
             return None;
         }
-        let report = if self.active.contains_key(&key) {
+        let report = if self.active.contains_key(&channel.name) {
             None
         } else {
             self.check_channel(net, channel, now_ms)
         };
-        if let Some(active) = self.active.get_mut(&key) {
+        if let Some(active) = self.active.get_mut(&channel.name) {
             active.last_join_ms = now_ms;
         }
         report
@@ -312,12 +311,12 @@ impl Detector {
             if self.skipped(channel, &exceptional) {
                 continue;
             }
-            if !self.active.contains_key(key)
+            if !self.active.contains_key(&channel.name)
                 && let Some(line) = self.check_channel(net, channel, now_ms)
             {
                 reports.push(line);
             }
-            if let Some(active) = self.active.get_mut(key) {
+            if let Some(active) = self.active.get_mut(&channel.name) {
                 active.last_nick_ms = now_ms;
             }
         }
@@ -339,7 +338,7 @@ impl Detector {
         gone
     }
 
-    /// The active list, by casefolded name.
+    /// The active list, by exact name.
     pub fn active(&self) -> impl Iterator<Item = (&String, &ActiveChannel)> {
         self.active.iter()
     }

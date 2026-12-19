@@ -9,7 +9,7 @@
 //! - An IRC operator who joins the console channel without ops is opped by the pseudo-user on the grant's authority
 //!   (`channel.mode`; from the member while the pseudo-user is away), GNUWorld's `opInConsole`.
 
-use rustworld_core::Ctx;
+use rustworld_core::{Ctx, JoinKind};
 use rustworld_mesh::{Action, MsgTarget, SessionId, Source, State};
 use rustworld_util::irc::{casefold, casefold_eq};
 
@@ -108,8 +108,9 @@ pub fn set_topic(ctx: &Ctx, net: &State, config: &Config, settings: &Settings) {
     }
 }
 
-/// Handles `session` joining `channel` in `net`: the pseudo-user landing in the console channel sets its topic; an
-/// IRC operator joining it without ops is opped.
+/// Handles `session` joining `channel` in `net` with `kind`: the pseudo-user landing in the console channel (its burst
+/// join) sets its topic; an IRC operator joining it live without ops is opped. GNUWorld's `opInConsole` runs only for
+/// a live join (`dronescan.cc` 555-568: `OnJoin` returns first for a create or a burst join).
 pub fn on_join(
     ctx: &Ctx,
     net: &State,
@@ -117,6 +118,7 @@ pub fn on_join(
     settings: &Settings,
     channel: &str,
     session: SessionId,
+    kind: JoinKind,
 ) {
     if !casefold_eq(channel, &config.console_channel) {
         return;
@@ -128,6 +130,9 @@ pub fn on_join(
             text: topic_text(config, settings),
         }
     } else {
+        if kind != JoinKind::Live {
+            return;
+        }
         let Some(nick) = op_on_join(net, channel, session) else {
             return;
         };
@@ -273,10 +278,34 @@ mod tests {
         let cfg = config("");
         let st = Settings::from_config(&cfg);
         let actions = sent(Some(ME), |ctx, net| {
-            on_join(ctx, net, &cfg, &st, "#DS.Console", SessionId(1));
-            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(2));
-            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(3));
-            on_join(ctx, net, &cfg, &st, "#other", SessionId(1));
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#DS.Console",
+                SessionId(1),
+                JoinKind::Live,
+            );
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#ds.console",
+                SessionId(2),
+                JoinKind::Live,
+            );
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#ds.console",
+                SessionId(3),
+                JoinKind::Live,
+            );
+            on_join(ctx, net, &cfg, &st, "#other", SessionId(1), JoinKind::Live);
         })
         .await;
         assert_eq!(
@@ -290,7 +319,15 @@ mod tests {
         );
         // From the member while the pseudo-user is away.
         let actions = sent(None, |ctx, net| {
-            on_join(ctx, net, &cfg, &st, "#ds.console", SessionId(1));
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#ds.console",
+                SessionId(1),
+                JoinKind::Live,
+            );
         })
         .await;
         assert!(matches!(
@@ -302,13 +339,42 @@ mod tests {
         ));
     }
 
+    /// GNUWorld's `OnJoin` returns for a create or a burst join before `opInConsole` (`dronescan.cc` 555-568).
+    #[tokio::test]
+    async fn only_a_live_join_is_opped() {
+        let cfg = config("");
+        let st = Settings::from_config(&cfg);
+        let actions = sent(Some(ME), |ctx, net| {
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#ds.console",
+                SessionId(1),
+                JoinKind::Burst,
+            );
+            on_join(
+                ctx,
+                net,
+                &cfg,
+                &st,
+                "#ds.console",
+                SessionId(1),
+                JoinKind::Create,
+            );
+        })
+        .await;
+        assert!(actions.is_empty(), "{actions:?}");
+    }
+
     #[tokio::test]
     async fn the_pseudo_user_landing_sets_the_topic() {
         let cfg = config("");
         let st = Settings::from_config(&cfg);
         let actions = sent(Some(ME), |ctx, net| {
-            on_join(ctx, net, &cfg, &st, "#ds.console", ME);
-            on_join(ctx, net, &cfg, &st, "#other", ME);
+            on_join(ctx, net, &cfg, &st, "#ds.console", ME, JoinKind::Burst);
+            on_join(ctx, net, &cfg, &st, "#other", ME, JoinKind::Burst);
         })
         .await;
         assert_eq!(

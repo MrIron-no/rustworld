@@ -43,6 +43,18 @@
 //!
 //! Other removals (a `Partition`, a `Merge`, P10 lines) carry no recognised hint and get the defaults.
 //!
+//! # Join kinds
+//! Each `Join` carries a [`JoinKind`], GNUWorld's tell of a `JOIN`, a `CREATE` and a `BURST` line, from the last
+//! hint among `hints` that brought the member into the channel:
+//! - `ChannelJoin` and a P10 `JOIN` (in `P10Ops`): [`JoinKind::Live`], or [`JoinKind::Create`] when the channel is in
+//!   neither `old` nor an earlier such hint (GNUWorld's `msg_J` turns a `JOIN` to an unknown channel into a create);
+//! - a P10 `CREATE`: [`JoinKind::Create`];
+//! - a member of a P10 `BURST`, and a service's `BurstJoin` (`ServiceAct`, its `by`): [`JoinKind::Burst`].
+//!
+//! A membership no such hint accounts for (a `Merge` of a linking server, a correction of a full update) is
+//! [`JoinKind::Burst`]. The channel's existence is judged by `old` and the earlier hints, so a channel emptied and
+//! joined again within one update counts its rejoin as live.
+//!
 //! # Rejected hints
 //! The log also holds events ircu3 refused when applying them (a kick by a non-op, a kill by a non-oper, an act
 //! whose authority a rewind voided). Such a hint must not label a removal that something else caused, so kick and kill
@@ -118,15 +130,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::event::Payload;
+use ircu3_core::event::{Payload, ServiceAct};
 use ircu3_core::oper::Target;
+use ircu3_core::p10::P10Op;
 use ircu3_core::privs::Priv;
 use ircu3_core::rules::{casefold_rfc1459, oper_authority};
 use ircu3_core::service::{Scope, grant_of};
 use ircu3_core::state::{Channel, Membership, User};
 use rustworld_mesh::{Event, SessionId, State};
 
-use crate::event::NetEvent;
+use crate::event::{JoinKind, NetEvent};
 use crate::footprint::Footprint;
 use crate::query::{GlineInfo, JupeInfo, member_absent_since_ms, member_linked};
 use crate::view::{PARAM_MODES, channel_modes, umode_letters};
@@ -154,6 +167,47 @@ struct Hints {
     removals: BTreeMap<SessionId, Removal>,
     /// Casefolded channel → member → how it left since its last join among the hints.
     leaves: BTreeMap<String, BTreeMap<SessionId, Leave>>,
+    /// Casefolded channel → member → the kind of its last arrival among the hints (module docs, "Join kinds").
+    joins: BTreeMap<String, BTreeMap<SessionId, JoinKind>>,
+}
+
+impl Hints {
+    /// Records an arrival of `session` in `channel`: `create` for a creation; otherwise a live join, which is a
+    /// creation when the channel is in neither `old` nor an earlier arrival among the hints (module docs).
+    fn arrive(&mut self, old: &State, channel: &str, session: SessionId, kind: Arrival) {
+        let key = casefold_rfc1459(channel);
+        let known = old.channels.contains_key(&key) || self.joins.contains_key(&key);
+        let kind = match kind {
+            Arrival::Join if !known => JoinKind::Create,
+            Arrival::Join => JoinKind::Live,
+            Arrival::Create => JoinKind::Create,
+            Arrival::Burst => JoinKind::Burst,
+        };
+        if let Some(m) = self.leaves.get_mut(&key) {
+            m.remove(&session);
+        }
+        self.joins.entry(key).or_default().insert(session, kind);
+    }
+
+    /// The kind of `session`'s arrival in the channel under casefolded `key`: [`JoinKind::Burst`] when no hint made it.
+    fn join_kind(&self, key: &str, session: SessionId) -> JoinKind {
+        self.joins
+            .get(key)
+            .and_then(|m| m.get(&session))
+            .copied()
+            .unwrap_or(JoinKind::Burst)
+    }
+}
+
+/// What kind of event brought a member, before the channel's existence decides a join's kind.
+#[derive(Debug, Clone, Copy)]
+enum Arrival {
+    /// A mesh `ChannelJoin` or a P10 `JOIN`.
+    Join,
+    /// A P10 `CREATE`.
+    Create,
+    /// A P10 `BURST` member or a service's burst join.
+    Burst,
 }
 
 impl Hints {
@@ -182,11 +236,31 @@ impl Hints {
                 }
                 Payload::ChannelJoin {
                     session, channel, ..
-                } => {
-                    if let Some(m) = h.leaves.get_mut(&casefold_rfc1459(channel)) {
-                        m.remove(session);
+                } => h.arrive(old, channel, *session, Arrival::Join),
+                Payload::P10Ops { ops } => {
+                    for op in ops {
+                        match op {
+                            P10Op::Join {
+                                session, channel, ..
+                            } => h.arrive(old, channel, *session, Arrival::Join),
+                            P10Op::Create {
+                                session, channel, ..
+                            } => h.arrive(old, channel, *session, Arrival::Create),
+                            P10Op::Burst {
+                                channel, members, ..
+                            } => {
+                                for m in members {
+                                    h.arrive(old, channel, m.session, Arrival::Burst);
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
+                Payload::ServiceAct {
+                    act: ServiceAct::BurstJoin { channel, .. },
+                    by: Some(by),
+                } => h.arrive(old, channel, *by, Arrival::Burst),
                 Payload::ChannelPart {
                     session,
                     channel,
@@ -563,6 +637,7 @@ fn channel_events(
             out.push(NetEvent::Join {
                 channel: name.clone(),
                 session: *session,
+                kind: hints.join_kind(key, *session),
             });
         }
     }

@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use rustworld_mesh::{SessionId, State, User};
+use tokio::time::Instant;
 
 /// The character frequencies over every nick of a network, and the average score.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +41,14 @@ impl Calibration {
 
     /// The calibration over `users`.
     pub fn from_users<'a>(users: impl Iterator<Item = &'a User> + Clone) -> Calibration {
+        Calibration::from_users_timed(users).0
+    }
+
+    /// The calibration over `users`, with how long each of GNUWorld's steps took.
+    pub fn from_users_timed<'a>(
+        users: impl Iterator<Item = &'a User> + Clone,
+    ) -> (Calibration, CalibrationTimes) {
+        let step = Instant::now();
         let mut counts = vec![0u64; 256];
         let mut total_nicks = 0usize;
         for user in users.clone() {
@@ -48,6 +57,8 @@ impl Calibration {
             }
             total_nicks += 1;
         }
+        let counted_ms = step.elapsed().as_millis();
+        let step = Instant::now();
         let per = total_nicks as f64;
         let freq = counts
             .iter()
@@ -59,6 +70,8 @@ impl Calibration {
                 }
             })
             .collect();
+        let normalised_ms = step.elapsed().as_millis();
+        let step = Instant::now();
         let mut calibration = Calibration {
             freq,
             total_score: 0.0,
@@ -72,7 +85,12 @@ impl Calibration {
         if total_nicks > 0 {
             calibration.average = calibration.total_score / per;
         }
-        calibration
+        let times = CalibrationTimes {
+            counted_ms,
+            normalised_ms,
+            averaged_ms: step.elapsed().as_millis(),
+        };
+        (calibration, times)
     }
 
     /// The frequency of the byte `b` per nick.
@@ -88,6 +106,18 @@ impl Calibration {
         let sum: f64 = nick.bytes().map(|b| self.frequency(b)).sum();
         sum / nick.len() as f64
     }
+}
+
+/// How long the steps of a calibration took, in ms: GNUWorld's `calculateEntropy` logs them (`Calculated frequencies
+/// in`, `Normalised frequencies in`, `Found entropy in`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CalibrationTimes {
+    /// Counting the bytes of every nick.
+    pub counted_ms: u128,
+    /// Dividing the counts by the number of nicks.
+    pub normalised_ms: u128,
+    /// Adding up the scores for the average.
+    pub averaged_ms: u128,
 }
 
 /// A client's score and state (GNUWorld's `clientData`).

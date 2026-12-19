@@ -62,6 +62,17 @@ async fn console(log: &HostLog) -> Vec<String> {
         .collect()
 }
 
+/// `line` with each `<number> ms` as `_ ms`.
+fn without_ms(line: &str) -> String {
+    let words: Vec<&str> = line.split(' ').collect();
+    let mut out = Vec::with_capacity(words.len());
+    for (i, w) in words.iter().enumerate() {
+        let timed = words.get(i + 1) == Some(&"ms") && w.parse::<u64>().is_ok();
+        out.push(if timed { "_" } else { w });
+    }
+    out.join(" ")
+}
+
 /// The report line of `#drones` at the default settings, without its age.
 const DRONES: &str = "[W] [50] (  10) #drones + ";
 
@@ -85,21 +96,33 @@ async fn ready_calibrates_and_reports_each_drone_channel() {
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
     assert_eq!(m.state, RunState::Run);
     let lines = console(&log).await;
+    // The timings are those of the run: compared without their numbers.
+    let shape: Vec<String> = lines.iter().map(|l| without_ms(l)).collect();
     // 21 nicks: `q` 50 times (50/21), `f`, `i`, `n`, `e` 10 times each, each digit twice. `qqqqq0` scores
     // (5 × 50/21 + 2/21) / 6 = 2, `fine0` (4 × 10/21 + 2/21) / 5 = 0.4; the service E is left out of the sum.
-    assert_eq!(lines[0], "[D] Total entropy  : 24.000000");
-    assert_eq!(lines[1], "[D] Total nicks    : 21");
-    assert_eq!(lines[2], "[D] Average entropy: 1.142857");
-    assert_eq!(lines[3], "[I] Checking channels for drones:");
-    assert_eq!(reports(&lines), [DRONES]);
-    assert!(
-        lines[5].starts_with(
-            "[I] Finished checking 4 channels. 1/10 total possible channels/clients. Duration: "
-        ),
-        "{}",
-        lines[5]
+    assert_eq!(
+        shape,
+        [
+            // dronescan.cc 490-493: OnBurstComplete, then updateState's changeState(RUN).
+            "[D] Caught EOB. Resetting frequencies.",
+            // 1880-1932: calculateEntropy; "Average entropy: %lf " ends in a space.
+            "[D] Calculated frequencies in: _ ms",
+            "[D] Normalised frequencies in: _ ms",
+            "[D] Total entropy  : 24.000000",
+            "[D] Total nicks    : 21",
+            "[D] Average entropy: 1.142857 ",
+            "[D] Found entropy in: _ ms",
+            // 1941-1953: setNickStates.
+            "[D] Set all nick states in: _ ms",
+            // 1956-1983: checkChannels, entering RUN.
+            "[I] Checking channels for drones:",
+            lines[9].as_str(),
+            "[I] Finished checking 4 channels. 1/10 total possible channels/clients. Duration: _ ms",
+            // 1654: changeState's last line.
+            "[I] Changed state in: _ ms",
+        ]
     );
-    assert_eq!(lines.len(), 6);
+    assert_eq!(reports(&lines), [DRONES]);
     // A second Ready (resent after a recovery) does not calibrate again.
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
     assert!(console(&log).await.is_empty());
@@ -119,6 +142,7 @@ async fn joins_and_nick_changes_wait_for_the_calibration() {
     let join = || NetEvent::Join {
         channel: "#drones".to_owned(),
         session: SessionId(101),
+        kind: rustworld_core::JoinKind::Live,
     };
     let nick = || NetEvent::NickChange {
         session: SessionId(101),
@@ -157,6 +181,59 @@ async fn joins_and_nick_changes_wait_for_the_calibration() {
     assert!(console(&log).await.is_empty());
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
     assert_eq!(reports(&console(&log).await), [DRONES]);
+}
+
+/// A server linking is GNUWorld's net join and, merged at once by ircu3, its end of burst: while RUNNING, the change
+/// to BURST and back (dronescan.cc 495, 490-493, 1617-1655), a calibration, every channel checked (active ones too)
+/// and the last burst time set. While BURSTING only the grace starts again.
+#[tokio::test]
+async fn a_server_linking_is_a_net_join_and_its_end_of_burst() {
+    let (mut m, ctx, log, net) = module("console_level = 0");
+    let linked = || NetEvent::ServerLinked {
+        name: "leaf.example".to_owned(),
+    };
+    deliver(&mut m, &ctx, &net, linked()).await;
+    assert!(console(&log).await.is_empty());
+    assert!(m.drone.calibration().is_none() && m.floods.last_burst.is_some());
+    deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
+    console(&log).await;
+    let before = m.floods.last_burst;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    deliver(&mut m, &ctx, &net, linked()).await;
+    assert_eq!(m.state, RunState::Run);
+    assert!(m.floods.last_burst > before, "lastBurstTime");
+    let lines = console(&log).await;
+    let shape: Vec<String> = lines.iter().map(|l| without_ms(l)).collect();
+    assert_eq!(shape[0], "[I] Changed state in: _ ms");
+    assert_eq!(shape[1], "[D] Caught EOB. Resetting frequencies.");
+    assert_eq!(shape[2], "[D] Calculated frequencies in: _ ms");
+    assert_eq!(shape[9], "[I] Checking channels for drones:");
+    // #drones is on the active list already and is reported again, as GNUWorld's checkChannels does.
+    assert_eq!(reports(&lines), [DRONES]);
+    assert_eq!(shape.last().unwrap(), "[I] Changed state in: _ ms");
+    assert_eq!(lines.len(), 13);
+}
+
+/// GNUWorld's OnJoin returns for a create or a burst join (dronescan.cc 555-561): neither checks the channel.
+#[tokio::test]
+async fn burst_and_create_joins_check_nothing() {
+    let (mut m, ctx, log, net) = module("console_level = 2");
+    deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
+    console(&log).await;
+    m.drone.expire(u64::MAX, std::time::Duration::ZERO);
+    for kind in [
+        rustworld_core::JoinKind::Burst,
+        rustworld_core::JoinKind::Create,
+    ] {
+        let join = NetEvent::Join {
+            channel: "#drones".to_owned(),
+            session: SessionId(101),
+            kind,
+        };
+        deliver(&mut m, &ctx, &net, join).await;
+        assert!(console(&log).await.is_empty(), "{kind:?}");
+        assert_eq!(m.drone.active().count(), 0);
+    }
 }
 
 /// A `Resync` while RUNNING calibrates again and reports every drone channel, active or not.

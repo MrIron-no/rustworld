@@ -32,7 +32,7 @@ use tokio::time::Instant;
 
 use self::decide::{Grace, per_ip_glines, window_report};
 use self::gline::{GlineQueue, QueuedGline};
-use self::join::{JoinRecord, JoinWindow};
+use self::join::{JoinRecord, JoinWindow, window_key};
 use self::per_ip::IpTracker;
 use crate::config::Config;
 use crate::console::ConsoleLevel;
@@ -54,11 +54,11 @@ pub struct Processed {
 pub struct Floods {
     /// Whether join floods are G-lined now (GNUWorld's `jcGlineEnable`; SET GL).
     pub gline_enable: bool,
-    /// The join windows, by casefolded channel name.
+    /// The join windows, by [`join::window_key`] (GNUWorld's `noCaseCompare`).
     windows: BTreeMap<String, JoinWindow>,
     /// The cross-channel tracker.
     pub per_ip: IpTracker,
-    /// Nick changes this window, by casefolded channel name: the name as shown and the count.
+    /// Nick changes this window, by [`join::window_key`]: the name as shown and the count.
     nicks: BTreeMap<String, (String, u32)>,
     /// The G-line queue.
     pub queue: GlineQueue,
@@ -92,7 +92,7 @@ impl Floods {
         }
     }
 
-    /// The join windows, by casefolded channel name.
+    /// The join windows, by [`join::window_key`], in GNUWorld's order.
     pub fn windows(&self) -> impl Iterator<Item = (&String, &JoinWindow)> {
         self.windows.iter()
     }
@@ -112,12 +112,11 @@ impl Floods {
         if !grace.after_burst() {
             return None;
         }
-        let record = JoinRecord::of(net, session)?;
         let window = self
             .windows
-            .entry(casefold(&channel.name))
+            .entry(window_key(&channel.name))
             .or_insert_with(|| JoinWindow::new(&channel.name));
-        let count = window.advance(record);
+        let count = window.advance(session);
         let mut line = None;
         if count == config.jc_cutoff {
             line = Some(format!("{} is being join flooded.", window.name));
@@ -126,16 +125,16 @@ impl Floods {
         if !window.flooded {
             return line;
         }
-        let joins = if count == config.jc_cutoff {
-            // The joins so far, of the users still on the network.
+        // Read now, as GNUWorld's addJoin reads them (jfChannel.cc 30-50): the joins so far are those of the users
+        // still on the network, with their IP and flags of now.
+        let joins: Vec<JoinRecord> = if count == config.jc_cutoff {
             window
                 .joiners
                 .iter()
-                .filter(|j| net.users.contains_key(&j.session))
-                .copied()
+                .filter_map(|s| JoinRecord::of(net, *s))
                 .collect()
         } else {
-            vec![record]
+            JoinRecord::of(net, session).into_iter().collect()
         };
         let track = self.gline_enable;
         for join in &joins {
@@ -157,7 +156,7 @@ impl Floods {
     /// `session` parted `channel` (GNUWorld's `handleChannelPart`); counted while the channel is join flooded. The
     /// caller has left out parts while BURSTING and exceptional channels.
     pub fn on_part(&mut self, net: &State, channel: &str, session: SessionId) {
-        if let Some(window) = self.windows.get_mut(&casefold(channel))
+        if let Some(window) = self.windows.get_mut(&window_key(channel))
             && window.flooded
         {
             let ip = net.users.get(&session).and_then(join::user_ip);
@@ -189,7 +188,7 @@ impl Floods {
             }
             let (name, count) = self
                 .nicks
-                .entry(key.clone())
+                .entry(window_key(&channel.name))
                 .or_insert_with(|| (channel.name.clone(), 0));
             *count = count.saturating_add(1);
             if *count == config.nc_cutoff {
@@ -252,8 +251,8 @@ impl Floods {
     /// the counts emptied.
     pub fn process_nicks(&mut self, config: &Config, net: &State) -> Vec<Line> {
         let mut lines = Vec::new();
-        for (key, (name, count)) in &self.nicks {
-            let Some(channel) = net.channels.get(key) else {
+        for (name, count) in self.nicks.values() {
+            let Some(channel) = net.channels.get(&casefold(name)) else {
                 continue;
             };
             if *count >= config.nc_cutoff {

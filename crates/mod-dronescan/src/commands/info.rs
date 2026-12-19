@@ -114,7 +114,8 @@ pub(super) fn status_lines(
     tests: Reply,
     queue: usize,
 ) -> Reply {
-    let uptime = now.saturating_sub(started_ms) / 1000;
+    // STATUSCommand.cc 50: `::time(0) - getStartTime()`, whole seconds.
+    let uptime = (now / 1000).saturating_sub(started_ms / 1000);
     let mut out = vec![
         format!("Uptime: {uptime} ({})", seconds_string(uptime)),
         "Tests:".to_owned(),
@@ -149,44 +150,35 @@ pub(super) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
     Box::pin(async move { lines })
 }
 
-/// REHASH: reloads the cached tables from the database.
+/// REHASH: reloads the cached tables from the database. GNUWorld answers `Done.` whatever its reloads did
+/// (`REHASHCommand.cc` 47-54); a failure is only logged, and the caches stay as they were.
 pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move {
-        let mut out = vec!["Reloading all caches from the database...".to_owned()];
-        match cx.store.refresh().await {
-            Ok(()) => out.push("Done.".to_owned()),
-            Err(e) => {
-                let text = format!("REHASH: reloading the caches failed: {e}");
-                cx.ctx.log_event(tracing::Level::ERROR, None, &text);
-                out.push("Reloading failed; the caches are unchanged.".to_owned());
-            }
+        if let Err(e) = cx.store.refresh().await {
+            let text = format!("REHASH: reloading the caches failed: {e}");
+            cx.ctx.log_event(tracing::Level::ERROR, None, &text);
         }
-        out
+        vec![
+            "Reloading all caches from the database...".to_owned(),
+            "Done.".to_owned(),
+        ]
     })
 }
 
-/// INVITE: invites the sender to the console channel, from the pseudo-user (GNUWorld's `Invite`, which says nothing
-/// more). An invite comes from a user, so while the pseudo-user is off the network there is none.
+/// INVITE: invites the sender to the console channel, from the pseudo-user (GNUWorld's `Invite`, `dronescan.cc`
+/// 650-653), and says nothing, as GNUWorld. While the pseudo-user is off the network there is no invite; a failure
+/// is only logged.
 pub(super) fn invite_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
-    let reply = match cx.ctx.my_pseudo() {
-        None => vec![
-            "I am not on the network right now, so I cannot invite; try again shortly".to_owned(),
-        ],
-        Some(me) => {
-            let action = rustworld_mesh::Action::Invite {
-                source: rustworld_mesh::Source::PseudoAct(me),
-                channel: cx.config.console_channel.clone(),
-                target: cx.msg.from,
-            };
-            match cx.ctx.submit(action) {
-                Ok(_) => Vec::new(),
-                Err(e) => {
-                    let text = format!("INVITE of {} failed: {e}", cx.msg.from_nick);
-                    cx.ctx.log_event(tracing::Level::WARN, None, &text);
-                    vec!["The invite could not be sent.".to_owned()]
-                }
-            }
+    if let Some(me) = cx.ctx.my_pseudo() {
+        let action = rustworld_mesh::Action::Invite {
+            source: rustworld_mesh::Source::PseudoAct(me),
+            channel: cx.config.console_channel.clone(),
+            target: cx.msg.from,
+        };
+        if let Err(e) = cx.ctx.submit(action) {
+            let text = format!("INVITE of {} failed: {e}", cx.msg.from_nick);
+            cx.ctx.log_event(tracing::Level::WARN, None, &text);
         }
-    };
-    Box::pin(async move { reply })
+    }
+    Box::pin(async move { Vec::new() })
 }

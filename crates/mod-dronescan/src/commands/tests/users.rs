@@ -17,7 +17,8 @@ async fn access_shows_the_caller_or_another_user() {
         lines,
         [
             "Username : dave       Access:  300",
-            "Last Seen: Never",
+            // ACCESSCommand.cc 62: prettyTime of GNUWorld's 0 for never.
+            "Last Seen: 1970-01-01 00:00:00",
             "Last Updated: 2023-11-14 22:13:20 (by test)",
         ]
     );
@@ -114,7 +115,9 @@ async fn moduser_access_sets_a_level_below_the_callers() {
     );
     let carol = f.store().snapshot().user("carol").unwrap().clone();
     assert_eq!(carol.access, 500);
-    assert_eq!(carol.updated_by.as_deref(), Some("bob!b@b.example"));
+    // MODUSERCommand.cc 80-81: the access alone; the last update and its author stay.
+    assert_eq!(carol.updated_by.as_deref(), Some("test"));
+    assert_eq!(carol.updated_at, 1_700_000_000_000);
     assert_eq!(
         f.send(3, "ACCESS").await[0],
         "Username : carol      Access:  500"
@@ -144,4 +147,60 @@ async fn remuser_removes_only_lower_levels() {
     assert!(f.store().snapshot().user("carol").is_none());
     // carol is no user any more.
     assert!(f.send(3, "ACCESS").await.is_empty());
+}
+
+/// A failed write answers in GNUWorld's words: ADDUSERCommand.cc 86, MODUSERCommand.cc 86, REMUSERCommand.cc 75,
+/// ADDEXCEPTIONALCHANNELCommand.cc 59 and REMEXCEPTIONALCHANNELCommand.cc 59. The database is closed under the store.
+#[tokio::test]
+async fn failed_writes_answer_in_gnuworlds_words() {
+    let Some(mut f) = Fixture::new("failed_writes_answer_in_gnuworlds_words").await else {
+        return;
+    };
+    assert_eq!(
+        f.send(1, "ADDEXCEPTIONALCHANNEL #kept").await,
+        ["Successfully added #kept to the exceptional channels list"]
+    );
+    f.pool.close().await;
+    for (text, reply) in [
+        ("ADDUSER hank 100", "An error occured whilst adding hank."),
+        (
+            "MODUSER ACCESS carol 200",
+            "There was a problem changing the access level.",
+        ),
+        ("REMUSER carol", "There was a problem removing the user."),
+        (
+            "ADDEXCEPTIONALCHANNEL #new",
+            "Failed to add #new to the exceptional channels list",
+        ),
+        (
+            "REMEXCEPTIONALCHANNEL #kept",
+            "Failed to remove #kept from the exceptional channels list",
+        ),
+    ] {
+        assert_eq!(f.send(1, text).await, [reply], "{text}");
+    }
+    // The cache is as it was.
+    assert_eq!(f.store().snapshot().user("carol").unwrap().access, 300);
+    assert!(f.store().snapshot().user("hank").is_none());
+    assert!(f.store().is_exceptional("#kept") && !f.store().is_exceptional("#new"));
+}
+
+/// GNUWorld marks the user seen before it looks the word up or checks a level (dronescan.cc 624-627): an unknown word
+/// and a command refused for its level update last_seen too.
+#[tokio::test]
+async fn an_unknown_word_and_a_denied_command_mark_the_user_seen() {
+    let Some(mut f) = Fixture::new("an_unknown_word_and_a_denied_command_mark_the_user_seen").await
+    else {
+        return;
+    };
+    assert!(f.send(3, "NOSUCH").await.is_empty());
+    let seen = f.store().snapshot().user("carol").unwrap().last_seen;
+    assert!(seen.is_some());
+    assert_eq!(f.store().snapshot().user("dave").unwrap().last_seen, None);
+    assert!(
+        f.send(3, "REMUSER dave").await.is_empty(),
+        "denied silently"
+    );
+    let again = f.store().snapshot().user("carol").unwrap().last_seen;
+    assert!(again.is_some() && again >= seen);
 }

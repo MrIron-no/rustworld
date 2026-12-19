@@ -2,6 +2,7 @@
 //! counter's timer. The decision on a window is in [`decide`], the queue in [`queue`], the wiring in [`wire`].
 
 mod decide;
+mod parity;
 mod queue;
 mod wire;
 
@@ -122,8 +123,8 @@ fn the_cutoff_join_floods_the_channel_and_replays_the_joins() {
     assert_eq!(w.by_ip["10.0.0.0"].joins, 2);
 }
 
-/// The replay leaves out the users who are gone; joins without an IP count but are grouped nowhere; a user not in
-/// the snapshot is not counted at all.
+/// The replay leaves out the users who are gone (GNUWorld's `findClient` fails, dronescan.cc 1719-1724); joins
+/// without an IP count but are grouped nowhere.
 #[test]
 fn the_replay_skips_the_users_gone_and_ip_less_joins() {
     let cfg = config("jc_cutoff = 3");
@@ -138,13 +139,9 @@ fn the_replay_skips_the_users_gone_and_ip_less_joins() {
     let now = Instant::now();
     let mut f = floods(&cfg, now);
     join_all(&mut f, &cfg, &full, [1, 2], now);
+    assert_eq!(f.windows["#flood"].joins, 2);
     let mut later = full.clone();
     later.users.remove(&SessionId(1));
-    assert!(
-        f.on_join(&cfg, &later, chan(&later), SessionId(77), now)
-            .is_none()
-    );
-    assert_eq!(f.windows["#flood"].joins, 2);
     join_all(&mut f, &cfg, &later, [3], now);
     let w = &f.windows["#flood"];
     assert_eq!(w.joins, 3);
@@ -153,27 +150,42 @@ fn the_replay_skips_the_users_gone_and_ip_less_joins() {
     assert_eq!(w.by_ip["10.0.0.1"].sessions, [SessionId(3)]);
 }
 
-/// Whether an IRC operator or a logged-in client joined is read when the join arrives: a replayed join keeps it.
+/// Whether an IRC operator or a logged-in client joined, and from which IP, is read when the join is added to the
+/// table, as GNUWorld's `jfChannel::addJoin` reads them (jfChannel.cc 30-50): for the joins before the cutoff, at the
+/// replay. Logged in is `MODE_REGISTERED`, an account.
 #[test]
-fn the_oper_and_logged_in_flags_are_read_at_the_join() {
+fn the_oper_and_logged_in_flags_are_read_when_the_join_is_added() {
     let cfg = config("jc_cutoff = 3");
-    let net = flood_net(12, |n| format!("10.0.0.{n}"))
+    let at_arrival = flood_net(12, |n| format!("10.0.0.{n}"))
         .oper(1, "opers")
         .account(2, "acct", 2, 0)
         .build();
     let now = Instant::now();
     let mut f = floods(&cfg, now);
-    join_all(&mut f, &cfg, &net, [1, 2], now);
-    // By the cutoff neither is an operator or logged in any more.
-    let plain = flood_net(12, |n| format!("10.0.0.{n}")).build();
-    join_all(&mut f, &cfg, &plain, [3], now);
+    join_all(&mut f, &cfg, &at_arrival, [1, 2], now);
+    // By the cutoff 1 and 2 are neither, 3 and 4 are both, and 2 moved to another IP.
+    let at_cutoff = flood_net(12, |n| {
+        if n == 2 {
+            "10.0.1.2".to_owned()
+        } else {
+            format!("10.0.0.{n}")
+        }
+    })
+    .oper(3, "opers")
+    .account(3, "acct3", 3, 0)
+    .oper(4, "opers")
+    .account(4, "acct4", 4, 0)
+    .build();
+    join_all(&mut f, &cfg, &at_cutoff, [3, 4], now);
     let w = &f.windows["#flood"];
     let flags = |ip: &str| (w.by_ip[ip].seen_oper, w.by_ip[ip].seen_logged_in);
-    assert_eq!(flags("10.0.0.1"), (true, false));
-    assert_eq!(flags("10.0.0.2"), (false, true));
-    assert_eq!(flags("10.0.0.3"), (false, false));
+    assert_eq!(flags("10.0.0.1"), (false, false));
+    assert_eq!(flags("10.0.1.2"), (false, false));
+    assert!(!w.by_ip.contains_key("10.0.0.2"));
+    assert_eq!(flags("10.0.0.3"), (true, true));
+    assert_eq!(flags("10.0.0.4"), (true, true));
     assert_eq!(
-        JoinRecord::of(&net, SessionId(2)).unwrap(),
+        JoinRecord::of(&at_arrival, SessionId(2)).unwrap(),
         JoinRecord {
             session: SessionId(2),
             ip: Some(ip("10.0.0.2")),

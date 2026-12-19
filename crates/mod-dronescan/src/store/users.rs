@@ -36,24 +36,15 @@ impl Store {
         Ok(user)
     }
 
-    /// Sets the access level of the user with `account`, recording `by` and `at` as the last update.
-    pub async fn set_access(
-        &mut self,
-        account: &str,
-        access: i32,
-        by: &str,
-        at: i64,
-    ) -> Result<UserRecord> {
+    /// Sets the access level of the user with `account`, and nothing else: GNUWorld's MODUSER leaves the last update
+    /// and its author as they were (`MODUSERCommand.cc` 80-81).
+    pub async fn set_access(&mut self, account: &str, access: i32) -> Result<UserRecord> {
         let user: UserRecord = sqlx::query_as(concat!(
-            "UPDATE dronescan.users SET access = $2, updated_by = $3, updated_at = ",
-            ts!(4),
-            " WHERE account = $1 RETURNING ",
+            "UPDATE dronescan.users SET access = $2 WHERE account = $1 RETURNING ",
             user_cols!()
         ))
         .bind(account_key(account))
         .bind(access)
-        .bind(by)
-        .bind(at)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(StoreError::NotFound)?;

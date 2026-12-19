@@ -12,20 +12,16 @@ pub(super) fn help_lines(args: &[String]) -> Reply {
         let Some(command) = lookup(&name) else {
             return vec![format!("Unknown command '{name}'. Type HELP for a list.")];
         };
+        // HELPCommand.cc 409-413: `Syntax     : %s %s` keeps its space when the syntax is empty.
         let mut out = vec![
             format!("Command    : {name}"),
-            format!("Syntax     : {name} {}", (command.syntax)())
-                .trim_end()
-                .to_owned(),
+            format!("Syntax     : {name} {}", (command.syntax)()),
         ];
         if !command.description.is_empty() {
             out.push(format!("Description: {}", command.description));
         }
         match name.as_str() {
-            "LIST" => {
-                out.extend([" ".to_owned(), "Subcommands:".to_owned()]);
-                out.extend(list::help_lines());
-            }
+            "LIST" => out.extend(list::help_lines()),
             "ACCESS" => out.extend(
                 [
                     " ",
@@ -73,11 +69,8 @@ pub(super) fn help_lines(args: &[String]) -> Reply {
         } else {
             format!("- {}", command.description)
         };
-        out.push(
-            format!("  {:<30} {desc}", usage.trim_end())
-                .trim_end()
-                .to_owned(),
-        );
+        // HELPCommand.cc 452-457: `  %-30s %s`, the space kept when there is no description.
+        out.push(format!("  {:<30} {desc}", usage.trim_end()));
     }
     out.extend([
         " ".to_owned(),

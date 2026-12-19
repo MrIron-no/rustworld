@@ -262,21 +262,6 @@ impl Fixture {
 }
 
 #[test]
-fn atoi_reads_like_c() {
-    for (word, n) in [
-        ("300", 300),
-        ("300abc", 300),
-        ("abc", 0),
-        ("", 0),
-        ("-5", -5),
-        ("+7", 7),
-        ("99999999999999999999999", i64::MAX),
-    ] {
-        assert_eq!(atoi(word), n, "{word}");
-    }
-}
-
-#[test]
 fn pretty_time_is_gnuworlds() {
     assert_eq!(pretty_time(1_700_000_000_000), "2023-11-14 22:13:20");
     assert_eq!(pretty_time(-1), "1970-01-01 00:00:00");
@@ -355,13 +340,59 @@ async fn notices_ctcps_channel_messages_and_unknown_words_are_ignored() {
     notice.kind = MsgKind::Notice;
     let mut channel = msg(1, "ACCESS");
     channel.target = InboundTarget::Channel("#ds.console".to_owned());
-    for m in [notice, channel, msg(1, "\u{1}VERSION\u{1}"), msg(1, "   ")] {
+    let mut ctcp_notice = msg(1, "\u{1}VERSION\u{1}");
+    ctcp_notice.kind = MsgKind::Notice;
+    for m in [
+        notice,
+        channel,
+        ctcp_notice,
+        msg(1, "\u{1}TIME\u{1}"),
+        msg(1, "   "),
+    ] {
         f.deliver(NetEvent::Message(m)).await;
     }
     assert!(f.send(1, "NOSUCH x").await.is_empty());
     assert!(f.send(1, "HELLO alice").await.is_empty());
     assert!(f.log.take().await.0.is_empty());
     assert_eq!(f.take_logs(), (vec![], vec![]));
+}
+
+/// A CTCP to the pseudo-user is answered for any client by NOTICE (dronescan.cc 425-446, client.cc 280-286), and is
+/// no command: nothing is audited or logged.
+#[tokio::test]
+async fn ctcps_are_answered_for_anyone_by_notice() {
+    let Some(mut f) = Fixture::new("ctcps_are_answered_for_anyone_by_notice").await else {
+        return;
+    };
+    // ivan (9) is no IRC operator and no user.
+    for (from, text, reply) in [
+        (9, "\u{1}PING 1700000000\u{1}", "\u{1}PING 1700000000\u{1}"),
+        (
+            9,
+            "\u{1}DCC SEND x 1 2 3\u{1}",
+            "\u{1}DCC SEND x 1 2 3 REJECT\u{1}",
+        ),
+        (
+            1,
+            "\u{1}VERSION\u{1}",
+            &format!("\u{1}VERSION {}\u{1}", ctcp::version()),
+        ),
+    ] {
+        f.deliver(NetEvent::Message(msg(from, text))).await;
+        assert_eq!(
+            f.log.take().await.0,
+            [Action::Message {
+                source: Source::Pseudo(ME),
+                target: MsgTarget::User(SessionId(from)),
+                kind: MsgKind::Notice,
+                text: reply.to_owned(),
+            }],
+            "{text:?}"
+        );
+    }
+    assert!(ctcp::version().starts_with("RustWorld DroneScan "));
+    assert_eq!(f.take_logs(), (vec![], vec![]));
+    assert_eq!(f.store().snapshot().user("alice").unwrap().last_seen, None);
 }
 
 /// A dispatched command is audited and logged, marks the user seen, and replies by PRIVMSG.
@@ -459,12 +490,14 @@ async fn an_irc_operator_joining_the_console_is_opped_through_handle() {
     f.deliver(NetEvent::Join {
         channel: "#ds.console".to_owned(),
         session: SessionId(1),
+        kind: rustworld_core::JoinKind::Live,
     })
     .await;
     assert!(f.log.take().await.0.is_empty());
     f.deliver(NetEvent::Join {
         channel: "#ds.console".to_owned(),
         session: ME,
+        kind: rustworld_core::JoinKind::Live,
     })
     .await;
     let (actions, _) = f.log.take().await;

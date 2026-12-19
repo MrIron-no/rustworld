@@ -389,6 +389,7 @@ fn join_hint_admits_creation_and_creator_status() {
             NetEvent::Join {
                 channel: "#new".into(),
                 session: sid(1),
+                kind: rustworld_core::JoinKind::Create,
             },
             NetEvent::MemberStatus {
                 channel: "#new".into(),

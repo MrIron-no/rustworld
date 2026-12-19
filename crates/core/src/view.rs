@@ -251,8 +251,9 @@ impl ServiceView {
     ///   (including once for a newly connected user that has a Hydra session).
     /// - `ChannelCreated { channel }`: inserts an empty channel if absent (an existing one is kept).
     /// - `ChannelDestroyed { channel }`: removes the channel and drops it from its members' `channels`.
-    /// - `Join { channel, session }`: adds the member as `(false, false)` (keeps an existing member's status) and adds
-    ///   the channel to the user's `channels`. A `Join` naming an unknown user or an unknown channel is a no-op.
+    /// - `Join { channel, session, .. }`: adds the member as `(false, false)` (keeps an existing member's status) and
+    ///   adds the channel to the user's `channels`; the kind is not part of the view. A `Join` naming an unknown user
+    ///   or an unknown channel is a no-op.
     /// - `MemberStatus { channel, session, op, voice }`: sets the member's `(op, voice)`.
     /// - `Part` / `Kick`: removes the member (`session` / `target`) and drops the channel from its `channels`.
     /// - `ChannelModeChange`: see the module docs ("Channel mode encoding").
@@ -335,7 +336,9 @@ impl ServiceView {
                     }
                 }
             }
-            NetEvent::Join { channel, session } => {
+            NetEvent::Join {
+                channel, session, ..
+            } => {
                 let key = casefold_rfc1459(channel);
                 if let (Some(c), Some(u)) =
                     (self.channels.get_mut(&key), self.users.get_mut(session))
@@ -699,6 +702,7 @@ mod tests {
         let (mut before, after) = applied(NetEvent::Join {
             channel: "#EMPTY".into(),
             session: sid(2),
+            kind: crate::event::JoinKind::Live,
         });
         before
             .channels
@@ -795,6 +799,7 @@ mod tests {
         let (before, after) = applied(NetEvent::Join {
             channel: "#chan".into(),
             session: sid(9),
+            kind: crate::event::JoinKind::Live,
         });
         assert_eq!(before, after);
     }
@@ -979,6 +984,7 @@ mod tests {
             NetEvent::Join {
                 channel: "#Empty".into(),
                 session: sid(2),
+                kind: crate::event::JoinKind::Live,
             },
             NetEvent::MemberStatus {
                 channel: "#Empty".into(),

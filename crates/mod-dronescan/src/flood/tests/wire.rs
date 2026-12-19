@@ -77,6 +77,7 @@ impl T {
             self.deliver(NetEvent::Join {
                 channel: "#Flood".to_owned(),
                 session: SessionId(s),
+                kind: rustworld_core::JoinKind::Live,
             })
             .await;
         }
@@ -197,16 +198,34 @@ async fn a_join_flood_is_reported_queued_and_glined_at_the_pace() {
     );
     assert!((wall + 3_600_000..wall + 3_700_000).contains(expire_ms));
     assert_eq!((lifetime_ms, active), (&None, &None));
-    assert_ne!(t.m.gline_timer, gt, "armed again while G-lines are left");
+    assert_ne!(t.m.gline_timer, gt, "armed again");
     let gt = t.m.gline_timer;
     t.timer(gt).await;
     let (_, sent) = t.take().await;
     assert_eq!(masks(&sent), ["*@10.0.0.2"]);
     assert!(t.m.floods.queue.is_empty());
-    assert_eq!(t.m.gline_timer, None, "not armed on an empty queue");
+    // The timer runs every gb_interval whatever the queue holds (dronescan.cc 1221-1226); on an empty queue it says
+    // nothing (1541-1543).
+    let empty = t.m.gline_timer;
+    assert!(
+        empty.is_some() && empty != gt,
+        "armed again on an empty queue"
+    );
+    t.timer(empty).await;
+    assert_eq!(t.take().await, (vec![], vec![]));
+    assert!(t.m.gline_timer.is_some() && t.m.gline_timer != empty);
     // A stale timer does nothing.
+    let current = t.m.gline_timer;
     t.timer(gt).await;
     assert_eq!(t.take().await, (vec![], vec![]));
+    assert_eq!(t.m.gline_timer, current);
+}
+
+/// The G-line queue's timer is armed from init, before anything is queued (dronescan.cc 1221-1226, OnAttach 357).
+#[tokio::test(start_paused = true)]
+async fn the_gline_queue_timer_runs_from_init() {
+    let t = T::new(FLOOD);
+    assert!(t.m.gline_timer.is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -271,6 +290,27 @@ async fn joins_count_only_while_running_and_after_the_grace() {
     assert_eq!((w.joins, w.parts), (2, 0));
 }
 
+/// GNUWorld's OnJoin returns for a create or a burst join (dronescan.cc 555-561): neither counts towards a flood.
+#[tokio::test(start_paused = true)]
+async fn burst_and_create_joins_are_not_counted() {
+    let mut t = T::running(FLOOD).await;
+    for kind in [
+        rustworld_core::JoinKind::Burst,
+        rustworld_core::JoinKind::Create,
+    ] {
+        for s in 1..=10 {
+            t.deliver(NetEvent::Join {
+                channel: "#Flood".to_owned(),
+                session: SessionId(s),
+                kind,
+            })
+            .await;
+        }
+    }
+    assert_eq!(t.m.floods.windows().count(), 0);
+    assert_eq!(t.take().await, (vec![], vec![]));
+}
+
 /// Within half the grace after a split the flood is reported but not G-lined. (The cross-channel tracker does not
 /// wait for a split, as in GNUWorld: its threshold is out of reach here.)
 #[tokio::test(start_paused = true)]
@@ -286,7 +326,7 @@ async fn a_split_holds_the_glines_back() {
         console[2].starts_with("[W] Suppose to gline the following clients from #Flood:"),
         "{console:?}"
     );
-    assert!(t.m.floods.queue.is_empty() && t.m.gline_timer.is_none());
+    assert!(t.m.floods.queue.is_empty());
     tokio::time::advance(Duration::from_secs(3)).await;
     let console = t.flood().await;
     assert!(

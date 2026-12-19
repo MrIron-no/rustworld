@@ -187,6 +187,7 @@ impl Footprint {
             NetEvent::Join {
                 channel: ch,
                 session,
+                ..
             }
             | NetEvent::Part {
                 channel: ch,
@@ -265,6 +266,7 @@ mod tests {
         assert!(fp.admits(&NetEvent::Join {
             channel: "#a{".into(),
             session: sid(1),
+            kind: crate::event::JoinKind::Live,
         }));
         assert!(fp.admits(&NetEvent::ChannelCreated {
             channel: "#A{".into(),
@@ -272,6 +274,7 @@ mod tests {
         assert!(!fp.admits(&NetEvent::Join {
             channel: "#a{".into(),
             session: sid(2),
+            kind: crate::event::JoinKind::Live,
         }));
         assert!(!fp.admits(&NetEvent::BanAdded {
             channel: "#a{".into(),
