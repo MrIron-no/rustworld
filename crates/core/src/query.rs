@@ -313,6 +313,9 @@ impl NetQuery {
     }
 
     /// Every member of the network config, in id order; empty before the first config.
+    ///
+    /// Counts each member's users, so it walks every user: O(users). Do not call it per event on a hot path; cache what
+    /// you need (such as this member's id) and refresh it on `ServerLinked`, `Ready` or `Resync`.
     pub fn servers(&self) -> Vec<ServerInfo> {
         let Some(net) = &self.state.network else {
             return Vec::new();
