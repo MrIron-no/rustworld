@@ -162,6 +162,7 @@ fn check_config_accepts_every_shipped_config_without_warnings() {
         .replace("@PEERS@", "")
         .replace("@API_PORT@", "1")
         .replace("@CCONTROL_PG@", "postgres://rw@localhost/cc")
+        .replace("@DRONESCAN_PG@", "postgres://rw@localhost/ds")
         .replace("@TOKEN_HASH@", "x")
         .replace('@', "")
         .lines()

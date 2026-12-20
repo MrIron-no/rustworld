@@ -14,12 +14,15 @@
 #   API_PORT        a free loopback port for the API
 #   TOKEN_HASH      argon2 hash of a token generated for this run
 #   CCONTROL_PG     PostgreSQL URL of the mod.ccontrol database, from RUSTWORLD_MILESTONE_PG
+#   DRONESCAN_PG    PostgreSQL URL of the mod.dronescan database, from RUSTWORLD_MILESTONE_PG
 #
 # The lines between `#@ccontrol:begin` and `#@ccontrol:end` configure mod.ccontrol. The test drops them (with the
 # markers) when RUSTWORLD_MILESTONE_PG is unset or the network's grant lacks the scopes mod.ccontrol needs, and keeps
 # them (without the markers) otherwise. The lines between `#@cloner:begin` and `#@cloner:end` configure mod.cloner
 # the same way: dropped when the network's grant cannot hold its clones (no `pseudo` or `account.set` scope, a nick
-# list without `*`, missing user modes or too few pseudo-users), kept otherwise.
+# list without `*`, missing user modes or too few pseudo-users), kept otherwise. The lines between `#@dronescan:begin`
+# and `#@dronescan:end` configure mod.dronescan: dropped when RUSTWORLD_MILESTONE_PG is unset or the grant lacks what
+# it needs, kept otherwise.
 
 [member]
 backend = "ircu3"
@@ -59,6 +62,14 @@ max_connections = 4
 [audit]
 database = "ccontrol"
 #@ccontrol:end
+
+#@dronescan:begin
+# mod.dronescan's pool (`database = "dronescan"` in the [core] table of modules/dronescan.toml); the test drops its
+# schema `dronescan` before the daemon starts.
+[database.dronescan]
+url = "@DRONESCAN_PG@"
+max_connections = 4
+#@dronescan:end
 
 [upgrade]
 max_freeze_ms = 500
@@ -101,3 +112,13 @@ instance = "cloner"
 kind = "cloner"
 config = "modules/cloner.toml"
 #@cloner:end
+
+#@dronescan:begin
+# mod.dronescan: the pseudo-user rwscan with its console #rw-ds-console, a spy client and spam rules the test adds
+# (modules/dronescan.toml). Needs the network's grant to give the member `pseudo`, `channel.burst` and `gline`, any
+# nick (`*`), the user modes `dik` and room for 3 more pseudo-users (docs/testing.md).
+[[module]]
+instance = "dronescan"
+kind = "dronescan"
+config = "modules/dronescan.toml"
+#@dronescan:end

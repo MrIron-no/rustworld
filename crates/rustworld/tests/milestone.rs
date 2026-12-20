@@ -49,6 +49,17 @@
 //!   SAYALL still works, and QUITALL removes them. The checks on the network's state poll until it is reached or a
 //!   deadline passes.
 //!
+//! - mod-dronescan (`milestone/dronescan.rs`; only when `RUSTWORLD_MILESTONE_PG` names a PostgreSQL database and the
+//!   network's grant has `pseudo`, `channel.burst` and `gline`, a literal `*` among its nicks, the user modes `dik`
+//!   and 3 pseudo-users besides the other modules', else the stage is skipped with a message; its schema is dropped
+//!   before the daemon starts): `alice`, its first user, opers and joins the console channel. With the mod-cloner
+//!   stage's clones on `#rw-clones`, RESET reports that channel as a drone channel. A spy client added by SPAM
+//!   SPYCLIENT ADD joins a monitored channel the pseudo-user is not on, and a text there gives the console's `[S]`
+//!   line naming the spy; a text matching a rule with a GLINE action G-lines its sender (a `GATEWAYIP *` exclusion
+//!   makes the G-line `user@ip`, so the other test clients on the same address are spared). After the hot upgrade the
+//!   spy is still there (bob, read through it, saw no QUIT), still reports, STATUS's uptime went on, and the spy
+//!   client is deleted.
+//!
 //! - Hot upgrade (after the stages above, before the shutdown): `ctl upgrade` succeeds, the daemon's pid changes (the
 //!   old process exits 0), a channel member sees no QUIT from the pseudo-users, `rwdebug` answers (and `UWorld` with
 //!   the mod-ccontrol stage), `ctl status` shows the member linked and ready with every module running, the metrics
@@ -75,8 +86,11 @@ use tokio::time::{Instant, sleep, timeout};
 // A crate root's modules are found next to it (`tests/`), where `tests/cloner/` is another test's.
 #[path = "milestone/cloner.rs"]
 mod cloner;
+#[path = "milestone/dronescan.rs"]
+mod dronescan;
 
 use cloner::{cloner_after_upgrade, cloner_setup, cloner_stage};
+use dronescan::{dronescan_after_upgrade, dronescan_reset, dronescan_setup, dronescan_stage};
 
 const BIN: &str = env!("CARGO_BIN_EXE_rustworld");
 const TOKEN: &str = "milestone-test-token";
@@ -214,13 +228,15 @@ impl Mesh {
 
     /// `tests/milestone/rustworld.toml` with its placeholders filled in. `ccontrol` is the URL of mod.ccontrol's
     /// database, or `None` to leave mod.ccontrol out (the lines between `#@ccontrol:begin` and `#@ccontrol:end`);
-    /// `cloner` false leaves mod.cloner out (the lines between `#@cloner:begin` and `#@cloner:end`).
+    /// `cloner` false leaves mod.cloner out (the lines between `#@cloner:begin` and `#@cloner:end`); `dronescan` is
+    /// the URL of mod.dronescan's database, or `None` to leave it out (`#@dronescan:begin` to `#@dronescan:end`).
     fn render_config(
         &self,
         port: u16,
         token_hash: &str,
         ccontrol: Option<&str>,
         cloner: bool,
+        dronescan: Option<&str>,
     ) -> String {
         let template = std::fs::read_to_string(milestone_dir().join("rustworld.toml")).unwrap();
         let mut kept = String::new();
@@ -229,7 +245,8 @@ impl Mesh {
             match line.trim() {
                 "#@ccontrol:begin" => dropping = ccontrol.is_none(),
                 "#@cloner:begin" => dropping = !cloner,
-                "#@ccontrol:end" | "#@cloner:end" => dropping = false,
+                "#@dronescan:begin" => dropping = dronescan.is_none(),
+                "#@ccontrol:end" | "#@cloner:end" | "#@dronescan:end" => dropping = false,
                 _ if dropping => {}
                 _ => {
                     kept.push_str(line);
@@ -263,6 +280,7 @@ impl Mesh {
             ("API_PORT", port.to_string()),
             ("TOKEN_HASH", token_hash.to_owned()),
             ("CCONTROL_PG", ccontrol.unwrap_or_default().to_owned()),
+            ("DRONESCAN_PG", dronescan.unwrap_or_default().to_owned()),
         ]
         .iter()
         .fold(template, |t, (k, v)| t.replace(&format!("@{k}@"), v))
@@ -324,7 +342,7 @@ fn alive(pid: u32) -> bool {
 
 impl Daemon {
     /// Writes the config to a fresh temp dir and starts `rustworld run` on it, its output going to `rustworld.log`.
-    fn start(mesh: &Mesh, ccontrol: Option<&str>, cloner: bool) -> Daemon {
+    fn start(mesh: &Mesh, ccontrol: Option<&str>, cloner: bool, dronescan: Option<&str>) -> Daemon {
         let dir = std::env::temp_dir().join(format!("rw-milestone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("modules")).unwrap();
@@ -336,7 +354,7 @@ impl Daemon {
         let metrics_port = free_port();
         let config = format!(
             "{}\n[metrics]\nbind = \"127.0.0.1:{metrics_port}\"\n",
-            mesh.render_config(port, &fast_hash(TOKEN), ccontrol, cloner)
+            mesh.render_config(port, &fast_hash(TOKEN), ccontrol, cloner, dronescan)
         );
         std::fs::write(dir.join("rustworld.toml"), config).unwrap();
         let log = dir.join("rustworld.log");
@@ -1445,13 +1463,12 @@ async fn upgrade_stage(
     daemon: &mut Daemon,
     clients: (&mut Irc, &mut Irc, &mut Irc),
     cc_on: bool,
-    cloner_on: bool,
+    modules: usize,
 ) -> Vec<String> {
     let (alice, bob, carol) = clients;
     let t = Duration::from_secs(10);
     let pseudo_src = format!(":{PSEUDO_NICK}!");
     let cc_src = format!(":{CC_NICK}!");
-    let modules = 3 + usize::from(cc_on) + usize::from(cloner_on);
     carol.drain(Duration::from_millis(500)).await;
     alice.drain(Duration::from_millis(500)).await;
     let mut bob_saw = bob.collect(Duration::from_millis(500), |_| false).await;
@@ -1657,7 +1674,25 @@ async fn milestone_against_a_real_ircu3_mesh() {
     if let Some(why) = &cloner_why {
         eprintln!("milestone: the mod-cloner stage is skipped: {why}");
     }
-    let mut daemon = Daemon::start(&mesh, ccontrol_pg.as_deref(), cloner_on);
+    // mod.dronescan's pseudo-users come on top of rwdebug's, mod.ccontrol's (UWorld, A) and mod.cloner's (25).
+    let ds_others = 1 + if cc_on { 2 } else { 0 } + if cloner_on { 25 } else { 0 };
+    let dronescan_pg = match dronescan_setup(&mesh, ds_others) {
+        Ok(url) => Some(url),
+        Err(why) => {
+            eprintln!("milestone: the mod-dronescan stage is skipped: {why}");
+            None
+        }
+    };
+    let ds_on = dronescan_pg.is_some();
+    if let Some(url) = &dronescan_pg {
+        dronescan_reset(url).await;
+    }
+    let mut daemon = Daemon::start(
+        &mesh,
+        ccontrol_pg.as_deref(),
+        cloner_on,
+        dronescan_pg.as_deref(),
+    );
     let status = daemon.wait_ready(Duration::from_secs(60)).await;
     report.check(
         "start: ctl status linked and ready",
@@ -2116,7 +2151,8 @@ async fn milestone_against_a_real_ircu3_mesh() {
         "netsplit: heal: linked and ready, every module running, no drops, few resyncs",
         daemon.running()
             && after.is_some()
-            && modules.len() == 3 + usize::from(cc_on) + usize::from(cloner_on)
+            && modules.len()
+                == 3 + usize::from(cc_on) + usize::from(cloner_on) + usize::from(ds_on)
             && sane,
         modules.iter().map(|m| {
             format!(
@@ -2146,17 +2182,45 @@ async fn milestone_against_a_real_ircu3_mesh() {
         None
     };
 
+    // ---- mod-dronescan --------------------------------------------------------------------------------------
+    let dronescan = if ds_on {
+        Some(
+            dronescan_stage(
+                &mut report,
+                &mesh,
+                &mut alice,
+                &mut bob,
+                run,
+                clones.is_some(),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+
     // ---- Hot upgrade --------------------------------------------------------------------------------------
     let bob_saw = upgrade_stage(
         &mut report,
         &mut daemon,
         (&mut alice, &mut bob, &mut carol),
         cc_on,
-        cloner_on,
+        3 + usize::from(cc_on) + usize::from(cloner_on) + usize::from(ds_on),
     )
     .await;
     if let Some(nicks) = &clones {
-        cloner_after_upgrade(&mut report, &mut alice, &mut bob, nicks, bob_saw, run).await;
+        cloner_after_upgrade(
+            &mut report,
+            &mut alice,
+            &mut bob,
+            nicks,
+            bob_saw.clone(),
+            run,
+        )
+        .await;
+    }
+    if let Some(after) = dronescan {
+        dronescan_after_upgrade(&mut report, &mut alice, &mut bob, &bob_saw, after).await;
     }
 
     let log = std::fs::read_to_string(&daemon.log).unwrap_or_default();

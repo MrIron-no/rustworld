@@ -1,0 +1,21 @@
+# mod.dronescan for the milestone. `alice` is an irc-up test account (SASL) with account ID 1; she becomes the first
+# user on load (the schema is dropped before each run, so the users table is empty). The network's grant must allow
+# the scopes `pseudo`, `channel.burst` and `gline`, any nick (`*`, for the spy client), the user modes `dik` and room
+# for 3 pseudo-users besides the other modules' (docs/testing.md).
+nick = "rwscan"
+ident = "dronescan"
+host = "dronescan.testnet"
+realname = "RustWorld milestone drone scanner"
+umodes = "+idk"
+# Open, so the test's clients can join it and read the console.
+console_channel = "#rw-ds-console"
+console_channel_modes = "+nt"
+bootstrap_user = { account = "alice", id = 1 }  # irc-up's policyd gives alice account ID 1
+# One failed test makes a drone channel: COMMONREAL alone flags the clones of the mod-cloner stage, 20 of them sharing
+# one real name, on a channel of more than channel_cutoff users.
+vote_cutoff = 10
+max_spy_clients = 1
+
+# What the core handles for this instance: its database is the shared [database.dronescan] pool of rustworld.toml.
+[core]
+database = "dronescan"
