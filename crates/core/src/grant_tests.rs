@@ -131,6 +131,34 @@ fn nicks_and_pseudo_users_add_up() {
 }
 
 #[test]
+fn nicks_differing_only_in_case_are_one_nick_with_the_first_spelling() {
+    let a = manifest(pseudo("E2", ""), &[Scope::Pseudo], NetworkNeeds::default());
+    let b = Manifest {
+        temp_nicks: vec!["e2".to_owned(), "Tmp[1]".to_owned()],
+        ..manifest(pseudo("e2", ""), &[Scope::Pseudo], NetworkNeeds::default())
+    };
+    // rfc1459: `{}|~` are the lower case of `[]\^`.
+    let c = manifest(
+        pseudo("tmp{1}", ""),
+        &[Scope::Pseudo],
+        NetworkNeeds::default(),
+    );
+    let g = grant(&[("a", &a), ("b", &b), ("c", &c)]);
+    assert_eq!(values(&g.nicks), ["E2", "Tmp[1]"]);
+    assert_eq!(
+        g.nicks[0].why,
+        [
+            "a: its pseudo-user",
+            "b: its pseudo-user; its temporary user"
+        ]
+    );
+    assert_eq!(
+        g.nicks[1].why,
+        ["b: its temporary user", "c: its pseudo-user"]
+    );
+}
+
+#[test]
 fn every_module_with_temporary_nicks_counts_its_temporary_user() {
     let one = Manifest {
         temp_nicks: vec!["A".to_owned()],

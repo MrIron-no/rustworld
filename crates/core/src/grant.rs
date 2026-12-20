@@ -16,6 +16,7 @@ use ircu3_core::regcheck::{
     CheckHold, CheckKind, DEFAULT_TIMEOUT_MS, MAX_CHECK_NAME, OnUnreachable,
 };
 use ircu3_core::service::{GRANTABLE_UMODES, MAX_PSEUDO_USERS};
+use rustworld_util::irc::casefold;
 
 use crate::module::{Manifest, Presence};
 use crate::scope::Scope;
@@ -116,7 +117,7 @@ pub struct Grant {
     pub member: String,
     /// Scopes by ircu3 name, sorted.
     pub scopes: Vec<Item>,
-    /// Nick globs, sorted.
+    /// Nick globs, sorted; nicks that differ only in case (rfc1459) are one, spelled as first seen.
     pub nicks: Vec<Item>,
     /// The most pseudo-users at once: the sum of every module's, at least 1 (ircu3's lowest) and at most ircu3's
     /// highest.
@@ -183,6 +184,21 @@ fn add(items: &mut BTreeMap<String, Vec<String>>, value: &str, why: String) {
     reasons.push(why);
 }
 
+/// Adds `why` to the nick `nick` of `nicks`, IRC nicks being case-insensitive (rfc1459): a nick that differs from
+/// one already there only in case is that one, under the spelling seen first. `spellings` maps each folded nick to it.
+fn add_nick(
+    nicks: &mut BTreeMap<String, Vec<String>>,
+    spellings: &mut BTreeMap<String, String>,
+    nick: &str,
+    why: String,
+) {
+    let spelling = spellings
+        .entry(casefold(nick))
+        .or_insert_with(|| nick.to_owned())
+        .clone();
+    add(nicks, &spelling, why);
+}
+
 fn items(map: BTreeMap<String, Vec<String>>) -> Vec<Item> {
     map.into_iter()
         .map(|(value, why)| Item { value, why })
@@ -203,6 +219,7 @@ fn check_name(instance: &str) -> String {
 pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
     let mut scopes = BTreeMap::new();
     let mut nicks = BTreeMap::new();
+    let mut nick_spellings = BTreeMap::new();
     let mut pseudo_users: u32 = 0;
     let mut pseudo_users_why = Vec::new();
     let mut umode_letters = BTreeSet::new();
@@ -296,7 +313,7 @@ pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
                 note => format!("{inst}: {label} ({note})"),
             };
             for nick in u.nicks {
-                add(&mut nicks, nick, why.clone());
+                add_nick(&mut nicks, &mut nick_spellings, nick, why.clone());
             }
             if letters(u.umodes).next().is_some() {
                 moded.push(format!(
