@@ -339,3 +339,63 @@ fn the_burst_schedules_each_channel() {
     assert_eq!(t.s.joins.len(), 2);
     assert!(t.s.joins.iter().all(|j| j.due_ms <= t.now_ms + 10_000));
 }
+
+/// A join is recorded when asked; a spy still not among the channel's members a minute later is dropped by the
+/// sweep and the channel joined again (port-only: GNUWorld's joins cannot fail after being sent). A promoted second
+/// takes over when it is there.
+#[test]
+fn a_spy_missing_from_the_members_is_joined_again() {
+    let mut t = T::new();
+    t.tables.monitored[1].enabled = false;
+    t.land(1);
+    t.run(|s, w| s.do_join(w, "#watch", false));
+    assert_eq!(t.s.active["#watch"], 1);
+    // Within the grace: kept.
+    t.wait(59);
+    t.run(|s, w| s.drop_absent(w));
+    assert_eq!(t.s.active["#watch"], 1);
+    // The network never had it join: dropped, no cooldown, and the sweep joins again (the retry is paced from the
+    // first join, which the test made directly, so it is due).
+    t.wait(1);
+    let e = t.run(|s, w| s.sweep(w));
+    assert_eq!(T::joins(&e), [(session(1), "#watch".to_owned())]);
+    assert!(t.s.cooldowns.is_empty());
+    // In the channel now: kept for good.
+    t.enter(1, "#watch");
+    t.wait(600);
+    assert!(T::joins(&t.run(|s, w| s.sweep(w))).is_empty());
+    assert_eq!(t.s.active["#watch"], 1);
+    // A primary missing with a second in the channel: the second is promoted.
+    let mut t = T::new();
+    t.land(1);
+    t.land(2);
+    t.run(|s, w| s.do_join(w, "#watch", false));
+    t.enter(2, "#watch");
+    t.s.second.insert("#watch".to_owned(), 2);
+    t.wait(60);
+    t.run(|s, w| s.drop_absent(w));
+    assert_eq!(t.s.active["#watch"], 2);
+    assert!(t.s.second.is_empty());
+}
+
+/// A join the core did not take is dropped at once.
+#[test]
+fn a_join_the_core_refused_is_dropped_at_once() {
+    let mut t = T::new();
+    t.land(1);
+    t.run(|s, w| s.do_join(w, "#watch", false));
+    t.run(|s, _| s.join_failed(session(1), "#Watch"));
+    assert!(t.s.active.is_empty() && t.s.covers.is_empty() && t.s.joined.is_empty());
+}
+
+/// dc:4235-4240 with server.cc 2817-2821: GNUWorld records a second spy in a channel that does not exist; here not.
+#[test]
+fn a_second_spy_is_not_recorded_in_a_channel_that_does_not_exist() {
+    let mut t = T::new();
+    t.tables.monitored.push(chan(3, "#gone"));
+    t.land(1);
+    t.land(2);
+    t.s.active.insert("#gone".to_owned(), 1);
+    t.run(|s, w| s.check_second_joins(w));
+    assert!(!t.s.second.contains_key("#gone"));
+}

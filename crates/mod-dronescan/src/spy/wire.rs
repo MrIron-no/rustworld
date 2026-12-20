@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use rustworld_core::{Ctx, PoolEvent};
+use rustworld_core::{Ctx, PoolEvent, SpawnError};
 use rustworld_mesh::{Action, MsgTarget, SessionId, Source, State};
 
 use super::{Effect, Spies, World};
@@ -52,16 +52,31 @@ impl SpyCx<'_> {
             if effects.is_empty() {
                 break;
             }
-            for (tag, why) in apply(self.ctx, self.config, effects) {
-                self.spies.spawn_failed(&w, tag, &why);
+            for failure in apply(self.ctx, self.config, effects) {
+                match failure {
+                    Failure::Spawn(tag, why) => self.spies.spawn_failed(&w, tag, &why),
+                    Failure::Join(session, channel) => self.spies.join_failed(session, &channel),
+                    Failure::Quit(session, reason) => self.spies.quit_failed(session, reason),
+                }
             }
         }
         arm(self.ctx, self.spies, w.now_ms);
     }
 }
 
-/// Applies `effects` in order; the introductions the core did not take, with why.
-fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<(u64, String)> {
+/// An effect the core did not take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The introduce of a tag, and why.
+    Spawn(u64, SpawnError),
+    /// A spy's join of a channel.
+    Join(SessionId, String),
+    /// A spy's quit, with its reason.
+    Quit(SessionId, String),
+}
+
+/// Applies `effects` in order; what the core did not take.
+pub(crate) fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<Failure> {
     let mut failed = Vec::new();
     let warn = |text: String| ctx.log_event(tracing::Level::WARN, None, &text);
     for effect in effects {
@@ -69,7 +84,7 @@ fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<(u64, String)>
             Effect::Spawn(spec) => {
                 let tag = spec.tag;
                 if let Err(e) = ctx.spawn_users(vec![spec]) {
-                    failed.push((tag, e.to_string()));
+                    failed.push(Failure::Spawn(tag, e));
                 }
             }
             Effect::Join { session, channel } => {
@@ -78,6 +93,7 @@ fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<(u64, String)>
                     channel: channel.clone(),
                 }) {
                     warn(format!("spy join of {channel} failed: {e}"));
+                    failed.push(Failure::Join(session, channel));
                 }
             }
             Effect::Part { session, channel } => {
@@ -93,6 +109,7 @@ fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<(u64, String)>
             Effect::Quit { session, reason } => {
                 if let Err(e) = ctx.quit_user(session, &reason) {
                     warn(format!("spy quit failed: {e}"));
+                    failed.push(Failure::Quit(session, reason));
                 }
             }
             Effect::Console(text) => {
@@ -210,15 +227,12 @@ impl Dronescan {
         }
     }
 
-    /// The minute's sweep: second spies, then channels without a primary, while RUNNING; armed again.
+    /// The minute's sweep ([`Spies::sweep`]) while RUNNING; armed again.
     pub(crate) fn on_spy_sweep(&mut self, ctx: &Ctx, net: &State) {
         self.arm_spy_sweep(ctx);
         if self.state != crate::RunState::Run {
             return;
         }
-        self.spies_run(ctx, net, |s, w| {
-            s.check_second_joins(w);
-            s.check_missing_joins(w);
-        });
+        self.spies_run(ctx, net, |s, w| s.sweep(w));
     }
 }

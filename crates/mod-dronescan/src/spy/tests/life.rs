@@ -1,6 +1,6 @@
 //! The life of a spy (dc:3565-3681, 3773-3809, 4096-4190, 4287-4382, 400-420, 508-518).
 
-use rustworld_core::UserSpec;
+use rustworld_core::{SpawnError, UserSpec};
 
 use super::*;
 
@@ -74,11 +74,15 @@ fn a_spy_is_introduced_as_stored() {
     assert_eq!(
         e[0],
         Effect::Log(
-            "spy client 1: \"not an ip\" is no IP address; introduced without one".to_owned()
+            "spy client 1: \"not an ip\" is no IP address; introduced as 0.0.0.0".to_owned()
         )
     );
     let spec = &spawns(&e)[0];
-    assert_eq!((spec.ip, spec.account.clone()), (None, None));
+    // GNUWorld's AAAAAA (dc:3615-3622).
+    assert_eq!(
+        (spec.ip, spec.account.clone()),
+        (Some("0.0.0.0".parse().unwrap()), None)
+    );
     // A /bits suffix is ignored (ipmask_parse); a disabled spy is not introduced (dc:3566-3567).
     let mut t = T::new();
     t.tables.spy_clients = vec![
@@ -222,10 +226,13 @@ fn ready_introduces_the_spies_then_schedules_the_channels() {
         e2.extend(t.run(|s, w| s.landed(w, spec.tag, session(id))));
     }
     assert!(t.s.joins.is_empty());
-    let e = t.run(|s, w| s.spawn_failed(w, specs[2].tag, "not linked"));
+    let e = t.run(|s, w| s.spawn_failed(w, specs[2].tag, &SpawnError::NotLinked));
     assert_eq!(
         e[0],
-        Effect::Log("spy client 3 (spythree) not introduced: not linked".to_owned())
+        Effect::Log(format!(
+            "spy client 3 (spythree) not introduced: {}",
+            SpawnError::NotLinked
+        ))
     );
     assert_eq!(t.s.joins.len(), 2);
     assert!(!t.s.burst_pending);
@@ -253,13 +260,13 @@ fn a_personal_quit_comes_back() {
     assert!(!t.s.live.contains_key(&1) && t.s.active.is_empty());
     assert_eq!(t.s.joins[0].due_ms, t.now_ms + 10_000);
     assert!(t.s.owns(session(1)) && t.s.was_spy(session(1)));
-    // Gone: introduced again.
+    // Gone: introduced again at once (the module asked for the quit). The core reports the user's quit first, so
+    // the user has left the state and nothing is remembered.
     t.net.users.remove(&session(1));
     let e = t.run(|s, w| s.gone(w, session(1)));
     assert_eq!(spawns(&e)[0].nick, "spyone");
-    assert!(!t.s.owns(session(1)) && t.s.was_spy(session(1)));
-    t.run(|s, _| s.forget(session(1)));
-    assert!(!t.s.was_spy(session(1)));
+    assert!(!t.s.owns(session(1)) && !t.s.was_spy(session(1)));
+    assert!(t.s.former.is_empty());
     // The replacement goes to spy 2.
     t.wait(10);
     let e = t.run(|s, w| s.tick(w));
@@ -267,20 +274,52 @@ fn a_personal_quit_comes_back() {
 }
 
 /// dc:508-518, 4160-4190: a spy killed, G-lined, collided or split off is retired (its channels replaced) and
-/// introduced again.
+/// introduced again, after 10 seconds (a deviation, proposed: GNUWorld's next tick), doubled for each repeat within
+/// five minutes, at most five minutes; a spy still in the state is remembered until its quit is reported.
 #[test]
-fn a_spy_gone_otherwise_is_replaced_and_comes_back() {
+fn a_spy_gone_otherwise_is_replaced_and_comes_back_after_a_backoff() {
     let mut t = T::new();
     t.land(1);
     t.run(|s, w| s.do_join(w, "#watch", false));
     t.net.users.remove(&session(1));
     let e = t.run(|s, w| s.gone(w, session(1)));
-    assert_eq!(spawns(&e).len(), 1);
+    assert!(spawns(&e).is_empty());
     assert!(t.s.live.is_empty() && t.s.active.is_empty() && t.s.covers.is_empty());
     assert_eq!(t.s.joins.len(), 1);
     assert!(t.s.quits.is_empty());
+    assert_eq!(t.s.returns[&1], t.now_ms + 10_000);
+    t.s.joins.clear();
+    t.wait(9);
+    assert!(spawns(&t.run(|s, w| s.tick(w))).is_empty());
+    t.wait(1);
+    let e = t.run(|s, w| s.tick(w));
+    assert_eq!(spawns(&e)[0].nick, "spyone");
+    // Killed again and again: 20, 40, ... 300 seconds; after five quiet minutes 10 again.
+    let mut delays = Vec::new();
+    for _ in 0..7 {
+        let tag = *t.s.spawning.keys().next().unwrap();
+        t.run(|s, w| s.landed(w, tag, session(1)));
+        t.run(|s, w| s.gone(w, session(1)));
+        let due = t.s.returns[&1];
+        delays.push((due - t.now_ms) / 1000);
+        t.now_ms = due;
+        t.run(|s, w| s.tick(w));
+    }
+    assert_eq!(delays, [20, 40, 80, 160, 300, 300, 300]);
+    let tag = *t.s.spawning.keys().next().unwrap();
+    t.run(|s, w| s.landed(w, tag, session(1)));
+    t.wait(301);
+    t.run(|s, w| s.gone(w, session(1)));
+    assert_eq!(t.s.returns[&1], t.now_ms + 10_000);
     // A session that is no spy: nothing.
     assert!(t.run(|s, w| s.gone(w, SessionId(5))).is_empty());
+    // Gone while still in the state (the quit not reported yet): remembered until it is.
+    let mut t = T::new();
+    t.land(2);
+    t.run(|s, w| s.gone(w, session(2)));
+    assert!(t.s.was_spy(session(2)));
+    t.run(|s, _| s.forget(session(2)));
+    assert!(t.s.former.is_empty());
 }
 
 /// dc:3773-3809: a spy disabled or deleted parts its channels without replacement and quits for good.
@@ -382,7 +421,72 @@ fn a_pool_resync_reconciles_the_spies() {
     let tag = spawns(&e)[0].tag;
     add_user(&mut t.net, session(2), "spytwo");
     t.net.users.remove(&session(1));
-    let e = t.run(|s, w| s.pool_resync(w, &[(tag, session(2))]));
-    assert_eq!(spawns(&e)[0].nick, "spyone");
+    t.run(|s, w| s.pool_resync(w, &[(tag, session(2))]));
+    assert!(t.s.returns.contains_key(&1));
     assert!(t.s.live.contains_key(&2) && !t.s.live.contains_key(&1));
+    // A user landed under a tag the module dropped (a spy detached on its way) and reported only by the resync is
+    // quit.
+    let e = t.run(|s, w| {
+        let three = w.spy(3).unwrap().clone();
+        s.introduce(w, &three, false, 0);
+        s.detach(w, 3);
+    });
+    let tag = spawns(&e)[0].tag;
+    let e = t.run(|s, w| s.pool_resync(w, &[(tag, session(3)), (1, session(2))]));
+    let q = quits(&e);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].0, session(3));
+}
+
+/// A detach settles a pending burst: the channels are scheduled once nothing is on its way.
+#[test]
+fn a_detach_settles_the_burst() {
+    let mut t = T::new();
+    t.tables.spy_clients.truncate(2);
+    t.land(2);
+    t.run(|s, w| s.ready(w));
+    assert!(t.s.burst_pending);
+    t.run(|s, w| s.detach(w, 1));
+    assert!(!t.s.burst_pending);
+    assert_eq!(t.s.joins.len(), 2);
+}
+
+/// Port-only: the core refusing an introduce because the grant has no room, or the spy as invalid, is said in the
+/// console as well as logged.
+#[test]
+fn no_room_and_an_invalid_spy_are_said_in_the_console() {
+    let mut t = T::new();
+    let e = t.run(|s, w| s.introduce_all(w));
+    let tags: Vec<u64> = spawns(&e).iter().map(|s| s.tag).collect();
+    let e = t.run(|s, w| s.spawn_failed(w, tags[0], &SpawnError::TooMany { fit: 0 }));
+    assert_eq!(
+        T::console(&e),
+        [
+            "[SpyClient] Spy client id 1 (spyone) not introduced: the grant's max_pseudo_users has no room left."
+        ]
+    );
+    let e = t.run(|s, w| {
+        s.spawn_failed(w, tags[1], &SpawnError::Invalid("bad ident".to_owned()));
+    });
+    assert_eq!(
+        T::console(&e),
+        ["[SpyClient] Spy client id 2 (spytwo) not introduced: bad ident."]
+    );
+    let e = t.run(|s, w| s.spawn_failed(w, tags[2], &SpawnError::NotLinked));
+    assert!(T::console(&e).is_empty());
+}
+
+/// A refused quit is asked again by the minute's sweep, until the spy is gone.
+#[test]
+fn a_refused_quit_is_retried_by_the_sweep() {
+    let mut t = T::new();
+    t.land(1);
+    t.run(|s, w| s.detach(w, 1));
+    t.run(|s, _| s.quit_failed(session(1), "Spy client disabled".to_owned()));
+    let e = t.run(|s, w| s.sweep(w));
+    assert_eq!(quits(&e), [(session(1), "Spy client disabled".to_owned())]);
+    t.run(|s, _| s.quit_failed(session(1), "Spy client disabled".to_owned()));
+    t.net.users.remove(&session(1));
+    t.run(|s, w| s.gone(w, session(1)));
+    assert!(quits(&t.run(|s, w| s.sweep(w))).is_empty());
 }

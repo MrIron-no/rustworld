@@ -5,7 +5,14 @@
 //!
 //! A join goes to a channel that exists only: GNUWorld's `xServer::JoinChannel` for one of its clients refuses a
 //! channel that does not exist (`server.cc` 2817-2821) but `doSpyClientJoin` records the spy as covering it anyway,
-//! so the channel is never retried; here nothing is recorded and the retry sweep tries again.
+//! so the channel is never retried; here nothing is recorded and the retry sweep tries again. The same holds for a
+//! second spy (`dronescan.cc` 4235-4240).
+//!
+//! A join is recorded when it is asked, and the network may still refuse it (a full action queue, a ban in a
+//! `forcejoin` channel without `channel.join` in the grant, an ircu3 refusal). So a join the core did not take is
+//! dropped at once ([`Spies::join_failed`]), and the minute's sweep drops a spy recorded in a channel whose members
+//! it is not among [`JOIN_GRACE_MS`] after it was put there ([`Spies::drop_absent`]); the retry then joins the
+//! channel again. GNUWorld's joins are synchronous and cannot fail this way.
 
 use rustworld_util::irc::casefold;
 
@@ -18,6 +25,9 @@ pub const RETRY_INTERVAL_SECS: i64 = 300;
 
 /// The window in which two kicks stop a channel (`dronescan.cc` 892).
 pub const KICK_WINDOW_SECS: i64 = 86_400;
+
+/// How long a spy recorded in a channel may take to appear among its members.
+pub const JOIN_GRACE_MS: u64 = 60_000;
 
 impl Spies {
     /// GNUWorld's `doSpyClientJoin` (`dronescan.cc` 3996-4036): the best spy joins `channel` now, unless the channel
@@ -55,7 +65,64 @@ impl Spies {
             return;
         }
         self.active.insert(key.clone(), id);
+        self.joined.insert((id, key.clone()), w.now_ms);
         self.covers.entry(id).or_default().insert(key);
+    }
+
+    /// Spy `id` no longer covers the channel `key`, without a cooldown or a replacement; a primary promotes the
+    /// second spy.
+    fn drop_role(&mut self, id: i32, key: &str) {
+        self.joined.remove(&(id, key.to_owned()));
+        if let Some(chans) = self.covers.get_mut(&id) {
+            chans.remove(key);
+            if chans.is_empty() {
+                self.covers.remove(&id);
+            }
+        }
+        if self.active.get(key) == Some(&id) {
+            self.active.remove(key);
+            if let Some(promoted) = self.second.remove(key) {
+                self.active.insert(key.to_owned(), promoted);
+            }
+        } else if self.second.get(key) == Some(&id) {
+            self.second.remove(key);
+        }
+    }
+
+    /// The core did not take the join of `channel` by the spy `session`: it no longer covers it, and the retry sweep
+    /// tries again.
+    pub fn join_failed(&mut self, session: rustworld_mesh::SessionId, channel: &str) {
+        if let Some(id) = self.id_of(session) {
+            self.drop_role(id, &lower(channel));
+        }
+    }
+
+    /// Drops every primary or second spy that is not among its channel's members [`JOIN_GRACE_MS`] after it was put
+    /// there (see the module documentation).
+    pub fn drop_absent(&mut self, w: &World<'_>) {
+        let roles: Vec<(String, i32)> = self
+            .active
+            .iter()
+            .chain(self.second.iter())
+            .map(|(k, id)| (k.clone(), *id))
+            .collect();
+        for (key, id) in roles {
+            let Some(session) = self.live.get(&id).map(|l| l.session) else {
+                continue;
+            };
+            let since = self.joined.get(&(id, key.clone())).copied().unwrap_or(0);
+            if w.now_ms < since.saturating_add(JOIN_GRACE_MS) {
+                continue;
+            }
+            let member = w
+                .net
+                .channels
+                .get(&casefold(&key))
+                .is_some_and(|c| c.members.contains_key(&session));
+            if !member {
+                self.drop_role(id, &key);
+            }
+        }
     }
 
     /// `session` joins the channel `key` when it exists (GNUWorld's `xServer::JoinChannel` for a client: nothing for
@@ -125,6 +192,7 @@ impl Spies {
         replace: bool,
         forcejoin: bool,
     ) -> bool {
+        self.joined.remove(&(id, key.to_owned()));
         if let Some(chans) = self.covers.get_mut(&id) {
             chans.remove(key);
             if chans.is_empty() {
@@ -299,6 +367,7 @@ impl Spies {
                 continue;
             }
             self.second.insert(key.clone(), id);
+            self.joined.insert((id, key.clone()), w.now_ms);
             self.covers.entry(id).or_default().insert(key.clone());
         }
     }

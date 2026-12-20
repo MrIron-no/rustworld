@@ -16,7 +16,8 @@
 //! - a part reason that is not empty (`PART`, `dronescan.cc` 577-587);
 //! - the reason of a real quit (`QUIT`; a netsplit, merge or refused kill is no quit, `UserQuit::hinted` false, as
 //!   GNUWorld posts no `EVT_QUIT` for them, msg_S.cc 95), not empty, once for each monitored channel the user was in
-//!   (`dronescan.cc` 521-531), unless the user is or was one of the module's spies. The delivery of a quit carries
+//!   (`dronescan.cc` 521-531), unless the user is or was one of the module's spies (GNUWorld's departing spy has no
+//!   channels left to check, see [`Dronescan::spam_quit`]). The delivery of a quit carries
 //!   the state after it, so the user, its channels and its operator status are read in the state of the module's
 //!   previous network delivery ([`History`]). The module subscribes to every event that changes those (joins, parts,
 //!   kicks, operator changes), so that state is the one just before the quit's update; only a part or kick in the
@@ -306,8 +307,10 @@ impl Dronescan {
 
     /// `session` quit with `reason`: a real quit (`hinted`; a netsplit or a refused kill is none, and GNUWorld posts
     /// no `EVT_QUIT` for them, msg_S.cc 95) is checked for each monitored channel the user was in just before it,
-    /// unless the user is or was a spy (GNUWorld meant to skip a spy's quit, `dronescan.cc` 524, but retires the spy
-    /// first, 516-518, so its check never holds).
+    /// unless the user is or was a spy. GNUWorld scores nothing for a spy either way: `xServer::DetachClient`
+    /// (`server.cc` 2763) calls `Network->removeClient`, which clears the client's channels (`Network.cc` 333-362),
+    /// before `postQuit` (`server.cc` 2777), so `dronescan.cc` 521-531 sees no channel; the `isSpyClient` test at 524
+    /// is moot.
     pub(crate) fn spam_quit(&mut self, ctx: &Ctx, session: SessionId, reason: &str, hinted: bool) {
         if !hinted
             || reason.is_empty()

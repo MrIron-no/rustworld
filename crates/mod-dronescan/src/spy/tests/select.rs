@@ -114,6 +114,8 @@ fn the_channels_join_rules_hold_unless_forcejoin() {
         refused
     );
     assert_eq!(blocked(&mut t, &|c| c.modes.limit = Some(2)).0, Some(1));
+    // +Z is no GNUWorld check (dc:3875-3884): left to the network.
+    assert_eq!(blocked(&mut t, &|c| c.modes.tls_only = true).0, Some(1));
     // In it already (the spy clients channel, say): no refusal.
     t.net = base().build();
     add_user(&mut t.net, session(1), "spyone");

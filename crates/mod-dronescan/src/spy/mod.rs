@@ -173,7 +173,8 @@ pub struct Spies {
     pub(crate) live: BTreeMap<i32, Live>,
     /// Spies quitting, by session.
     pub(crate) leaving: BTreeMap<SessionId, Leaving>,
-    /// Sessions of spies gone whose quit the network has not reported yet (their quits are not checked for spam).
+    /// Sessions of spies the pool reported gone while still in the state, whose quit the network has not reported yet
+    /// (their quits are not checked for spam). The core reports the quit first, so this is rarely used.
     pub(crate) former: BTreeSet<SessionId>,
     /// Each channel's primary spy.
     pub(crate) active: BTreeMap<String, i32>,
@@ -202,6 +203,15 @@ pub struct Spies {
     pub(crate) diagnostic: String,
     /// The module's timer for the earliest due join or quit: its id and when it fires (unix ms).
     pub(crate) timer: Option<(u64, u64)>,
+    /// When each spy was put in each channel it covers (unix ms): one still not among the members a grace period
+    /// later is taken for missing ([`channels::JOIN_GRACE_MS`]).
+    pub(crate) joined: BTreeMap<(i32, String), u64>,
+    /// Quits the core did not take, by session, with their reasons: asked again by the minute's sweep.
+    pub(crate) quit_retry: BTreeMap<SessionId, String>,
+    /// Spies to introduce again after leaving the network unasked, and when (unix ms).
+    pub(crate) returns: BTreeMap<i32, u64>,
+    /// Each spy's last unasked leaving: the delay its return took (seconds) and when it left (unix seconds).
+    pub(crate) kills: BTreeMap<i32, (u64, i64)>,
     /// What is to be done.
     out: Vec<Effect>,
 }
@@ -229,6 +239,10 @@ impl Spies {
             burst_pending: false,
             diagnostic: String::new(),
             timer: None,
+            joined: BTreeMap::new(),
+            quit_retry: BTreeMap::new(),
+            returns: BTreeMap::new(),
+            kills: BTreeMap::new(),
             out: Vec::new(),
         }
     }
@@ -275,7 +289,7 @@ impl Spies {
     }
 
     /// Whether `session` is or was a spy whose quit has not been reported: its quit is not checked for spam (GNUWorld
-    /// meant to skip spies' quits, `dronescan.cc` 524).
+    /// scores none, its departing client having no channels left, `server.cc` 2763-2777, `Network.cc` 333-362).
     pub fn was_spy(&self, session: SessionId) -> bool {
         self.owns(session) || self.former.contains(&session)
     }
@@ -318,17 +332,16 @@ impl Spies {
         status
     }
 
-    /// When the earliest pending join or personal quit is due (unix ms).
+    /// When the earliest pending join, personal quit or return is due (unix ms).
     pub fn next_due(&self) -> Option<u64> {
-        let join = self.joins.iter().map(|j| j.due_ms).min();
-        let quit = self.quits.values().copied().min();
-        match (join, quit) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let join = self.joins.iter().map(|j| j.due_ms);
+        let quit = self.quits.values().copied();
+        let back = self.returns.values().copied();
+        join.chain(quit).chain(back).min()
     }
 
-    /// Runs what is due: the joins (GNUWorld's join timers, `dronescan.cc` 4052-4061), then the personal quits.
+    /// Runs what is due: the joins (GNUWorld's join timers, `dronescan.cc` 4052-4061), the personal quits, then the
+    /// returns of spies that left unasked.
     pub fn tick(&mut self, w: &World<'_>) {
         let (due, later): (Vec<PendingJoin>, Vec<PendingJoin>) = std::mem::take(&mut self.joins)
             .into_iter()
@@ -347,6 +360,37 @@ impl Spies {
             self.quits.remove(&id);
             self.personal_quit(w, id);
         }
+        let back: Vec<i32> = self
+            .returns
+            .iter()
+            .filter(|(_, due)| **due <= w.now_ms)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in back {
+            self.returns.remove(&id);
+            if let Some(spy) = w.spy(id).cloned() {
+                self.introduce(w, &spy, false, 0);
+            }
+        }
+    }
+
+    /// The minute's sweep (GNUWorld's `checkSecondSpyJoins` and `checkMissingSpyJoins`, `dronescan.cc` 1157-1169):
+    /// spies recorded in channels they are not in are dropped, refused quits asked again, then the second spies and
+    /// the channels without a primary.
+    pub fn sweep(&mut self, w: &World<'_>) {
+        self.drop_absent(w);
+        let retry: Vec<(SessionId, String)> =
+            std::mem::take(&mut self.quit_retry).into_iter().collect();
+        for (session, reason) in retry {
+            self.emit(Effect::Quit { session, reason });
+        }
+        self.check_second_joins(w);
+        self.check_missing_joins(w);
+    }
+
+    /// The core did not take the quit of `session`: it is asked again by the next sweep.
+    pub fn quit_failed(&mut self, session: SessionId, reason: String) {
+        self.quit_retry.insert(session, reason);
     }
 }
 

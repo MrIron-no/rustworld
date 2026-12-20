@@ -207,6 +207,16 @@ impl Fixture {
         self.module.handle(&self.ctx, d).await.unwrap();
     }
 
+    /// Delivers the directed `event` with the state `snapshot`.
+    pub(crate) async fn deliver_on(&mut self, event: NetEvent, snapshot: &Arc<State>) {
+        let d = Delivery {
+            event,
+            snapshot: Arc::clone(snapshot),
+            seq: None,
+        };
+        self.module.handle(&self.ctx, d).await.unwrap();
+    }
+
     /// Delivers `event` with the state `snapshot` numbered `seq`, as a network event.
     pub(crate) async fn deliver_at(&mut self, event: NetEvent, snapshot: &Arc<State>, seq: u64) {
         let d = Delivery {

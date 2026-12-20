@@ -222,31 +222,46 @@ async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
     );
 }
 
-/// dc:516-531: a spy's quit is not checked for spam, even after the pool reported it gone; another user's is.
+/// dc:516-531 (server.cc 2763-2777, Network.cc 333-362: a departing spy has no channels left, so GNUWorld scores
+/// nothing): a spy's quit is not checked for spam; another user's is. The core reports the quit before the pool's
+/// `Gone` (actor/mesh.rs); the other order is covered too, and leaves nothing behind either way.
 #[tokio::test]
 async fn a_spys_quit_is_not_checked() {
     let Some(mut f) = fixture("a_spys_quit_is_not_checked", "").await else {
         return;
     };
     run_rule(&mut f, "SPAM EVENT SET buy target quit").await;
-    // The quit is read in the state of the previous network delivery.
-    let net = std::sync::Arc::new(spy_net());
-    f.deliver_at(NetEvent::Resync, &net, 1).await;
-    f.deliver(NetEvent::PoolUser(PoolEvent::Gone {
-        session: SPY,
-        tag: 1,
-        reason: GoneReason::Killed,
-    }))
-    .await;
     let quit = |session| NetEvent::UserQuit {
         session,
         nick: "x".to_owned(),
         reason: "buy".to_owned(),
         hinted: true,
     };
-    f.deliver_at(quit(SPY), &net, 2).await;
+    let gone = |session| {
+        NetEvent::PoolUser(PoolEvent::Gone {
+            session,
+            tag: 1,
+            reason: GoneReason::Killed,
+        })
+    };
+    // The quit is read in the state of the previous network delivery.
+    let before = std::sync::Arc::new(spy_net());
+    let mut after = spy_net();
+    after.users.remove(&SPY);
+    let after = std::sync::Arc::new(after);
+    f.deliver_at(NetEvent::Resync, &before, 1).await;
+    // The real order: the quit, then Gone in a state without the spy.
+    f.deliver_at(quit(SPY), &after, 2).await;
     assert!(reports(&mut f).await.is_empty());
-    f.deliver_at(quit(SessionId(4)), &net, 3).await;
+    f.deliver_on(gone(SPY), &after).await;
+    assert!(f.module_mut().spies.former.is_empty());
+    // The other order: Gone while the state still has the spy, then the quit.
+    f.deliver_at(NetEvent::Resync, &before, 3).await;
+    f.deliver_on(gone(SECOND), &before).await;
+    f.deliver_at(quit(SECOND), &after, 4).await;
+    assert!(reports(&mut f).await.is_empty());
+    assert!(f.module_mut().spies.former.is_empty());
+    f.deliver_at(quit(SessionId(4)), &after, 5).await;
     assert_eq!(reports(&mut f).await.len(), 1);
 }
 
@@ -279,8 +294,8 @@ async fn a_kick_of_a_spy_is_reported() {
     assert!(f.console().await.is_empty());
 }
 
-/// dc:508-518, 4160-4190: a spy killed is retired and replaced: its second spy takes over and it is introduced again
-/// (refused here by the test host, which has no link).
+/// dc:508-518, 4160-4190: a spy killed is retired and replaced: its second spy takes over, and it comes back after
+/// the backoff (10 seconds the first time).
 #[tokio::test]
 async fn a_killed_spy_is_replaced() {
     let Some(mut f) = fixture("a_killed_spy_is_replaced", "").await else {
@@ -295,12 +310,8 @@ async fn a_killed_spy_is_replaced() {
     let spies = &f.module_mut().spies;
     assert!(!spies.live.contains_key(&1));
     assert_eq!(spies.active["#spam"], 2);
-    let (_, log) = f.take_logs();
-    assert!(
-        log.iter()
-            .any(|l| l.starts_with("spy client 1 (spyone") && l.contains("not introduced")),
-        "{log:?}"
-    );
+    assert!(spies.returns.contains_key(&1));
+    assert!(spies.timer.is_some());
 }
 
 /// dc:4052-4061: the spies' timer runs the due joins (spyone is in `#spam` already: no join is sent, it is recorded).

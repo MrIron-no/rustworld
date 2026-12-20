@@ -4,7 +4,8 @@
 //! The channel's dedicated spies come first, from a random place in their list so several share the load; when none
 //! of them will do, the general pool: every spy no channel has dedicated. In each list a candidate is eligible when it
 //! is enabled, on the network and not cooling down for the channel, and (unless `forcejoin`) the channel's join rules
-//! let it in ([`join_allowed`]; GNUWorld's `+i`, `+k`, full `+l`, `+r` without an account and ban checks). An idle
+//! let it in ([`join_allowed`] for GNUWorld's `+i`, `+k`, full `+l`, `+r` without an account and ban checks,
+//! `dronescan.cc` 3875-3884; its `+Z` refusal is left to the network, as GNUWorld has no such check). An idle
 //! spy is taken at once; otherwise the least loaded, unless only an idle one will do (a second spy).
 
 use std::collections::BTreeSet;
@@ -90,7 +91,7 @@ impl Spies {
             if !want.forcejoin
                 && let (Some(channel), Some(user)) = (channel, w.net.users.get(&live.session))
                 && let Err(refusal) = join_allowed(channel, user, Some(&hidden_host))
-                && refusal != JoinRefusal::AlreadyMember
+                && !matches!(refusal, JoinRefusal::AlreadyMember | JoinRefusal::TlsOnly)
             {
                 tally.mode_or_ban += 1;
                 continue;
