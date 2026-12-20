@@ -138,6 +138,8 @@ pub struct Dronescan {
     /// Whether the next `Ready` resolves the users `dronescan-import` left pending ([`pending`]): set at load, and by
     /// a REHASH while the network is not up.
     pending_users_due: bool,
+    /// The resolution of the pending users: its lookups in flight ([`pending`]).
+    pending: pending::Resolver,
 }
 
 impl Dronescan {
@@ -168,6 +170,7 @@ impl Dronescan {
             restored: None,
             skip_active_once: false,
             pending_users_due: true,
+            pending: pending::Resolver::default(),
         }
     }
 }
@@ -279,6 +282,9 @@ impl Module for Dronescan {
         Box::pin(async move {
             self.history.observe(d.seq, &d.snapshot);
             self.spam_tick(ctx);
+            if self.pending.wants_timer() {
+                self.pending.arm(ctx, &self.config);
+            }
             match &d.event {
                 NetEvent::Message(msg) => {
                     // GNUWorld checks a text for spam before it is read as a command (dronescan.cc 593, 426).
@@ -341,7 +347,8 @@ impl Module for Dronescan {
                     if std::mem::take(&mut self.pending_users_due)
                         && let Some(store) = self.store.as_mut()
                     {
-                        pending::resolve(ctx, &self.config, store, &d.snapshot).await;
+                        let net = &d.snapshot;
+                        self.pending.start(ctx, &self.config, store, net).await;
                     }
                 }
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),
@@ -388,6 +395,12 @@ impl Module for Dronescan {
                 }
                 NetEvent::Timer { id } if self.spy_sweep_timer == Some(*id) => {
                     self.on_spy_sweep(ctx, &d.snapshot);
+                }
+                NetEvent::Timer { id } if self.pending.timer == Some(*id) => {
+                    if let Some(store) = self.store.as_mut() {
+                        let net = &d.snapshot;
+                        self.pending.on_timer(ctx, &self.config, store, net).await;
+                    }
                 }
                 _ => {}
             }

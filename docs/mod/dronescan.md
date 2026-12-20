@@ -633,6 +633,10 @@ while the network is up, else at the next `Ready`). For each, in account order:
 - else [`ctx.account_id`](../modules.md#account-ids) asks the policy backend, then the channel service (`XQUERY
   ISUSER`) when `[member] channel_service` is set (the grant's `account.lookup` and `query.xquery`).
 
+The lookups never hold up the module: each runs in a task of its own (at most the core's 30 seconds), and every
+second the module applies the answers that have come in, while it goes on handling the network and commands. A
+REHASH during a resolution starts another only once it has ended; an unload or reload drops the lookups still out.
+
 Found, the user is added with that ID, its level and GNUWorld's fields, and the addition is audited (`IMPORTUSER
 <account> <level> <id>`, by the pseudo-user). Not found, or nothing could answer, the user is not added. An account
 that is a user already (added by ADDUSER meanwhile) is left as it is. Either way the pending row is dropped, and the

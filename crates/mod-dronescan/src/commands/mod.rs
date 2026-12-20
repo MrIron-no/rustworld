@@ -276,6 +276,8 @@ pub struct CommandCtx<'c> {
     pub clock: Clock,
     /// Whether the next `Ready` resolves the pending imported users (REHASH sets it while the network is not up).
     pub pending_users_due: &'c mut bool,
+    /// The resolution of the pending imported users.
+    pub(crate) pending: &'c mut crate::pending::Resolver,
 }
 
 impl CommandCtx<'_> {
@@ -330,6 +332,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         spam_clock,
         spies,
         pending_users_due,
+        pending,
         ..
     } = module;
     let Some(store) = store.as_mut() else {
@@ -404,6 +407,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         spies,
         clock: *spam_clock,
         pending_users_due,
+        pending,
     };
     let lines = (command.handler)(&mut cx).await;
     crate::metrics::command(ctx, command.name, "ok");

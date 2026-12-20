@@ -37,6 +37,19 @@ async fn import_lines(f: &mut Fixture) -> Vec<String> {
         .collect()
 }
 
+/// Lets the lookup tasks run and delivers the poll timer until no lookup is outstanding (at most about 5 s).
+async fn settle(f: &mut Fixture) {
+    for _ in 0..500 {
+        if !f.module.pending.running() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let id = f.module.pending.timer.unwrap();
+        f.deliver(NetEvent::Timer { id }).await;
+    }
+    panic!("the lookups did not settle");
+}
+
 /// The policy backend answers `name` with `found` (its ID, else no such account), and anything else unavailable.
 fn backend(f: &Fixture, name: &'static str, found: Option<u64>) {
     f.log.answer_with(move |a| match a {
@@ -76,6 +89,8 @@ async fn a_pending_user_logged_in_now_is_added_with_its_id() {
         ["[I] [Import] Added hank at level 500 with account ID 8 (logged in now)."]
     );
     assert!(f.log.take_asks().await.is_empty());
+    // Nothing outstanding: no poll timer.
+    assert!(!f.module.pending.running() && f.module.pending.timer.is_none());
     let (audit, log) = f.take_logs();
     assert_eq!(audit.len(), 1, "{audit:?}");
     assert_eq!(audit[0]["command"], "IMPORTUSER");
@@ -102,6 +117,7 @@ async fn a_pending_user_is_added_with_the_looked_up_id() {
     backend(&f, "zed", Some(77));
     pend(&f, "zed", 750).await;
     f.deliver(NetEvent::Ready).await;
+    settle(&mut f).await;
     let zed = f.store().snapshot().user("zed").unwrap().clone();
     assert_eq!((zed.account_id, zed.access), (77, 750));
     assert!(pending(&f).await.is_empty());
@@ -127,6 +143,7 @@ async fn a_pending_user_with_no_account_is_dropped() {
     backend(&f, "zed", None);
     pend(&f, "zed", 750).await;
     f.deliver(NetEvent::Ready).await;
+    settle(&mut f).await;
     assert!(f.store().snapshot().user("zed").is_none());
     assert!(pending(&f).await.is_empty());
     let line = "[Import] Did not add zed (level 750): no such account.";
@@ -145,6 +162,7 @@ async fn a_pending_user_nobody_can_answer_for_is_dropped() {
     };
     pend(&f, "zed", 300).await;
     f.deliver(NetEvent::Ready).await;
+    settle(&mut f).await;
     assert!(f.store().snapshot().user("zed").is_none());
     assert!(pending(&f).await.is_empty());
     let lines = import_lines(&mut f).await;
@@ -238,4 +256,81 @@ async fn a_rehash_before_the_first_ready_leaves_them_to_it() {
     f.deliver(NetEvent::Ready).await;
     assert!(pending(&f).await.is_empty());
     assert!(f.store().snapshot().user("hank").is_some());
+}
+
+/// A lookup that never answers holds nothing up: `Ready` returns at once, the module keeps answering commands, and
+/// each poll finds nothing and polls again.
+#[tokio::test]
+async fn a_lookup_that_never_answers_does_not_stall_the_module() {
+    let Some(mut f) = Fixture::new("a_lookup_that_never_answers_does_not_stall_the_module").await
+    else {
+        return;
+    };
+    // Asked, never answered (until the core's 30 seconds).
+    f.log.answer_with(|_| Vec::new());
+    pend(&f, "zed", 300).await;
+    pend(&f, "hank", 500).await;
+    let ready = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.deliver(NetEvent::Ready),
+    );
+    assert!(ready.await.is_ok(), "Ready waited for the lookup");
+    // hank, logged in now, is added at once; zed waits for its lookup.
+    assert!(f.store().snapshot().user("hank").is_some());
+    assert_eq!(f.module.pending.waiting(), ["zed"]);
+    assert_eq!(pending(&f).await, ["zed"]);
+    assert_eq!(
+        f.send(1, "ACCESS bob").await[0],
+        "Username : bob        Access:  750"
+    );
+    for _ in 0..3 {
+        let id = f.module.pending.timer.unwrap();
+        f.deliver(NetEvent::Timer { id }).await;
+        assert_ne!(f.module.pending.timer, Some(id), "polls again");
+    }
+    assert_eq!(f.module.pending.waiting(), ["zed"]);
+    assert_eq!(
+        f.log.take_asks().await,
+        [Action::AccountLookup { name: "zed".into() }]
+    );
+}
+
+/// A REHASH while lookups are outstanding starts no second resolution: it runs once the first has ended. A result of
+/// an earlier resolution is dropped.
+#[tokio::test]
+async fn a_rehash_during_a_resolution_waits_for_it() {
+    let Some(mut f) = Fixture::new("a_rehash_during_a_resolution_waits_for_it").await else {
+        return;
+    };
+    f.log.answer_with(|_| Vec::new());
+    pend(&f, "zed", 300).await;
+    f.deliver(NetEvent::Ready).await;
+    assert_eq!(f.module.pending.waiting(), ["zed"]);
+    pend(&f, "hank", 500).await;
+    f.send(1, "REHASH").await;
+    // No second resolution: hank waits, zed is not asked again.
+    assert_eq!(pending(&f).await, ["hank", "zed"]);
+    assert_eq!(
+        f.log.take_asks().await,
+        [Action::AccountLookup { name: "zed".into() }]
+    );
+    // A stale result is dropped; the current one is applied, then the resolution the REHASH asked for runs.
+    f.module.pending.send_result(true, "zed", Ok(55));
+    f.module
+        .pending
+        .send_result(false, "zed", Err(rustworld_core::LookupError::NotFound));
+    let id = f.module.pending.timer.unwrap();
+    f.deliver(NetEvent::Timer { id }).await;
+    assert!(f.store().snapshot().user("zed").is_none());
+    assert_eq!(f.store().snapshot().user("hank").unwrap().account_id, 8);
+    assert!(pending(&f).await.is_empty());
+    assert!(!f.module.pending.running());
+    assert_eq!(
+        import_lines(&mut f).await,
+        [
+            "[W] [Import] Did not add zed (level 300): no such account.",
+            "[I] [Import] Added hank at level 500 with account ID 8 (logged in now).",
+        ]
+    );
+    assert!(f.log.take_asks().await.is_empty());
 }

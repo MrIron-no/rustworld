@@ -48,7 +48,14 @@ Rules:
   - MODUSER only below the caller;
   - periodic recalibration;
   - `fancy-regex`;
-  - the lag exclusion dropped.
+  - the lag exclusion dropped;
+  - the user's decisions of 2026-12-20 (ledger "User decisions (2026-12-20)"): imported users without an account ID
+    are pending, and the module adds each with the ID of a client logged in to the account or from the account
+    lookup (the policy backend, then the channel service), or drops it when neither has one (I1, I9; `--account-id`
+    kept as a manual override); SPAM EVENT, RULE and ACTION SET name with no value refused (P57); the spy kill
+    backoff (Y16, Y44); the fixed GNUWorld bugs kept fixed (P13, P15a, P23, P36, P48, P63, Y12); `points_per`
+    limited to CLIENT and IP (P26); the spam scores and repeat tracking carried across a hot upgrade (H4). A rule
+    threshold of 0 or less stays as GNUWorld's (S21, P25: same, not a deviation).
 - A **mismatch** blocks the phase.
 
 ## 2. Per phase: build, then an independent audit
