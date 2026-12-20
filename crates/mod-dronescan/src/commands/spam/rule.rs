@@ -3,8 +3,8 @@
 
 use super::rule_links::{self, Linked};
 use super::{
-    READ, WRITE, action_name, denied, event_name, find_action, find_rule, log_failure, lower,
-    relink, truthy, upper, yes_no,
+    READ, Touched, WRITE, action_name, denied, event_name, find_action, find_rule, log_failure,
+    lower, relink, relink_touching, truthy, upper, yes_no,
 };
 use crate::cnum::atoi_i32;
 use crate::commands::{CommandCtx, Reply};
@@ -323,7 +323,7 @@ async fn add(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
             }
         }
     }
-    relink(cx);
+    relink_touching(cx, Touched::Rule(rule.id));
     out.push(format!(
         "Spam rule '{}' added with ID {}.",
         rule.name, rule.id
@@ -412,6 +412,6 @@ async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
         };
         return vec![format!("Failed to update rule {id}{dup}.")];
     }
-    relink(cx);
+    relink_touching(cx, Touched::Rule(id));
     vec![format!("Rule {id}: {field} set to '{value}'.")]
 }

@@ -290,3 +290,40 @@ async fn chan_spy_verbs_wait_for_phase_6() {
         );
     }
 }
+
+/// A deviation (proposed, ledger P58): CHAN ADD and SET refuse a name that does not start with `#` or holds a space,
+/// a comma or a control character, where GNUWorld takes any word (and a quoted one would reach the protocol).
+#[tokio::test]
+async fn chan_add_and_set_refuse_names_that_are_no_channel() {
+    let Some(mut f) = spam_fixture("chan_add_and_set_refuse_names_that_are_no_channel").await
+    else {
+        return;
+    };
+    for name in [
+        "watch",
+        r##""#a b""##,
+        "#a,#b",
+        "\"#a\u{7}\"",
+        "\"#a\u{7f}\"",
+    ] {
+        for line in [
+            format!("SPAM CHAN ADD {name}"),
+            format!("SPAM CHAN SET {name} enabled 1"),
+        ] {
+            assert_eq!(
+                f.send(1, &line).await,
+                ["Invalid channel name."],
+                "{line:?}"
+            );
+        }
+    }
+    assert!(f.store().spam().monitored.is_empty());
+    assert!(f.sent().is_empty());
+    assert_eq!(
+        f.send(1, "SPAM CHAN ADD #ok").await,
+        [
+            "Warning: no available spy client for #ok.",
+            "Monitored channel '#ok' added with ID 1."
+        ]
+    );
+}

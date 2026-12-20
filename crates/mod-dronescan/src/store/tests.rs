@@ -208,3 +208,63 @@ async fn the_spam_tables_exist_with_their_checks() {
             .unwrap_err();
     assert!(matches!(StoreError::from(e), StoreError::Exists(_)));
 }
+
+/// Migration 0002 on a database 0001 made: rows its CHECKs allowed are read back unchanged, and the values GNUWorld's
+/// commands store (a delay of -3, a duration of 0) are taken afterwards.
+#[tokio::test]
+async fn migration_0002_keeps_the_rows_0001_allowed() {
+    let Some(db) = crate::tests::test_database("migration_0002_keeps_the_rows_0001_allowed").await
+    else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
+    let first: &'static sqlx::migrate::Migrator = Box::leak(Box::new(sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(crate::MIGRATOR.migrations[..1].to_vec()),
+        ..crate::MIGRATOR
+    }));
+    assert_eq!(first.migrations[0].version, 1);
+    rustworld_db::migrate::run_embedded(&pool, first, crate::SCHEMA)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO dronescan.spam_events (id, name, event_type, param, max_occurrence) VALUES (1, 'e', 'TEXT', 'x', 3);\
+         INSERT INTO dronescan.spam_rules (id, name) VALUES (1, 'r');\
+         INSERT INTO dronescan.spam_actions (id, name, action_type, duration) VALUES (1, 'g', 'GLINE', 3600);\
+         INSERT INTO dronescan.spam_rule_actions (id, rule_id, action_id, action_type, action_duration_override) \
+             VALUES (1, 1, 1, 'GLINE', 60);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // 0001 refuses what GNUWorld stores.
+    assert!(
+        sqlx::query("UPDATE dronescan.spam_actions SET delay = -3")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
+        .await
+        .unwrap();
+    let store = Store::open(pool.clone()).await.unwrap();
+    let t = store.spam();
+    assert_eq!(t.events[0].max_occurrence, Some(3));
+    assert_eq!(t.actions[0].duration, Some(3600));
+    assert_eq!(t.rule_actions[0].action_duration_override, Some(60));
+    sqlx::raw_sql(
+        "UPDATE dronescan.spam_actions SET delay = -3, duration = 0;\
+         UPDATE dronescan.spam_events SET point_expiry = -1, repeat_min_count = 0, max_occurrence = 0;\
+         UPDATE dronescan.spam_rule_actions SET action_duration_override = 0;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // A negative max_occurrence or duration is still refused: the commands write those as NULL.
+    for q in [
+        "UPDATE dronescan.spam_events SET max_occurrence = -1",
+        "UPDATE dronescan.spam_actions SET duration = -1",
+        "UPDATE dronescan.spam_rule_actions SET action_duration_override = -1",
+    ] {
+        assert!(sqlx::query(q).execute(&pool).await.is_err(), "{q}");
+    }
+}

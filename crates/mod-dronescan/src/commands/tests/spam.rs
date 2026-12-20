@@ -328,3 +328,97 @@ async fn a_write_keeps_the_repeats_and_rehash_forgets_them() {
     );
     assert!(dave_says(&mut f, "again").await.is_empty());
 }
+
+/// A write logs the warnings for what it touched only: a threshold of 0 or less on the rule written, a pattern that
+/// does not compile in the event written. The full sweep is the load's and REHASH's.
+#[tokio::test]
+async fn a_write_warns_only_about_what_it_touched() {
+    let Some(mut f) = spam_fixture("a_write_warns_only_about_what_it_touched").await else {
+        return;
+    };
+    let warnings = |f: &Fixture| -> Vec<String> {
+        f.take_logs()
+            .1
+            .into_iter()
+            .filter(|l| l.starts_with("spam "))
+            .collect()
+    };
+    sqlx::raw_sql(
+        "INSERT INTO dronescan.spam_events (name, event_type, param, target) VALUES ('bad', 'TEXT', 'a(', 1)",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    run(&mut f, &["SPAM RULE ADD zero 0"]).await;
+    assert_eq!(
+        warnings(&f),
+        [
+            "spam rule zero has threshold 0: it fires on every text in its scope, whether anything matched or not"
+        ]
+    );
+    run(&mut f, &["REHASH"]).await;
+    assert_eq!(warnings(&f).len(), 2, "the sweep warns about both");
+    run(&mut f, &["SPAM ACTION ADD k KILL", "SPAM RULE ADD one 1"]).await;
+    assert!(warnings(&f).is_empty());
+    run(&mut f, &["SPAM EVENT SET bad points 2"]).await;
+    let w = warnings(&f);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(
+        w[0].starts_with("spam event bad: param does not compile"),
+        "{w:?}"
+    );
+    run(&mut f, &["SPAM RULE SET zero threshold 1"]).await;
+    assert!(warnings(&f).is_empty());
+}
+
+/// Ledger P51 (plan decision 6): `modified_by` holds the account of who last wrote the row, where GNUWorld's commands
+/// write NULL (`setModifiedBy(0)`, e.g. SC 591, 737).
+#[tokio::test]
+async fn modified_by_holds_the_writers_account() {
+    let Some(mut f) = spam_fixture("modified_by_holds_the_writers_account").await else {
+        return;
+    };
+    run(
+        &mut f,
+        &[
+            "SPAM EVENT ADD e TEXT chan x 1 60",
+            "SPAM RULE ADD r 5",
+            "SPAM ACTION ADD a KILL",
+            "SPAM EXCLUSION ADD NICK x*",
+            "SPAM CHAN ADD #c",
+        ],
+    )
+    .await;
+    let by = |f: &Fixture| {
+        let pool = f.pool.clone();
+        async move {
+            let mut out = Vec::new();
+            for table in [
+                "spam_events",
+                "spam_rules",
+                "spam_actions",
+                "spam_exclusions",
+                "monitored_channels",
+            ] {
+                let (who,): (Option<String>,) =
+                    sqlx::query_as(&format!("SELECT modified_by FROM dronescan.{table}"))
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                out.push(who.unwrap_or_default());
+            }
+            out
+        }
+    };
+    assert_eq!(by(&f).await, ["alice"; 5]);
+    for line in [
+        "SPAM EVENT SET e points 2",
+        "SPAM RULE SET r threshold 2",
+        "SPAM ACTION SET a delay 2",
+        "SPAM EXCLUSION SET 1 value y*",
+        "SPAM CHAN SET #c forcejoin 1",
+    ] {
+        assert_eq!(f.send(2, line).await.len(), 1, "{line}");
+    }
+    assert_eq!(by(&f).await, ["bob"; 5]);
+}

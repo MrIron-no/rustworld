@@ -44,6 +44,17 @@ pub(super) async fn handle(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     }
 }
 
+/// Whether `name` can be a channel's: `#` first, and no space, comma or control character (a deviation, proposed:
+/// GNUWorld takes any word, and a quoted one with a space or comma would reach the protocol).
+fn channel_name(name: &str) -> bool {
+    name.starts_with('#') && !name.chars().any(|c| c == ' ' || c == ',' || c.is_control())
+}
+
+/// The reply refusing a name that is no channel's.
+fn invalid_name() -> Reply {
+    vec!["Invalid channel name.".to_owned()]
+}
+
 /// The monitored channels by lower-case name (GNUWorld's `monitoredChannelsMap`), a later row replacing an earlier
 /// one of the same name.
 fn monitored(cx: &CommandCtx<'_>) -> BTreeMap<String, MonitoredChannel> {
@@ -147,6 +158,9 @@ async fn add(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
             "Usage: SPAM CHAN ADD <#channel> [forcejoin 0|1] [joinasservice 0|1]".to_owned(),
         ];
     };
+    if !channel_name(name) {
+        return invalid_name();
+    }
     let name = lower(name);
     if find(cx, &name).is_some() {
         return vec![format!("Channel '{name}' is already monitored.")];
@@ -202,6 +216,9 @@ async fn del(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
 async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     if st.len() < 5 {
         return vec!["Usage: SPAM CHAN SET <#channel> <field> <value>".to_owned()];
+    }
+    if !channel_name(&st[3]) {
+        return invalid_name();
     }
     let Some(mut c) = find(cx, &st[3]) else {
         return vec![format!("Channel '{}' is not monitored.", st[3])];

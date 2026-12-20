@@ -103,10 +103,42 @@ pub(super) fn denied(cx: &CommandCtx<'_>, level: i32) -> Option<Reply> {
     (cx.user.access < level).then(|| vec!["Access denied.".to_owned()])
 }
 
+/// What a write touched, for the warnings it logs (the full sweep is left to the load and REHASH).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Touched {
+    /// Nothing that warns.
+    Nothing,
+    /// The event with this id: a pattern of it that does not compile.
+    Event(i32),
+    /// The rule with this id: a threshold of 0 or less.
+    Rule(i32),
+}
+
 /// After a write: the engine's graph rebuilt from the store's cache, keeping its scores and repeats.
 pub(super) fn relink(cx: &mut CommandCtx<'_>) {
+    relink_touching(cx, Touched::Nothing);
+}
+
+/// [`relink`], logging the warnings for what the write touched only.
+pub(super) fn relink_touching(cx: &mut CommandCtx<'_>, touched: Touched) {
     let bad = cx.spam.relink(cx.store.spam());
-    crate::spam::wire::log_load_warnings(cx.ctx, cx.spam, &bad);
+    match touched {
+        Touched::Nothing => {}
+        Touched::Event(id) => {
+            if let Some(node) = cx.spam.graph.events.get(&id) {
+                for b in bad.iter().filter(|b| b.event == node.event.name) {
+                    crate::spam::wire::warn_bad_pattern(cx.ctx, b);
+                }
+            }
+        }
+        Touched::Rule(id) => {
+            if let Some(node) = cx.spam.graph.rules.get(&id)
+                && node.rule.threshold <= 0
+            {
+                crate::spam::wire::warn_threshold(cx.ctx, &node.rule.name, node.rule.threshold);
+            }
+        }
+    }
 }
 
 /// Logs a failed store write of `what`.

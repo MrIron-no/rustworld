@@ -137,18 +137,28 @@ pub fn ctcp_text(text: &str) -> Option<&str> {
 /// threshold is 0 or less (they fire on every text in scope, as in GNUWorld).
 pub fn log_load_warnings(ctx: &Ctx, spam: &super::Spam, bad: &[BadPattern]) {
     for b in bad {
-        let text = format!(
-            "spam event {}: {} does not compile and matches nothing: {}",
-            b.event, b.field, b.error
-        );
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        warn_bad_pattern(ctx, b);
     }
     for (name, threshold) in spam.non_positive_thresholds() {
-        let text = format!(
-            "spam rule {name} has threshold {threshold}: it fires on every text in its scope, whether anything matched or not"
-        );
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        warn_threshold(ctx, name, threshold);
     }
+}
+
+/// Logs that a pattern does not compile (decision 1).
+pub fn warn_bad_pattern(ctx: &Ctx, b: &BadPattern) {
+    let text = format!(
+        "spam event {}: {} does not compile and matches nothing: {}",
+        b.event, b.field, b.error
+    );
+    ctx.log_event(tracing::Level::WARN, None, &text);
+}
+
+/// Logs that the rule `name` has a threshold of 0 or less.
+pub fn warn_threshold(ctx: &Ctx, name: &str, threshold: i32) {
+    let text = format!(
+        "spam rule {name} has threshold {threshold}: it fires on every text in its scope, whether anything matched or not"
+    );
+    ctx.log_event(tracing::Level::WARN, None, &text);
 }
 
 impl Dronescan {
