@@ -268,3 +268,72 @@ async fn migration_0002_keeps_the_rows_0001_allowed() {
         assert!(sqlx::query(q).execute(&pool).await.is_err(), "{q}");
     }
 }
+
+/// Migration 0004: the database refuses what GNUWorld's `varchar(n)` columns refuse (ledger P54), in characters, and
+/// takes a value at the limit; a row written before the migration stays readable.
+#[tokio::test]
+async fn migration_0004_limits_the_columns_as_gnuworlds() {
+    let Some(db) =
+        crate::tests::test_database("migration_0004_limits_the_columns_as_gnuworlds").await
+    else {
+        return;
+    };
+    let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
+    let before: &'static sqlx::migrate::Migrator = Box::leak(Box::new(sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(crate::MIGRATOR.migrations[..3].to_vec()),
+        ..crate::MIGRATOR
+    }));
+    rustworld_db::migrate::run_embedded(&pool, before, crate::SCHEMA)
+        .await
+        .unwrap();
+    let long = "x".repeat(101);
+    sqlx::query("INSERT INTO dronescan.spam_events (name, event_type) VALUES ($1, 'TEXT')")
+        .bind(&long)
+        .execute(&pool)
+        .await
+        .unwrap();
+    rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
+        .await
+        .unwrap();
+    let store = Store::open(pool.clone()).await.unwrap();
+    assert_eq!(store.spam().events[0].name, long);
+    let n = |c: char, k: usize| c.to_string().repeat(k);
+    let refused = [
+        (
+            "INSERT INTO dronescan.spam_events (name, event_type) VALUES ($1, 'TEXT')",
+            n('é', 101),
+        ),
+        (
+            "INSERT INTO dronescan.spam_rules (name) VALUES ($1)",
+            n('r', 101),
+        ),
+        (
+            "INSERT INTO dronescan.spam_actions (name, action_type) VALUES ($1, 'KILL')",
+            n('a', 101),
+        ),
+        (
+            "INSERT INTO dronescan.spam_exclusions (exclusion_type, value) VALUES ('NICK', $1)",
+            n('v', 201),
+        ),
+        (
+            "INSERT INTO dronescan.monitored_channels (name) VALUES ($1)",
+            n('#', 201),
+        ),
+        (
+            "INSERT INTO dronescan.spy_clients (nick, ident, host, ip, realname) VALUES ($1, 'i', 'h', 'ip', 'r')",
+            n('s', 31),
+        ),
+        (
+            "INSERT INTO dronescan.spy_clients (nick, ident, host, ip, realname, account) VALUES ('s', 'i', 'h', 'ip', 'r', $1)",
+            n('c', 21),
+        ),
+    ];
+    for (q, value) in &refused {
+        let e = sqlx::query(q).bind(value).execute(&pool).await.unwrap_err();
+        assert!(matches!(StoreError::from(e), StoreError::Invalid(_)), "{q}");
+    }
+    for (q, value) in refused {
+        let at: String = value.chars().skip(1).collect();
+        sqlx::query(q).bind(&at).execute(&pool).await.unwrap();
+    }
+}

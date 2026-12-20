@@ -10,6 +10,7 @@ mod spam_action;
 mod spam_chan;
 mod spam_event;
 mod spam_exclusion;
+mod spam_limits;
 mod spam_rule;
 mod spam_spy;
 mod users;

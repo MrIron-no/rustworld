@@ -65,6 +65,7 @@ fn put_after_channel(rows: &mut Vec<ChannelSpy>, row: ChannelSpy) {
 impl Store {
     /// Adds the spy client `spy` (its id is ignored), by `by`; the row as stored. A taken nick (any case) is `Exists`.
     pub async fn insert_spy(&mut self, spy: &SpyClient, by: &str) -> Result<SpyClient> {
+        super::limits::spy(spy)?;
         let row: SpyClient = sqlx::query_as(concat!(
             "INSERT INTO dronescan.spy_clients (nick, ident, host, ip, realname, account, account_id, modes, enabled, \
              created_by, modified_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING ",
@@ -89,6 +90,7 @@ impl Store {
     /// Writes `spy` whole over the row with its id, by `by` (GNUWorld's `sqlSpyClient::commit`). A taken nick is
     /// `Exists`.
     pub async fn update_spy(&mut self, spy: &SpyClient, by: &str) -> Result<()> {
+        super::limits::spy(spy)?;
         let row: SpyClient = sqlx::query_as(concat!(
             "UPDATE dronescan.spy_clients SET nick = $2, ident = $3, host = $4, ip = $5, realname = $6, account = $7, \
              account_id = $8, modes = $9, enabled = $10, modified_by = $11, modified_at = now() WHERE id = $1 \

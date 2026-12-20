@@ -40,6 +40,7 @@ pub(super) fn put_by_id<T>(rows: &mut Vec<T>, row: T, id: impl Fn(&T) -> i32) {
 impl Store {
     /// Adds `event` (its id is ignored) as changed by `by`; the row as stored. A taken name is `Exists`.
     pub async fn insert_event(&mut self, event: &SpamEvent, by: &str) -> Result<SpamEvent> {
+        super::limits::event(event)?;
         let row: SpamEvent = sqlx::query_as(concat!(
             "INSERT INTO dronescan.spam_events (name, description, event_type, param, target, case_sensitive, points, \
              point_expiry, max_occurrence, requires_event_id, enabled, repeat_crossuser, repeat_min_count, \
@@ -70,6 +71,7 @@ impl Store {
 
     /// Writes `event` whole over the row with its id, as changed by `by`. A taken name is `Exists`.
     pub async fn update_event(&mut self, event: &SpamEvent, by: &str) -> Result<()> {
+        super::limits::event(event)?;
         let row: SpamEvent = sqlx::query_as(concat!(
             "UPDATE dronescan.spam_events SET name = $2, description = $3, event_type = $4, param = $5, target = $6, \
              case_sensitive = $7, points = $8, point_expiry = $9, max_occurrence = $10, requires_event_id = $11, \
@@ -122,6 +124,7 @@ impl Store {
 
     /// Adds `rule` (its id is ignored) as changed by `by`; the row as stored. A taken name is `Exists`.
     pub async fn insert_rule(&mut self, rule: &SpamRule, by: &str) -> Result<SpamRule> {
+        super::limits::rule(rule)?;
         let row: SpamRule = sqlx::query_as(concat!(
             "INSERT INTO dronescan.spam_rules (name, description, threshold, wait_on_rule_id, allchans, points_per, \
              score_globally, enabled, silent, report_source, modified_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
@@ -154,6 +157,7 @@ impl Store {
         by: &str,
         clear_channels: bool,
     ) -> Result<()> {
+        super::limits::rule(rule)?;
         let mut tx = self.pool.begin().await?;
         if clear_channels {
             sqlx::query("DELETE FROM dronescan.spam_rule_channels WHERE rule_id = $1")
@@ -215,6 +219,7 @@ impl Store {
 
     /// Adds `action` (its id is ignored) as changed by `by`; the row as stored. A taken name is `Exists`.
     pub async fn insert_action(&mut self, action: &SpamAction, by: &str) -> Result<SpamAction> {
+        super::limits::action(action)?;
         let row: SpamAction = sqlx::query_as(concat!(
             "INSERT INTO dronescan.spam_actions (name, action_type, duration, reason, delay, rand_min, rand_max, \
              enabled, prefix_auto, modified_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING ",
@@ -239,6 +244,7 @@ impl Store {
     /// Writes `action` whole over the row with its id, as changed by `by`. Its bindings keep the type they copied
     /// when bound, as GNUWorld's do. A taken name is `Exists`.
     pub async fn update_action(&mut self, action: &SpamAction, by: &str) -> Result<()> {
+        super::limits::action(action)?;
         let row: SpamAction = sqlx::query_as(concat!(
             "UPDATE dronescan.spam_actions SET name = $2, action_type = $3, duration = $4, reason = $5, delay = $6, \
              rand_min = $7, rand_max = $8, enabled = $9, prefix_auto = $10, modified_by = $11, modified_at = now() \

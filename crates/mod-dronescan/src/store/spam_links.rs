@@ -121,6 +121,7 @@ impl Store {
 
     /// Adds `channel` to the channel list of the rule `rule_id`. A channel already listed is `Exists`.
     pub async fn add_rule_channel(&mut self, rule_id: i32, channel: &str) -> Result<()> {
+        super::limits::rule_channel(channel)?;
         sqlx::query(
             "INSERT INTO dronescan.spam_rule_channels (rule_id, channel_name) VALUES ($1, $2)",
         )
@@ -159,6 +160,7 @@ impl Store {
         value: &str,
         by: &str,
     ) -> Result<SpamExclusion> {
+        super::limits::exclusion(value)?;
         let row: SpamExclusion = sqlx::query_as(
             "INSERT INTO dronescan.spam_exclusions (exclusion_type, value, modified_by) VALUES ($1, $2, $3) \
              RETURNING id, exclusion_type, value",
@@ -174,6 +176,7 @@ impl Store {
 
     /// Writes `exclusion` over the row with its id, by `by`. The same type and value as another is `Exists`.
     pub async fn update_exclusion(&mut self, exclusion: &SpamExclusion, by: &str) -> Result<()> {
+        super::limits::exclusion(&exclusion.value)?;
         let row: SpamExclusion = sqlx::query_as(
             "UPDATE dronescan.spam_exclusions SET exclusion_type = $2, value = $3, modified_by = $4, \
              modified_at = now() WHERE id = $1 RETURNING id, exclusion_type, value",
@@ -209,6 +212,7 @@ impl Store {
         channel: &MonitoredChannel,
         by: &str,
     ) -> Result<MonitoredChannel> {
+        super::limits::monitored(channel)?;
         let row: MonitoredChannel = sqlx::query_as(concat!(
             "INSERT INTO dronescan.monitored_channels (name, forcejoin, joinasservice, enabled, \
              second_spy_join_interval_min, modified_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING ",

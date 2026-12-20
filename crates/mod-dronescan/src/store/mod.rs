@@ -40,6 +40,7 @@ macro_rules! ts {
 }
 
 mod channels;
+pub mod limits;
 mod pending;
 pub mod spam;
 mod spam_links;
