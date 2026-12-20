@@ -28,13 +28,13 @@ rustworld-metrics = { path = "crates/metrics" }
 #
 # To build against a local ircu3 checkout instead (for example while changing both projects), add an untracked
 # `.cargo/config.toml` with a patch section; see "Building" in README.md.
-ircu3-core = { git = "https://github.com/MrIron-no/ircu3", rev = "8902fcec64affda95320ff59808e8868462c7ea2" }
-ircu3-node = { git = "https://github.com/MrIron-no/ircu3", rev = "8902fcec64affda95320ff59808e8868462c7ea2" }
-ircu3-irc = { git = "https://github.com/MrIron-no/ircu3", rev = "8902fcec64affda95320ff59808e8868462c7ea2" }
-ircu3-service = { git = "https://github.com/MrIron-no/ircu3", rev = "8902fcec64affda95320ff59808e8868462c7ea2" }
+ircu3-core = { git = "https://github.com/MrIron-no/ircu3", rev = "c5f9020452f91e860d0936e62d82e51e5665084f" }
+ircu3-node = { git = "https://github.com/MrIron-no/ircu3", rev = "c5f9020452f91e860d0936e62d82e51e5665084f" }
+ircu3-irc = { git = "https://github.com/MrIron-no/ircu3", rev = "c5f9020452f91e860d0936e62d82e51e5665084f" }
+ircu3-service = { git = "https://github.com/MrIron-no/ircu3", rev = "c5f9020452f91e860d0936e62d82e51e5665084f" }
 # Descriptor passing, spawning with an inherited descriptor, pidfd and sd_notify for hot upgrade: all the unsafe OS
 # calls live there, so RustWorld keeps `unsafe_code = "forbid"`.
-ircu3-platform = { git = "https://github.com/MrIron-no/ircu3", rev = "8902fcec64affda95320ff59808e8868462c7ea2" }
+ircu3-platform = { git = "https://github.com/MrIron-no/ircu3", rev = "c5f9020452f91e860d0936e62d82e51e5665084f" }
 
 # External crates.
 tokio = { version = "1.54.2", features = ["full"] }

@@ -395,6 +395,7 @@ async fn propose(mesh: &Mesh, config: SignedNetConfig) {
                 request,
                 config: config.config,
                 signature: config.signature,
+                expect_head: None,
             }),
         );
     })

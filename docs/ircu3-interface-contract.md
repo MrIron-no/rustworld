@@ -494,6 +494,14 @@ What moved in the service API and the replicated state between the two pins, and
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
 
+## Changes from ircu3 `8902fcec` to `c5f90204`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| Live events are shown to clients one by one, in order (`94789489`), and relayed to P10 one by one (`0d72437b`): a CLEARMODE, a MODE and a KICK that arrive in one read are no longer folded into one net change. `Output::StateChanged` gained `in_order`, `Output::Deliver` gained `before: Option<u32>` (serde default) | None in the adapter, which reads neither variant of the node's outputs; the test support matches `Output::Deliver` with `..` | `tests/support.rs` |
+| `Input::ProposeNetworkConfig` gained `expect_head: Option<ExpectHead>` (serde default): a proposal may name the chain head it expects | None in the adapter; the tests that propose a config pass `None` | `tests/support.rs`, `tests/seed.rs` |
+| `ircu3-admin` and later fixes (`c5f90204`). No encoding change since `8902fcec`: the pin moves without a restart of the network | None | |
+
 ## Current limitations of `ircu3-service`
 
 Each row is something `ircu3-service` does not offer at the pinned commit, what that means for RustWorld, and how

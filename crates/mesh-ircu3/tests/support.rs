@@ -123,7 +123,7 @@ impl TestHub {
     fn absorb(&mut self, out: Vec<ServerOutput>) {
         for o in out {
             let action = match o {
-                ServerOutput::Node(Output::Deliver { message }) => {
+                ServerOutput::Node(Output::Deliver { message, .. }) => {
                     self.delivered.push(message);
                     continue;
                 }
@@ -337,6 +337,7 @@ impl Mesh {
                     request: RequestId(1),
                     config: c,
                     signature,
+                    expect_head: None,
                 }),
             );
         })
