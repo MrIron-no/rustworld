@@ -609,6 +609,7 @@ mod tests {
                 session: sid(1),
                 nick: "Alice".into(),
                 reason: "Quit".into(),
+                hinted: true,
             },
             NetEvent::UserKilled {
                 session: sid(1),

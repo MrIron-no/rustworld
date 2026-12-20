@@ -317,6 +317,7 @@ async fn quit_reasons_are_checked_in_each_monitored_channel_the_user_was_in() {
         session: SessionId(1),
         nick: "spammer".to_owned(),
         reason: reason.to_owned(),
+        hinted: true,
     };
     t.deliver_at(quit("visit spam site"), &after, 2).await;
     let (console, _) = t.take().await;

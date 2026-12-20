@@ -124,6 +124,7 @@ fn removals_tell_kills_collisions_and_quits_apart() {
         session: sid(n),
         nick: "x".into(),
         reason: reason.into(),
+        hinted: true,
     };
     let events = [
         killed(1, "spam"),

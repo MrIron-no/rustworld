@@ -128,11 +128,13 @@ fn quit_reason_from_hint_else_default() {
                 session: sid(1),
                 nick: "a".into(),
                 reason: "bye".into(),
+                hinted: true,
             },
             NetEvent::UserQuit {
                 session: sid(2),
                 nick: "b".into(),
                 reason: "Quit".into(),
+                hinted: false,
             },
         ]
     );
@@ -156,6 +158,7 @@ fn resume_expire_hint_is_a_quit_reason() {
             session: sid(1),
             nick: "a".into(),
             reason: "Quit: brb".into(),
+            hinted: true,
         }]
     );
 }
@@ -482,11 +485,13 @@ fn kick_by_an_oper_or_a_granted_service_is_accepted() {
 fn non_oper_kill_hint_gives_user_quit() {
     let old = user(user(StateBuilder::new(), 1, "a"), 2, "b").build();
     let new = user(StateBuilder::new(), 1, "a").build();
+    // Only a quit hint makes it a real quit; the refused kill leaves the hintless default.
     let quit = |reason: &str| {
         vec![NetEvent::UserQuit {
             session: sid(2),
             nick: "b".into(),
             reason: reason.into(),
+            hinted: reason != "Quit",
         }]
     };
     assert_eq!(check(&old, &new, &[kill(1, 1, 2, "spam")]), quit("Quit"));
@@ -554,6 +559,7 @@ fn kill_by_an_oper_of_new_or_a_granted_service_is_accepted() {
             session: sid(2),
             nick: "b".into(),
             reason: "Quit".into(),
+            hinted: false,
         }]
     );
 }
@@ -703,6 +709,7 @@ fn channel_destroyed_last_with_parts_but_no_parts_for_quits() {
                 session: sid(2),
                 nick: "b".into(),
                 reason: "Quit".into(),
+                hinted: false,
             },
             NetEvent::Part {
                 channel: "#c".into(),
@@ -1370,6 +1377,7 @@ fn normalise(events: &[NetEvent]) -> Vec<NetEvent> {
                 session,
                 nick,
                 reason: String::new(),
+                hinted: false,
             },
             NetEvent::TopicChange { channel, topic, .. } => NetEvent::TopicChange {
                 channel,

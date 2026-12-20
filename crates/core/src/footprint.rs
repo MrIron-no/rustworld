@@ -252,6 +252,7 @@ mod tests {
             session: sid(1),
             nick: "a".into(),
             reason: "Quit".into(),
+            hinted: true,
         };
         let mut fp = Footprint::default();
         assert!(!fp.admits(&quit));

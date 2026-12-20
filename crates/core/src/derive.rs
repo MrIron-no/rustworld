@@ -30,7 +30,7 @@
 //! - `UserKill { session: killer, target, reason }`: the target's removal is a `UserKilled` with `reason`, `by` the
 //!   killer's nick (from `old`, else `new`), if the hint passes the guard (see "Rejected hints");
 //! - `UserQuit { session, reason }` and `ResumeExpire { session, reason }` (a held session's deadline passed): the
-//!   quit reason. Without a hint a removed user quits with `"Quit"`;
+//!   quit reason (`hinted: true`). Without a hint a removed user quits with `"Quit"` and `hinted: false`;
 //!
 //!   for a session, the **first** of these hints counts (a removed session cannot come back, so later ones were
 //!   no-ops);
@@ -379,11 +379,13 @@ pub fn derive(old: &State, new: &State, hints: &[Event]) -> Vec<NetEvent> {
                 session: *session,
                 nick: u.nick.clone(),
                 reason: reason.clone(),
+                hinted: true,
             },
             None => NetEvent::UserQuit {
                 session: *session,
                 nick: u.nick.clone(),
                 reason: DEFAULT_QUIT_REASON.to_string(),
+                hinted: false,
             },
         });
     }

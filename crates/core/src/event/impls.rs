@@ -26,13 +26,15 @@ impl PartialEq for NetEvent {
                     session: s1,
                     nick: n1,
                     reason: r1,
+                    hinted: h1,
                 },
                 E::UserQuit {
                     session: s2,
                     nick: n2,
                     reason: r2,
+                    hinted: h2,
                 },
-            ) => s1 == s2 && n1 == n2 && r1 == r2,
+            ) => s1 == s2 && n1 == n2 && r1 == r2 && h1 == h2,
             (
                 E::UserKilled {
                     session: s1,
@@ -334,11 +336,13 @@ impl fmt::Debug for NetEvent {
                 session,
                 nick,
                 reason,
+                hinted,
             } => f
                 .debug_struct("UserQuit")
                 .field("session", session)
                 .field("nick", nick)
                 .field("reason", reason)
+                .field("hinted", hinted)
                 .finish(),
             E::UserKilled {
                 session,

@@ -287,6 +287,7 @@ fn quit_hint_admits_destruction_of_emptied_channel() {
                 session: sid(1),
                 nick: "a".into(),
                 reason: "bye".into(),
+                hinted: true,
             },
             NetEvent::ChannelDestroyed {
                 channel: "#C".into(),

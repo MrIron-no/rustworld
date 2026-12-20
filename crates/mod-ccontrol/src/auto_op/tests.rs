@@ -559,6 +559,7 @@ async fn a_quit_forgets_the_session() {
         session: sid(1),
         nick: "alice".into(),
         reason: "bye".into(),
+        hinted: true,
     });
     h.change_oper("alice", |o| o.auto_op = false);
     assert!(h.modes().is_empty());

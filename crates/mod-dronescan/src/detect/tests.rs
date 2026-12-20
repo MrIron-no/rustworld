@@ -326,6 +326,7 @@ async fn clients_are_scored_when_they_connect_and_forgotten_when_they_leave() {
             session: SessionId(101),
             nick: "qqqqq0".to_owned(),
             reason: "Quit".to_owned(),
+            hinted: true,
         },
     )
     .await;

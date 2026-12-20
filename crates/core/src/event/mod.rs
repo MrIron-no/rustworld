@@ -64,6 +64,11 @@ pub enum NetEvent {
         nick: String,
         /// Reason from hints, else `"Quit"`.
         reason: String,
+        /// Whether the user really quit: `true` when a quit hint (a `QUIT`, or a held session's deadline passing)
+        /// named the removal and `reason` is its reason; `false` for a removal no quit accounts for (a netsplit or
+        /// merge, a kill the guard rejected), where `reason` is the default `"Quit"`. GNUWorld posts `EVT_QUIT` only
+        /// for a real `QUIT` (`msg_Q`), never for the users of a split server.
+        hinted: bool,
     },
     /// A user was killed.
     UserKilled {

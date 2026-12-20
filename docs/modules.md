@@ -387,6 +387,12 @@ A module that reacts to users joining (flood counting, greetings) usually wants 
 override `OnJoin` for `JoinKind::Join` do. The kind is read from the ircu3 events of the update; when one update
 empties a channel and fills it again, the rejoin counts as `Live`.
 
+`UserQuit { session, nick, reason, hinted }` covers every removal of a user that is not a kill. `hinted` says whether
+the user really quit: `true` when ircu3 reported a `QUIT` (or a held session's deadline passing) and `reason` is its
+reason; `false` when nothing accounts for the removal (the users of a split server, a merge, a kill the guard refused),
+and `reason` is then the default `"Quit"`. GNUWorld's `OnQuit` fires only for a real `QUIT`, so a module porting it
+should act on `hinted` quits only.
+
 G-line and jupe events carry the record as `GlineInfo` / `JupeInfo` (the types `ctx.net()` returns), keyed by the
 state key in `mask` (the casefolded G-line mask, the lowercased server name). Removing a G-line or unjuping a server
 only deactivates the record, which stays until it expires: you get `GlineChanged` / `JupeChanged` with
