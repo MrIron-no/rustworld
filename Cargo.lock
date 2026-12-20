@@ -2569,6 +2569,7 @@ dependencies = [
  "fancy-regex",
  "ircu3-core",
  "rand 0.10.5",
+ "rmp-serde",
  "rustworld-core",
  "rustworld-db",
  "rustworld-mesh",

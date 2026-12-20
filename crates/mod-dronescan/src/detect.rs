@@ -202,13 +202,15 @@ impl Dronescan {
         calibrate_logged(ctx, &self.config, &mut self.drone, net);
         self.mark_link();
         self.state = RunState::Run;
+        // The first check after a hot upgrade leaves out the channels on the handed-over active list (crate::state).
+        let skip_active = std::mem::take(&mut self.skip_active_once);
         check_all(
             ctx,
             &self.config,
             &mut self.drone,
             net,
             Trigger::Calibration,
-            false,
+            skip_active,
         );
         changed_state(ctx, &self.config, started);
     }
@@ -313,4 +315,4 @@ pub(crate) fn arm(ctx: &Ctx, after: std::time::Duration, what: &str) -> Option<u
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(crate) mod tests;

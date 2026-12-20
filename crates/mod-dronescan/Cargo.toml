@@ -9,6 +9,7 @@ publish = false
 fancy-regex.workspace = true
 ircu3-core.workspace = true
 rand.workspace = true
+rmp-serde.workspace = true
 rustworld-core.workspace = true
 rustworld-db.workspace = true
 rustworld-mesh.workspace = true

@@ -10,7 +10,7 @@ use super::graph::RuleNode;
 pub const REPORT_TEXT_MAX: usize = 200;
 
 /// One action resolved from a rule's binding (GNUWorld's `ResolvedSpamAction`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Resolved {
     /// `GLINE` or `KILL`: the binding's type.
     pub action_type: String,

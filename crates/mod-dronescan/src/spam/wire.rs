@@ -125,7 +125,7 @@ impl History {
 }
 
 /// An action waiting for its delay (GNUWorld's `PendingSpamAction`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pending {
     /// The resolved action.
     pub action: Resolved,

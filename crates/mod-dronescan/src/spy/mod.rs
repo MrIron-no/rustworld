@@ -23,6 +23,7 @@
 pub mod channels;
 pub mod life;
 pub mod select;
+pub mod state;
 pub(crate) mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rustworld_core::UserSpec;
 use rustworld_mesh::{SessionId, State};
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::spam::graph::lower;
@@ -114,7 +116,7 @@ pub enum Effect {
 }
 
 /// A spy on the network.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Live {
     /// Its session.
     pub session: SessionId,
@@ -123,7 +125,7 @@ pub struct Live {
 }
 
 /// A spy asked of the core and not landed yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spawning {
     /// The spy client.
     pub id: i32,
@@ -134,7 +136,7 @@ pub struct Spawning {
 }
 
 /// A spy whose quit was asked and has not left the state yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leaving {
     /// The spy client.
     pub id: i32,
@@ -143,7 +145,7 @@ pub struct Leaving {
 }
 
 /// A spy join waiting for its delay (GNUWorld's `pendingJoinTimers` entry).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingJoin {
     /// When it is due (unix ms).
     pub due_ms: u64,
@@ -154,7 +156,7 @@ pub struct PendingJoin {
 }
 
 /// Kicks of spies in a channel (GNUWorld's `ChanKickTrack`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KickTrack {
     /// Kicks in the window.
     pub count: u32,

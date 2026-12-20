@@ -49,7 +49,7 @@ pub fn gline_reason(prefix_auto: bool, users: usize, reason: &str, id: &str) -> 
 }
 
 /// A G-line waiting in the queue (GNUWorld's `glineData`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueuedGline {
     /// The user part of the mask: `*` for every client on the IP.
     pub user: String,
@@ -163,5 +163,21 @@ impl GlineQueue {
     /// The recently G-lined IPs, newest first, with when.
     pub fn recent(&self) -> impl Iterator<Item = &(IpAddr, Instant)> {
         self.recent.iter()
+    }
+
+    /// The G-lines waiting, first first.
+    pub fn waiting(&self) -> impl Iterator<Item = &QueuedGline> {
+        self.queue.iter()
+    }
+
+    /// The queue of `waiting` (first first) and `recent` (newest first, at most [`RECENT_SIZE`] kept): a hot
+    /// upgrade's handover.
+    pub fn restored(waiting: Vec<QueuedGline>, recent: Vec<(IpAddr, Instant)>) -> GlineQueue {
+        let mut recent: VecDeque<(IpAddr, Instant)> = recent.into();
+        recent.truncate(RECENT_SIZE);
+        GlineQueue {
+            queue: waiting.into(),
+            recent,
+        }
     }
 }

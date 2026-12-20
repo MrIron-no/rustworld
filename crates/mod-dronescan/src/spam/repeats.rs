@@ -18,7 +18,7 @@ pub const MAX_OCCURRENCES: usize = 10_000;
 pub const MAX_ENTRIES: usize = 50_000;
 
 /// The occurrences of one text in one scope, oldest first, its participants, and when it expires.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RepeatEntry {
     /// The occurrences, oldest first.
     pub occurrences: VecDeque<Occurrence>,
@@ -120,6 +120,21 @@ impl Repeats {
         }
         let entry = self.entries.entry(key.to_owned()).or_default();
         (entry, capped)
+    }
+
+    /// The tracking of `entries` (a hot upgrade's handover); beyond [`MAX_ENTRIES`] the texts that expire last are
+    /// kept.
+    pub fn restored(entries: Vec<(String, RepeatEntry)>) -> Repeats {
+        let mut repeats = Repeats::new();
+        let mut entries = entries;
+        // The newest texts are kept when there are more than the cap.
+        entries.sort_by_key(|(_, e)| std::cmp::Reverse(e.expires_at));
+        entries.truncate(MAX_ENTRIES);
+        for (key, entry) in entries {
+            repeats.by_expiry.insert((entry.expires_at, key.clone()));
+            repeats.entries.insert(key, entry);
+        }
+        repeats
     }
 
     /// Records that `key`'s entry now expires at `expires_at`.

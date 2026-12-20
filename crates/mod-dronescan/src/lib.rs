@@ -44,6 +44,7 @@ pub mod grant;
 mod metrics;
 pub mod spam;
 pub mod spy;
+pub mod state;
 pub mod store;
 
 use std::collections::BTreeMap;
@@ -126,6 +127,11 @@ pub struct Dronescan {
     spies: Spies,
     /// The spy clients' minute sweep timer, once armed (it runs from `init`).
     spy_sweep_timer: Option<u64>,
+    /// The state a hot upgrade handed over, decoded by `restore_state` and applied by `init` ([`state`]).
+    restored: Option<state::SavedState>,
+    /// Whether the next calibration's check leaves out the channels on the active list (the first after a hot
+    /// upgrade, whose active list was handed over).
+    skip_active_once: bool,
 }
 
 impl Dronescan {
@@ -153,6 +159,8 @@ impl Dronescan {
             history: History::default(),
             spies: Spies::new(rustworld_util::time::now_unix_ms()),
             spy_sweep_timer: None,
+            restored: None,
+            skip_active_once: false,
         }
     }
 }
@@ -231,6 +239,8 @@ impl Module for Dronescan {
             bootstrap(ctx, &self.config, &mut store).await?;
             let bad = self.spam.load(store.spam());
             spam::wire::log_load_warnings(ctx, &self.spam, &bad);
+            // After the load, which forgets the repeat tracking a hot upgrade carried.
+            self.apply_restored();
             tracing::info!(
                 instance = %ctx.instance(),
                 database = %ctx.database_name().unwrap_or_default(),
@@ -370,6 +380,22 @@ impl Module for Dronescan {
             }
             Ok(())
         })
+    }
+
+    /// The state a hot upgrade carries ([`state`]).
+    fn save_state(&self) -> Option<(u32, Vec<u8>)> {
+        match state::encode(&self.save()) {
+            Ok(bytes) => Some((state::STATE_VERSION, bytes)),
+            Err(e) => {
+                tracing::error!(error = %e, "dronescan state not handed over");
+                None
+            }
+        }
+    }
+
+    /// Takes the state of an older process ([`state`]); `init` applies it.
+    fn restore_state(&mut self, version: u32, bytes: &[u8]) -> Result<(), ModuleError> {
+        self.restore(version, bytes)
     }
 
     /// Validates the new file; nothing is applied live (see the crate documentation).

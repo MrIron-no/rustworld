@@ -401,8 +401,16 @@ impl Spies {
     /// not `joinasservice` gets a join within ten seconds, or GNUWorld's line when no spy would do.
     pub fn burst(&mut self, w: &World<'_>) {
         self.burst_pending = false;
-        for mc in w.monitored.values() {
+        for (key, mc) in w.monitored {
             if !mc.enabled || mc.joinasservice {
+                continue;
+            }
+            // A channel whose primary is on the network already (carried over a hot upgrade) needs no join.
+            if self
+                .active
+                .get(key)
+                .is_some_and(|id| self.live.contains_key(id))
+            {
                 continue;
             }
             if self

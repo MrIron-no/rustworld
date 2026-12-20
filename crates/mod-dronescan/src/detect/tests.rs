@@ -15,7 +15,7 @@ use crate::{Dronescan, RunState};
 const ME: SessionId = SessionId(99);
 
 /// The module (console level `level`), its context and the host's log, over [`with_drones`] with the pseudo-user.
-fn module(config: &str) -> (Dronescan, Ctx, HostLog, Arc<State>) {
+pub(crate) fn module(config: &str) -> (Dronescan, Ctx, HostLog, Arc<State>) {
     let net = Arc::new(with_drones(
         StateBuilder::new()
             .user(99, "E", "dronescan", "undernet.org", "10.0.0.99")
@@ -35,7 +35,7 @@ fn module(config: &str) -> (Dronescan, Ctx, HostLog, Arc<State>) {
     (m, ctx, log, net)
 }
 
-async fn deliver(m: &mut Dronescan, ctx: &Ctx, net: &Arc<State>, event: NetEvent) {
+pub(crate) async fn deliver(m: &mut Dronescan, ctx: &Ctx, net: &Arc<State>, event: NetEvent) {
     let d = Delivery {
         event,
         snapshot: Arc::clone(net),
@@ -45,7 +45,7 @@ async fn deliver(m: &mut Dronescan, ctx: &Ctx, net: &Arc<State>, event: NetEvent
 }
 
 /// The console lines sent since the last call.
-async fn console(log: &HostLog) -> Vec<String> {
+pub(crate) async fn console(log: &HostLog) -> Vec<String> {
     log.take()
         .await
         .0
@@ -74,9 +74,9 @@ fn without_ms(line: &str) -> String {
 }
 
 /// The report line of `#drones` at the default settings, without its age.
-const DRONES: &str = "[W] [50] (  10) #drones + ";
+pub(crate) const DRONES: &str = "[W] [50] (  10) #drones + ";
 
-fn reports(lines: &[String]) -> Vec<&str> {
+pub(crate) fn reports(lines: &[String]) -> Vec<&str> {
     lines
         .iter()
         .filter(|l| l.starts_with("[W] "))

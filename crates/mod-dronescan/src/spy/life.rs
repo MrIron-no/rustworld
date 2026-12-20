@@ -41,6 +41,10 @@ pub const RETURN_WINDOW: i64 = 300;
 /// The longest wait of a spy gone unasked (seconds).
 pub const RETURN_MAX: u64 = 300;
 
+/// The core's refusal reason for a pool user still pending at a hot upgrade (rustworld-core's
+/// `POOL_HANDOVER_REASON`, docs/modules.md "Hot upgrade").
+pub const HOT_UPGRADE: &str = "hot upgrade";
+
 /// The address of a spy's stored `ip` (GNUWorld's `ipmask_parse`, a `/bits` suffix ignored); `None` for one that is
 /// no address (GNUWorld then shows `0.0.0.0`).
 fn spy_ip(text: &str) -> Option<IpAddr> {
@@ -145,7 +149,22 @@ impl Spies {
 
     /// The link is up (GNUWorld's `BurstChannels`): every enabled spy is introduced; the channels are scheduled once
     /// they have all landed or been refused.
+    ///
+    /// A spy carried over a hot upgrade that is no longer in the table, or disabled, is detached first, as REHASH's
+    /// resync would (without a carried spy the list is empty).
     pub fn ready(&mut self, w: &World<'_>) {
+        let stale: Vec<i32> = self
+            .live
+            .keys()
+            .copied()
+            .filter(|id| !w.spy(*id).is_some_and(|s| s.enabled))
+            .collect();
+        for id in stale {
+            self.detach(w, id);
+            self.console(format!(
+                "[SpyClient] Detached spy client id {id} (removed or disabled in DB)."
+            ));
+        }
         self.introduce_all(w);
         self.burst_pending = true;
         self.settle(w);
@@ -185,9 +204,21 @@ impl Spies {
     /// The spy of `tag` landed as `session`: it joins the console channel (with `spy_clients_join_console`) and
     /// `spy_clients_channel`, and its personal quit is armed (`dronescan.cc` 3646-3662). One the module no longer
     /// knows of (a stale tag), or disabled meanwhile, is quit.
+    ///
+    /// After a hot upgrade the core announces each carried spy this way (with the tag it had): one the restored
+    /// bookkeeping has on the network is kept as it is, and one whose quit was asked before the upgrade is quit again,
+    /// as that quit may have gone with the old process.
     pub fn landed(&mut self, w: &World<'_>, tag: u64, session: SessionId) {
         let Some(s) = self.spawning.remove(&tag) else {
-            if !self.owns(session) {
+            if let Some(leaving) = self.leaving.get(&session).copied() {
+                // A personal quit's reason is random; a detached spy's is GNUWorld's `Spy client disabled`.
+                let reason = if leaving.reintroduce {
+                    self.quit_reason()
+                } else {
+                    DISABLED_REASON.to_owned()
+                };
+                self.emit(Effect::Quit { session, reason });
+            } else if !self.owns(session) {
                 let reason = self.quit_reason();
                 self.emit(Effect::Quit { session, reason });
             }
@@ -228,12 +259,16 @@ impl Spies {
 
     /// The core refused the spy of `tag`: a nick refusal is asked again with a suffix (up to [`NICK_REFUSALS`]
     /// times), anything else is logged.
+    ///
+    /// A spy still on its way at a hot upgrade comes back refused with the core's [`HOT_UPGRADE`]: it is asked again
+    /// as it was.
     pub fn refused(&mut self, w: &World<'_>, tag: u64, reason: &str) {
         let Some(s) = self.spawning.remove(&tag) else {
             return;
         };
         let spy = w.spy(s.id).cloned();
         match spy {
+            Some(spy) if reason == HOT_UPGRADE => self.introduce(w, &spy, false, s.refusals),
             Some(spy) if reason.contains("nick") && s.refusals < NICK_REFUSALS => {
                 self.introduce(w, &spy, true, s.refusals + 1);
             }

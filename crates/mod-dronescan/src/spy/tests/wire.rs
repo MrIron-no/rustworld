@@ -335,3 +335,43 @@ async fn the_timer_runs_the_due_joins() {
     assert!(f.module_mut().spies.joins.is_empty());
     assert_eq!(f.module_mut().spies.active["#spam"], 1);
 }
+
+/// Ledger Y38: across a hot upgrade (the state saved, restored in a fresh module, `init` applying it after the load,
+/// then the core's `Ready` and its announcements of the carried spies) the spies are kept: none is quit or introduced
+/// again, and the primary still counts and is named.
+#[tokio::test]
+async fn the_spies_are_kept_across_a_hot_upgrade() {
+    let Some(mut f) = fixture("the_spies_are_kept_across_a_hot_upgrade", "").await else {
+        return;
+    };
+    let old = f.module_mut();
+    let (version, bytes) = rustworld_core::Module::save_state(old).unwrap();
+    let mut fresh = crate::Dronescan::new(crate::Config::parse(&toml::Table::new()).unwrap());
+    fresh.store = old.store.take();
+    rustworld_core::Module::restore_state(&mut fresh, version, &bytes).unwrap();
+    let tables = fresh.store.as_ref().unwrap().spam().clone();
+    fresh.spam.load(&tables);
+    fresh.apply_restored();
+    *f.module_mut() = fresh;
+    f.deliver(NetEvent::Ready).await;
+    for (tag, session) in [(1, SPY), (2, SECOND)] {
+        f.deliver(NetEvent::PoolUser(PoolEvent::Landed { tag, session }))
+            .await;
+    }
+    let (_, log) = f.take_logs();
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("spy quit") || l.contains("introduced")),
+        "{log:?}"
+    );
+    let spies = &f.module_mut().spies;
+    assert_eq!(spies.active["#spam"], 1);
+    assert_eq!(spies.second["#spam"], 2);
+    let chan = InboundTarget::Channel("#spam".to_owned());
+    f.deliver(from_dave(chan, MsgKind::Privmsg, "buy", &[SPY, SECOND]))
+        .await;
+    assert_eq!(
+        reports(&mut f).await,
+        ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spyone -> report only - \"buy\""]
+    );
+}

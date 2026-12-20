@@ -12,7 +12,7 @@ use crate::flood::join::{numeric_ip, user_ip};
 
 /// Who sent a text, as it was then (GNUWorld's `makeActor`, `dronescan.cc` 2807-2815): a G-line still finds its
 /// address after the user has gone, and a KILL finds the user by session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Actor {
     /// The session (GNUWorld's numeric).
     pub session: SessionId,
@@ -72,7 +72,7 @@ pub fn scoring_key(rule: &RuleNode, actor: &Actor, channel: Option<&str>) -> Str
 
 /// One event's score in a bucket (GNUWorld's `SpamScore`): the times of its occurrences, oldest first, and the last
 /// text that scored.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Score {
     /// When each occurrence was scored (unix seconds), oldest first.
     pub occurrences: VecDeque<i64>,
@@ -110,7 +110,7 @@ impl Score {
 pub type Scores = BTreeMap<String, BTreeMap<i32, Score>>;
 
 /// One occurrence of a repeated text: when, and by whom.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Occurrence {
     /// When (unix seconds).
     pub ts: i64,

@@ -1,0 +1,156 @@
+//! What survives a hot upgrade (`save_state` and `restore_state`; plan decision 8). GNUWorld has no hot upgrade: its
+//! state is lost with the process, so this is new.
+//!
+//! The old process's [`Dronescan::save`] is encoded as MessagePack with named fields ([`encode`], format
+//! [`STATE_VERSION`]); the new process decodes it in `restore_state`, before `init`, and `init` applies it once the
+//! tables are loaded ([`Dronescan::apply_restored`]), since loading the spam graph forgets the repeat tracking. Kept:
+//!
+//! - **STATUS's start**, so the uptime goes on;
+//! - **drone detection's active list**, and the first calibration after the upgrade leaves those channels out of its
+//!   check, so they are not reported a second time (the calibration and the client scores are made again at `Ready`,
+//!   as the plan has it);
+//! - **the G-line queue** and **the recently G-lined IPs** (their ages; the 120-second window goes on);
+//! - **the spam engine's scores** and **repeat tracking**, which are in unix seconds, and **the delayed actions**
+//!   (with their due times; each is armed again at the first event after the upgrade, or run if it is due);
+//! - **the spies' bookkeeping** ([`crate::spy::state`]): the core carries the spies themselves, which are kept.
+//!
+//! Not kept: what SET changed (the settings start from the file, as after a reload), the join and nick windows and the
+//! cross-channel tracker (the grace period after the `Ready` starts them again), and the periodic timers, which `init`
+//! arms afresh; a timer handed over from the old process is ignored when it fires.
+
+use std::net::IpAddr;
+use std::time::Duration;
+
+use rustworld_core::ModuleError;
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+use crate::Dronescan;
+use crate::drone::ActiveChannel;
+use crate::flood::gline::{GlineQueue, QueuedGline};
+use crate::spam::repeats::{RepeatEntry, Repeats};
+use crate::spam::score::Scores;
+use crate::spam::wire::Pending;
+use crate::spy::state::SavedSpies;
+
+/// The format version `save_state` writes and `restore_state` reads.
+pub const STATE_VERSION: u32 = 1;
+
+/// What a hot upgrade carries (see the module documentation).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedState {
+    /// STATUS's start (unix ms).
+    pub started_ms: u64,
+    /// The active list.
+    pub drone_active: Vec<ActiveChannel>,
+    /// The G-lines waiting, first first.
+    pub gline_queue: Vec<QueuedGline>,
+    /// The recently G-lined IPs, newest first, with how long ago (ms).
+    pub recently_glined: Vec<(IpAddr, u64)>,
+    /// The spam engine's scoring buckets.
+    pub spam_scores: Scores,
+    /// The spam engine's repeat tracking.
+    pub spam_repeats: Vec<(String, RepeatEntry)>,
+    /// The delayed spam actions, armed or waiting for a timer.
+    pub spam_pending: Vec<Pending>,
+    /// When a repeat cap was last warned of (unix seconds).
+    pub spam_cap_warned: Option<i64>,
+    /// The spies' bookkeeping.
+    pub spies: SavedSpies,
+}
+
+/// `state` as `save_state`'s bytes.
+pub fn encode(state: &SavedState) -> Result<Vec<u8>, ModuleError> {
+    rmp_serde::to_vec_named(state)
+        .map_err(|e| ModuleError::State(format!("encoding the dronescan state: {e}")))
+}
+
+/// `restore_state`'s bytes of format `version` read back.
+pub fn decode(version: u32, bytes: &[u8]) -> Result<SavedState, ModuleError> {
+    if version != STATE_VERSION {
+        return Err(ModuleError::State(format!(
+            "dronescan state format {version} is not known to this build (it reads {STATE_VERSION})"
+        )));
+    }
+    rmp_serde::from_slice(bytes)
+        .map_err(|e| ModuleError::State(format!("decoding the dronescan state: {e}")))
+}
+
+/// How long ago `at` was at `now`, in ms.
+fn age_ms(now: Instant, at: Instant) -> u64 {
+    u64::try_from(now.saturating_duration_since(at).as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The instant `age_ms` before `now` (`now` when that is before the clock's start).
+fn instant_ago(now: Instant, age_ms: u64) -> Instant {
+    now.checked_sub(Duration::from_millis(age_ms))
+        .unwrap_or(now)
+}
+
+impl Dronescan {
+    /// The state to hand over (see the module documentation).
+    pub fn save(&self) -> SavedState {
+        let now = Instant::now();
+        SavedState {
+            started_ms: self.started_ms,
+            drone_active: self.drone.active().map(|(_, a)| a.clone()).collect(),
+            gline_queue: self.floods.queue.waiting().cloned().collect(),
+            recently_glined: self
+                .floods
+                .queue
+                .recent()
+                .map(|(ip, at)| (*ip, age_ms(now, *at)))
+                .collect(),
+            spam_scores: self.spam.scores.clone(),
+            spam_repeats: self
+                .spam
+                .repeats
+                .iter()
+                .map(|(k, e)| (k.clone(), e.clone()))
+                .collect(),
+            spam_pending: self
+                .spam_pending
+                .values()
+                .chain(&self.spam_unarmed)
+                .cloned()
+                .collect(),
+            spam_cap_warned: self.spam_cap_warned,
+            spies: self.spies.save(),
+        }
+    }
+
+    /// Keeps `bytes` (format `version`) to be applied by `init`; bytes this build cannot read are an error and change
+    /// nothing.
+    pub fn restore(&mut self, version: u32, bytes: &[u8]) -> Result<(), ModuleError> {
+        self.restored = Some(decode(version, bytes)?);
+        Ok(())
+    }
+
+    /// Applies the state `restore` kept, once the tables are loaded (`init`); nothing without one.
+    pub(crate) fn apply_restored(&mut self) {
+        let Some(saved) = self.restored.take() else {
+            return;
+        };
+        if saved.started_ms > 0 {
+            self.started_ms = saved.started_ms;
+        }
+        self.drone.restore_active(saved.drone_active);
+        self.skip_active_once = true;
+        let now = Instant::now();
+        let recent = saved
+            .recently_glined
+            .into_iter()
+            .map(|(ip, age)| (ip, instant_ago(now, age)))
+            .collect();
+        self.floods.queue = GlineQueue::restored(saved.gline_queue, recent);
+        self.spam.scores = saved.spam_scores;
+        self.spam.repeats = Repeats::restored(saved.spam_repeats);
+        self.spam_unarmed.extend(saved.spam_pending);
+        self.spam_cap_warned = saved.spam_cap_warned;
+        self.spies.restore(saved.spies);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

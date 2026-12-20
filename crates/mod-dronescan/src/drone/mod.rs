@@ -68,7 +68,7 @@ impl Settings {
 }
 
 /// A channel on the active list (GNUWorld's `activeChannel`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActiveChannel {
     /// Its name as the network shows it.
     pub name: String,
@@ -341,6 +341,11 @@ impl Detector {
     /// The active list, by exact name.
     pub fn active(&self) -> impl Iterator<Item = (&String, &ActiveChannel)> {
         self.active.iter()
+    }
+
+    /// Puts `channels` on the active list (a hot upgrade's handover), keyed by their names.
+    pub fn restore_active(&mut self, channels: Vec<ActiveChannel>) {
+        self.active = channels.into_iter().map(|a| (a.name.clone(), a)).collect();
     }
 }
 
