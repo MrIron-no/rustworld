@@ -174,8 +174,9 @@ rules, a `GATEWAYIP *` exclusion (so a spam G-line is `user@ip` and spares the o
 a spy client and a monitored channel `#rwds<run>` that `bob` and a client logged in as `carol` are on: the spy must join
 within 90 seconds (the minute's retry), its `[S]` line must name it when bob says the report-only rule's text, and the
 GLINE rule's text must take the carol client off the network (bob sees its QUIT; the G-line lasts 60 seconds). After
-the hot upgrade bob must have seen no QUIT of the spy, the spy must still report, STATUS's uptime must have gone on,
-and the spy client is then deleted. A grant for every stage:
+the hot upgrade bob must have seen no QUIT of the spy, the spy must still report, STATUS's uptime must have gone on
+by at least the time between the two readings, and the spy client, deleted, must part the channel (bob sees the PART:
+the spy parts before it quits, so he no longer shares a channel to see its QUIT) and leave the network (WHOIS 401). A grant for every stage:
 
 ```sh
 IRCU3_SERVICE=x.testnet \

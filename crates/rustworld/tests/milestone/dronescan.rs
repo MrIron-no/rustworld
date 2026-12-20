@@ -16,7 +16,9 @@
 //!   and the client leaves the network. A `GATEWAYIP *` exclusion makes every spam G-line `user@ip`, so it hits that
 //!   client alone and not the other test clients, which share its address; the G-line lasts 60 seconds.
 //! - **Across the hot upgrade**: `bob` sees no QUIT of the spy, the spy is still on the network and still reports,
-//!   and STATUS's uptime goes on. Then the spy client is deleted (it quits).
+//!   and STATUS's uptime goes on by at least the time between the two readings. Then the spy client is deleted: it
+//!   parts the channel (as GNUWorld's `detachSpyClient` does) and quits, so bob, who shares no channel with it any more,
+//!   sees the PART and WHOIS stops finding it.
 
 use std::time::Duration;
 
@@ -110,6 +112,8 @@ pub(super) struct DronescanAfter {
     see_rule: String,
     see_text: String,
     uptime: Option<u64>,
+    /// When that uptime was read.
+    uptime_at: Instant,
 }
 
 /// Sends `text` to the pseudo-user and returns its PRIVMSGs to `irc` until one contains `end` (or `within`).
@@ -169,6 +173,7 @@ pub(super) async fn dronescan_stage(
         status.clone(),
     );
     let uptime_before = uptime(&status);
+    let uptime_at = Instant::now();
     alice.send(&format!("JOIN {DS_CONSOLE}")).await;
     let joined = alice.expect(t, |l| numeric(l) == Some("366")).await;
     report.check(
@@ -302,6 +307,7 @@ pub(super) async fn dronescan_stage(
         see_rule,
         see_text,
         uptime,
+        uptime_at,
     }
 }
 
@@ -357,12 +363,15 @@ pub(super) async fn dronescan_after_upgrade(
     );
     let status = ask_ds(alice, "STATUS", "Current State:", t).await;
     let now = uptime(&status);
+    // Whole seconds on both readings: a second of slack.
+    let elapsed = after.uptime_at.elapsed().as_secs();
     report.check(
         "dronescan: STATUS's uptime goes on across the upgrades",
-        matches!((after.uptime, now), (Some(a), Some(b)) if b >= a),
-        status
-            .into_iter()
-            .chain([format!("uptime before {:?}, after {now:?}", after.uptime)]),
+        matches!((after.uptime, now), (Some(a), Some(b)) if b + 1 >= a + elapsed),
+        status.into_iter().chain([format!(
+            "uptime before {:?}, after {now:?}, {elapsed} s between the readings",
+            after.uptime
+        )]),
     );
     let del = ask_ds(
         alice,
@@ -371,12 +380,24 @@ pub(super) async fn dronescan_after_upgrade(
         Duration::from_secs(3),
     )
     .await;
-    let quit = bob
-        .expect(t, |l| l.starts_with(&spy_src) && l.contains(" QUIT"))
+    // The spy parts before it quits, so bob sees its PART (or a QUIT, should the part not reach him first).
+    let left = bob
+        .expect(t, |l| {
+            l.starts_with(&spy_src) && (l.contains(" PART ") || l.contains(" QUIT"))
+        })
         .await;
+    let mut whois = None;
+    let end = Instant::now() + t;
+    while Instant::now() < end {
+        whois = bob.whois(&after.spy).await;
+        if whois.as_deref().is_some_and(|l| numeric(l) == Some("401")) {
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
     report.check(
-        "dronescan: the spy client deleted quits",
-        quit.is_some(),
-        del.into_iter().chain(quit),
+        "dronescan: the spy client deleted parts its channel and leaves the network (WHOIS 401)",
+        left.is_some() && whois.as_deref().is_some_and(|l| numeric(l) == Some("401")),
+        del.into_iter().chain(left).chain(whois),
     );
 }

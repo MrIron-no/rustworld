@@ -57,8 +57,8 @@
 //!   SPYCLIENT ADD joins a monitored channel the pseudo-user is not on, and a text there gives the console's `[S]`
 //!   line naming the spy; a text matching a rule with a GLINE action G-lines its sender (a `GATEWAYIP *` exclusion
 //!   makes the G-line `user@ip`, so the other test clients on the same address are spared). After the hot upgrade the
-//!   spy is still there (bob, read through it, saw no QUIT), still reports, STATUS's uptime went on, and the spy
-//!   client is deleted.
+//!   spy is still there (bob, read through it, saw no QUIT), still reports, STATUS's uptime went on by the time
+//!   between the readings, and the spy client, deleted, parts the channel and leaves the network (WHOIS 401).
 //!
 //! - Hot upgrade (after the stages above, before the shutdown): `ctl upgrade` succeeds, the daemon's pid changes (the
 //!   old process exits 0), a channel member sees no QUIT from the pseudo-users, `rwdebug` answers (and `UWorld` with

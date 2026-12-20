@@ -375,3 +375,42 @@ async fn the_spies_are_kept_across_a_hot_upgrade() {
         ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spyone -> report only - \"buy\""]
     );
 }
+
+/// The milestone's order after a hot upgrade: the state restored, `Ready`, the carried spy announced, then SPAM
+/// SPYCLIENT DEL: the deleted spy parts and quits (`Spy client disabled`).
+#[tokio::test]
+async fn a_spy_carried_across_a_hot_upgrade_is_deleted_and_quits() {
+    let Some(mut f) = fixture(
+        "a_spy_carried_across_a_hot_upgrade_is_deleted_and_quits",
+        "",
+    )
+    .await
+    else {
+        return;
+    };
+    let old = f.module_mut();
+    let (version, bytes) = rustworld_core::Module::save_state(old).unwrap();
+    let mut fresh = crate::Dronescan::new(crate::Config::parse(&toml::Table::new()).unwrap());
+    fresh.store = old.store.take();
+    rustworld_core::Module::restore_state(&mut fresh, version, &bytes).unwrap();
+    let tables = fresh.store.as_ref().unwrap().spam().clone();
+    fresh.spam.load(&tables);
+    fresh.apply_restored();
+    *f.module_mut() = fresh;
+    f.deliver(NetEvent::Ready).await;
+    for (tag, session) in [(1, SPY), (2, SECOND)] {
+        f.deliver(NetEvent::PoolUser(PoolEvent::Landed { tag, session }))
+            .await;
+    }
+    f.take_logs();
+    let reply = f.send(1, "SPAM SPYCLIENT DEL spyone").await;
+    assert_eq!(reply, ["Spy client 'spyone' deleted."]);
+    let spies = &f.module_mut().spies;
+    assert!(!spies.live.contains_key(&1), "{:?}", spies.live);
+    assert!(spies.leaving.contains_key(&SPY), "{:?}", spies.leaving);
+    let (_, log) = f.take_logs();
+    assert!(
+        !log.iter().any(|l| l.contains("spy quit failed")),
+        "{log:?}"
+    );
+}
