@@ -25,7 +25,7 @@ are ported from GNUWorld, the services framework Undernet runs today, with the s
 
 - **ircu3**: the mesh backend (`backend = "ircu3"`) is built on the `ircu3-service` crates, fetched from the
   [ircu3 repository](https://github.com/MrIron-no/ircu3) and **pinned to a git commit** (`rev` in the workspace
-  `Cargo.toml`; currently ircu3 `33ad769`, which speaks mesh protocol 4), so a build does not change when ircu3
+  `Cargo.toml`; currently ircu3 `c9a9f0f5`, which speaks mesh protocol 1), so a build does not change when ircu3
   moves on. RustWorld does not modify ircu3. How RustWorld maps onto ircu3 is in
   [docs/ircu3-interface-contract.md](docs/ircu3-interface-contract.md).
 - **GNUWorld**: the ported modules keep GNUWorld's commands and replies (see [docs/mod/ccontrol.md](docs/mod/ccontrol.md),

@@ -7,7 +7,7 @@ The `Ircu3Mesh` adapter (`crates/mesh-ircu3`) is the only RustWorld code that to
 RustWorld sees only `Action`, `MeshUpdate` and `MeshCommand`. RustWorld does not modify ircu3.
 
 - **Version.** The ircu3 crates are pinned by git commit in the workspace `Cargo.toml`. This document describes the
-  API at that pin, ircu3 commit `33ad769`, which speaks mesh protocol 4. ircu3 items are named by type or function (`ServiceCore::reply_check`)
+  API at that pin, ircu3 commit `c9a9f0f5`, which speaks mesh protocol 1. ircu3 items are named by type or function (`ServiceCore::reply_check`)
   rather than by file and line, because line numbers move.
 - **Two event types.** `ircu3_service::Event` is the **service** event: `Ready`, `StateChanged`, `Message`,
   `Directed` and so on. RustWorld's own `Event` (re-exported in `types.rs`) is the **log** event `ircu3_core::event::Event`, which
@@ -493,6 +493,12 @@ What moved in the service API and the replicated state between the two pins, and
 |---|---|
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
+
+## Changes from ircu3 `4eb80b4c` to `c9a9f0f5`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| Mesh protocol renumbered to 1: the protocol 5 content (echoes, link reports) plus in-band renegotiation after a hot upgrade. A protocol 1 build cannot link to 3/4/5 builds (a cold restart of the network). Rules version 1 and the replicated encodings unchanged. ircu3-node: `Frame::Protocol`, `ProtocolVersion::V1` (V4/V5, `has_link_reports`, `Frame::spoken_at` gone), `Counters::protocol_switches`, `ProtocolRange::contains`, `FrameDecoder::expect_switch`/`switching_to`; ircu3-service unchanged | None in code: RustWorld uses none of the changed node items. RustWorld and the network move together; operating.md says so | |
 
 ## Changes from ircu3 `0e3bad5e` to `4eb80b4c`
 
