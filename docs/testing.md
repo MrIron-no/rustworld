@@ -199,7 +199,10 @@ exists, so the network can be inspected in the failing state.
 
 **Repeated runs on one network.** ircu3 builds before 811b6d7f closed the cross links on a test partition and held
 a peer's links down after a second close within 15 minutes, which could fail the netsplit heal check of a second run.
-The pinned ircu3 keeps links up through a short partition, so runs can follow each other.
+The pinned ircu3 keeps links up through a short partition, so runs can follow each other, but ircu3 damps heals: each
+cut-off of the same server within 15 minutes of the last doubles the hold before the heal (15, 30, 60, then 90 s), so
+on a network partitioned again and again the pseudo-user is back on the far side only about 100 s after the heal. The
+check waits 120 s. To keep heals fast, restart the irc-up mesh between runs or space runs more than 15 minutes apart.
 
 ## Database tests
 

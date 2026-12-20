@@ -2094,7 +2094,10 @@ async fn milestone_against_a_real_ircu3_mesh() {
     );
 
     let mut evidence = Vec::new();
-    let end = Instant::now() + Duration::from_secs(90);
+    // ircu3 damps heals: each cut-off of the same server within 15 minutes of the last doubles the hold (15, 30, 60,
+    // then 90 s, ping_freq). Runs close together cut the same hub off again and again, so allow the full hold plus the
+    // merge (about 6 s) and some slack.
+    let end = Instant::now() + Duration::from_secs(120);
     let mut back = false;
     while Instant::now() < end && !back {
         if let Some(l) = carol.whois(PSEUDO_NICK).await
