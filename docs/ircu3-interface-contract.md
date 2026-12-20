@@ -494,6 +494,12 @@ What moved in the service API and the replicated state between the two pins, and
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
 
+## Changes from ircu3 `c5f90204` to `f160a98d`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| The gateway relays iauthd's registration checks from P10 servers to a service member named in `[[registration.check]]` with `query.answer`: `XQ <member> iauth:<routing> :<line>` arrives as an ordinary `QueryKind::Check` whose `from` is the gateway member, with iauthd's line unchanged (`CHECK <nick> <user> <ip> <host> <account\|*> :<realname>`, no certificate fingerprint); the reply goes back as `XR` from the member's P10 numeric. `CheckDone` comes when the client registers (`disconnect: false`, matched by address and nick), on iauthd's `DISCONNECT` (`true`), when the asking server splits or after 10 idle minutes; none after an `OK`/`NO`. No encoding change | None: `RegCheck::parse` reads the line (the certificate field is optional) and the core routes it as any check. A module sees the gateway as the check's server (`RegCheck::server`). A line with another verb (`VERIFY …`) does not parse and is answered `OK`, fail-open, with a WARN | `check.rs`, `actor/query.rs` |
+
 ## Changes from ircu3 `8902fcec` to `c5f90204`
 
 | ircu3 change | Effect on RustWorld | Code |
