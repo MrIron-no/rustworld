@@ -1,14 +1,27 @@
 //! HELP [command], ported from GNUWorld's `HELPCommand.cc`: every command with its syntax and description, or one
-//! command's. Any user may run it. HELP SPAM comes with the SPAM commands.
+//! command's, or HELP SPAM [section]. Any user may run it.
 
 use rustworld_core::BoxFuture;
 
-use super::{COMMANDS, CommandCtx, Reply, list, lookup};
+use super::{COMMANDS, CommandCtx, Reply, list, lookup, spam};
 
 /// HELP's reply for `args`.
 pub(super) fn help_lines(args: &[String]) -> Reply {
+    // HELPCommand.cc 366-387: HELP SPAM <section>, whatever follows.
+    if let [first, section, ..] = args
+        && first.eq_ignore_ascii_case("SPAM")
+    {
+        return spam::help::section(section);
+    }
     if let [word] = args {
         let name = word.to_ascii_uppercase();
+        // HELPCommand.cc 393-397: HELP SPAM is the overview.
+        if name == "SPAM" {
+            return spam::help::OVERVIEW
+                .iter()
+                .map(|l| (*l).to_owned())
+                .collect();
+        }
         let Some(command) = lookup(&name) else {
             return vec![format!("Unknown command '{name}'. Type HELP for a list.")];
         };
@@ -74,7 +87,7 @@ pub(super) fn help_lines(args: &[String]) -> Reply {
     }
     out.extend([
         " ".to_owned(),
-        "Type HELP <command> for more details.".to_owned(),
+        "Type HELP <command> for more details.  For SPAM: HELP SPAM [section]".to_owned(),
     ]);
     out
 }

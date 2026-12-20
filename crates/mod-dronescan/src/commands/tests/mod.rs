@@ -4,6 +4,12 @@
 mod drone;
 mod flood;
 mod info;
+mod spam;
+mod spam_action;
+mod spam_chan;
+mod spam_event;
+mod spam_exclusion;
+mod spam_rule;
 mod users;
 
 use std::collections::BTreeMap;
@@ -292,6 +298,8 @@ fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
             ("REMUSER", 750),
             ("RESET", 0),
             ("SET", 0),
+            // SPAMCommand.cc: no level for SPAM, each verb checks 300 (read) or 750 (write).
+            ("SPAM", 0),
             ("STATS", 0),
             ("STATUS", 300),
         ])

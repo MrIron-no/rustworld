@@ -471,25 +471,34 @@ impl Dronescan {
             {
                 continue;
             }
-            let burst = Action::BurstJoin {
-                session: me,
-                channel: name.clone(),
-                ts: None,
-                modes: String::new(),
-                args: Vec::new(),
-                op: true,
-                voice: false,
-            };
-            if ctx.submit(burst).is_ok() {
-                continue;
-            }
-            if let Err(e) = ctx.submit(Action::Join {
-                session: me,
-                channel: name.clone(),
-            }) {
-                let text = format!("joining the monitored channel {name} failed: {e}");
-                ctx.log_event(tracing::Level::WARN, None, &text);
-            }
+            join_service_channel(ctx, &name);
         }
+    }
+}
+
+/// The pseudo-user joins the monitored channel `name` (GNUWorld's `JoinChannel`: a burst join with op and no modes),
+/// or plainly when the burst join is refused. Nothing while it is off the network.
+pub(crate) fn join_service_channel(ctx: &Ctx, name: &str) {
+    let Some(me) = ctx.my_pseudo() else {
+        return;
+    };
+    let burst = Action::BurstJoin {
+        session: me,
+        channel: name.to_owned(),
+        ts: None,
+        modes: String::new(),
+        args: Vec::new(),
+        op: true,
+        voice: false,
+    };
+    if ctx.submit(burst).is_ok() {
+        return;
+    }
+    if let Err(e) = ctx.submit(Action::Join {
+        session: me,
+        channel: name.to_owned(),
+    }) {
+        let text = format!("joining the monitored channel {name} failed: {e}");
+        ctx.log_event(tracing::Level::WARN, None, &text);
     }
 }

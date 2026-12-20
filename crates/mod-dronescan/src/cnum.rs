@@ -16,6 +16,13 @@ pub(crate) fn atoi(word: &str) -> i64 {
     if negative { -n } else { n }
 }
 
+/// C's `atoi` into an `int`, as the SPAM commands read their numbers: leading blanks skipped, the `long` glibc's
+/// `strtol` saturates to reduced to its low 32 bits.
+pub(crate) fn atoi_i32(word: &str) -> i32 {
+    // `as` keeps the low bits, as C's conversion from `long` to `int` does.
+    atoi(word.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])) as i32
+}
+
 /// C's `atoi` stored in an `unsigned short` (GNUWorld's `realCutoff` and `maxChans`): the `int` reduced modulo 2^16.
 pub(crate) fn atoi_u16(word: &str) -> u16 {
     // `as` keeps the low bits, as C's conversions to `int` and then to `unsigned short` do.
@@ -92,6 +99,22 @@ mod tests {
         assert_eq!(atoi_u16("x"), 0);
         assert_eq!(atoi_u32("-1"), u32::MAX);
         assert_eq!(atoi_u32("12"), 12);
+    }
+
+    /// The SPAM commands' `atoi` into an `int` (SPAMCommand.cc): leading blanks skipped, as C's; glibc's `strtol`
+    /// saturates and the `int` keeps the low 32 bits.
+    #[test]
+    fn atoi_i32_reads_like_c() {
+        for (word, n) in [
+            ("60", 60),
+            (" 5", 5),
+            ("-3x", -3),
+            ("x", 0),
+            ("4294967297", 1),
+            ("99999999999999999999", -1),
+        ] {
+            assert_eq!(atoi_i32(word), n, "{word}");
+        }
     }
 
     #[test]

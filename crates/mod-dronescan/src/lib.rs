@@ -1,9 +1,10 @@
 //! mod.dronescan: GNUWorld's drone scanner (`mod.dronescan`) ported to RustWorld.
 //!
-//! Phases 1 to 4 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
+//! Phases 1 to 5 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
 //! config, the database, the commands that manage users and exceptional channels, drone detection ([`drone`], wired to
-//! the network in [`detect`]), join floods, nick floods and the G-line queue ([`flood`]), and the spam engine
-//! ([`spam`]) on what the pseudo-user sees. The SPAM commands and spy clients come in later phases.
+//! the network in [`detect`]), join floods, nick floods and the G-line queue ([`flood`]), the spam engine ([`spam`])
+//! on what the pseudo-user sees, and the SPAM commands that manage it ([`commands::spam`]). Spy clients come in a
+//! later phase.
 //!
 //! # Presence
 //!
@@ -15,7 +16,7 @@
 //! The tables live in the PostgreSQL schema `dronescan` of the module's database: the `[core.database]` pool of its
 //! file (or the shared pool its `[core] database` names). `init` applies the migrations compiled into the module
 //! (`migrations/`) and fails the instance if there is no database or the migration fails. The users and exceptional
-//! channels are cached in memory ([`store`]); REHASH reloads them.
+//! channels are cached in memory ([`store`]), as are the spam tables; REHASH reloads them.
 //!
 //! # Access
 //!

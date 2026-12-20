@@ -147,6 +147,15 @@ impl Spam {
         bad
     }
 
+    /// Rebuilds the graph from `tables` after a SPAM command changed them (GNUWorld's `relinkSpamGraph` and pattern
+    /// compiles, `dronescan.cc` 2409-2536): the scores and the repeat tracking are kept. The patterns that did not
+    /// compile.
+    pub fn relink(&mut self, tables: &SpamTables) -> Vec<BadPattern> {
+        let (graph, bad) = Graph::build(tables);
+        self.graph = graph;
+        bad
+    }
+
     /// Drops the scores with no occurrence left in their event's window at `now`, and the scores of events gone.
     /// GNUWorld never drops a score; a spent one counts for nothing and its next occurrence starts it afresh, so
     /// dropping it changes nothing but the memory it holds (a proposed deviation: GNUWorld's grows without bound).

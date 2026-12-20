@@ -22,6 +22,7 @@ mod drone;
 mod help;
 mod info;
 mod list;
+pub mod spam;
 mod users;
 
 use rustworld_core::{AuditRecord, BoxFuture, Ctx};
@@ -52,9 +53,9 @@ pub type Handler = for<'a, 'c> fn(&'a mut CommandCtx<'c>) -> BoxFuture<'a, Reply
 /// GNUWorld's access levels (`levels.h`).
 pub mod level {
     /// Any user: GNUWorld checks no level for CHECK and LIST, nor for its unlisted INVITE, INFO, RESET, SET and STATS
-    /// (only that the sender is an IRC operator who is a user).
+    /// (only that the sender is an IRC operator who is a user). SPAM checks each verb's level itself.
     pub const ANY: i32 = 0;
-    /// ACCESS, STATUS, LASTCOM (and the SPAM reads of later phases).
+    /// ACCESS, STATUS, LASTCOM (the SPAM reads check theirs in the command).
     pub const READ: i32 = 300;
     /// ADDUSER, MODUSER, REMUSER, ADD/REMEXCEPTIONALCHANNEL, REHASH (GNUWorld's `reload`).
     pub const WRITE: i32 = 750;
@@ -207,6 +208,14 @@ pub static COMMANDS: &[CommandInfo] = &[
         syntax: || "<CC|CM|NM|GL|REALCUTOFF|MAXCHANS|CHANNELRANGE> <value>".to_owned(),
         description: "Change a drone detection setting, or turn join-flood G-lines on or off",
         handler: drone::set_command,
+    },
+    CommandInfo {
+        name: "SPAM",
+        level: level::ANY,
+        denied: None,
+        syntax: || spam::SYNTAX.to_owned(),
+        description: spam::DESCRIPTION,
+        handler: spam::spam_command,
     },
     CommandInfo {
         name: "STATS",

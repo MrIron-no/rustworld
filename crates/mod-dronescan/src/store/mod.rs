@@ -41,6 +41,8 @@ macro_rules! ts {
 
 mod channels;
 pub mod spam;
+mod spam_links;
+mod spam_write;
 mod users;
 
 use std::collections::BTreeMap;
@@ -49,6 +51,7 @@ use rustworld_mesh::User;
 use sqlx::PgPool;
 
 pub use self::spam::SpamTables;
+pub use self::spam_links::NewBinding;
 
 /// Why a [`Store`] operation failed.
 #[derive(Debug, thiserror::Error)]

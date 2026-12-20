@@ -109,10 +109,84 @@ fn help_lists_every_command() {
     assert!(lines.contains(&format!("  {:<30} ", "LASTCOM (<count>) (<days>)")));
     assert!(lines.contains(&format!("  {:<30} ", "REHASH")));
     assert_eq!(lines.len(), COMMANDS.len() + 4);
+    assert!(lines.contains(&format!(
+        "  {:<30} - Manage spam detection events, rules, actions, and exclusions",
+        "SPAM <EVENT|RULE|ACTION|EXCLUSION|SPYCLIENT|CHAN> <verb> ..."
+    )));
+    // HELPCommand.cc 461.
     assert_eq!(
         lines.last().unwrap(),
-        "Type HELP <command> for more details."
+        "Type HELP <command> for more details.  For SPAM: HELP SPAM [section]"
     );
+}
+
+/// HELP SPAM is the overview and HELP SPAM <section> a section, whatever follows, any case (HELPCommand.cc
+/// 368-397); an unknown section is refused with its word as typed (380-383).
+#[test]
+fn help_spam_and_its_sections_are_gnuworlds() {
+    let words =
+        |w: &[&str]| help::help_lines(&w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+    let overview = words(&["spam"]);
+    assert_eq!(overview.len(), 32);
+    assert_eq!(overview[0], "SPAM - Spam detection management");
+    assert_eq!(
+        overview[23],
+        r#"wrapped in double quotes, e.g. "Spam detected"; a literal " is written \"."#
+    );
+    assert_eq!(overview[31], "        HELP SPAM CHAN");
+    for (section, len, first, last) in [
+        (
+            "event",
+            48,
+            "SPAM EVENT subcommands:",
+            "  SPAM EVENT DEL pill_regex",
+        ),
+        (
+            "RULE",
+            41,
+            "SPAM RULE subcommands:",
+            "  SPAM RULE REMCHAN  anti_spam_global #watch-me",
+        ),
+        (
+            "Action",
+            21,
+            "SPAM ACTION subcommands:",
+            "  SPAM ACTION DEL kill_now",
+        ),
+        (
+            "exclusion",
+            25,
+            "SPAM EXCLUSION subcommands:",
+            "  SPAM EXCLUSION DEL 2",
+        ),
+        (
+            "spyclient",
+            21,
+            "SPAM SPYCLIENT subcommands:",
+            "  SPAM SPYCLIENT DEL     SpyBot",
+        ),
+        (
+            "chan",
+            31,
+            "SPAM CHAN subcommands:",
+            "  SPAM CHAN REMSPY  #watch-this Spy1",
+        ),
+    ] {
+        let lines = words(&["SPAM", section, "extra"]);
+        assert_eq!(lines.len(), len, "{section}");
+        assert_eq!((lines[0].as_str(), lines[len - 1].as_str()), (first, last));
+    }
+    assert_eq!(
+        words(&["EVENT"])[0],
+        "Unknown command 'EVENT'. Type HELP for a list."
+    );
+    assert_eq!(
+        words(&["spam", "Bogus"]),
+        ["Unknown SPAM section 'Bogus'. Use: EVENT RULE ACTION EXCLUSION SPYCLIENT CHAN"]
+    );
+    assert!(words(&["spam", "event"]).contains(
+        &r#"  SPAM EVENT ADD pill_regex TEXT chan,privmsg "buy.*cheap.*pills" 10 60"#.to_owned()
+    ));
 }
 
 #[test]
