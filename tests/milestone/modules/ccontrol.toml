@@ -9,6 +9,9 @@ umodes = "+iodkw"
 channels = ["#rw-cc-opers", "#rw-cc-limits"]
 msgchan = "#rw-cc-opers"
 limitschan = "#rw-cc-limits"
+# GNUWorld's default oper channel modes, +isn, make the channels invite-only: carol (an IRC operator, no ccontrol
+# oper) must be able to join them to be opped there and to watch the log lines, so no +i.
+oper_channel_modes = "+ns"
 announce_nick = "A"
 bootstrap_coder = { account = "alice", id = 1 }  # irc-up's policyd gives alice account ID 1
 

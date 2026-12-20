@@ -871,13 +871,8 @@ async fn auto_op_checks(
         .collect(Duration::from_secs(15), |l| numeric(l) == Some("381"))
         .await;
     let opered = got.iter().any(|l| numeric(l) == Some("381"));
-    let mut whois = whois_lines(alice, &nick).await;
-    // UWorld's WHOIS names the class the network shows.
-    let class = alice
-        .ask(cc, &format!("WHOIS {nick}"), &src, "Hydra:", t)
-        .await;
-    let admin = has(&class, "is an IRC operator (class admin)");
-    whois.extend(class);
+    let whois = whois_lines(alice, &nick).await;
+    // The class shows in the msgchan's REMOTE OPER line (UWorld's WHOIS, in GNUWorld's text, names none).
     let logged: Vec<String> = carol
         .collect(Duration::from_secs(5), |l| l.contains("REMOTE OPER"))
         .await
@@ -886,9 +881,8 @@ async fn auto_op_checks(
         .collect();
     report.check(
         "ccontrol: auto_op makes a client of alice's account an IRC operator of the CODER class on login (381, WHOIS \
-         313, class admin, REMOTE OPER (+o admin))",
+         313, REMOTE OPER (+o admin))",
         opered
-            && admin
             && whois.iter().any(|l| numeric(l) == Some("313"))
             && logged
                 .iter()
@@ -1329,9 +1323,9 @@ async fn ccontrol_stage(
     let mut lines = Vec::new();
     for _ in 0..6 {
         lines = alice
-            .ask(cc, "LASTCOM 50", &src, "End of command log", t)
+            .ask(cc, "LASTCOM 50", &src, "End of debug log", t)
             .await;
-        if has(&lines, "End of command log") && has(&lines, "REMGLINE") {
+        if has(&lines, "End of debug log") && has(&lines, "REMGLINE") {
             break;
         }
         sleep(Duration::from_secs(1)).await;
@@ -1344,14 +1338,15 @@ async fn ccontrol_stage(
             "KICK",
             "ANNOUNCE",
             "LIMITS",
-            "End of command log",
+            "End of debug log",
         ]
         .iter()
         .all(|w| has(&lines, w)),
         lines,
     );
 
-    // The msgchan: the command log, posted by UWorld through the irc log sink.
+    // The msgchan: the command log in GNUWorld's per-command lines (`GLINE <mask> <duration> <reason>`, which name no
+    // oper), posted by UWorld through the irc log sink.
     let logged = msgchan_seen
         .into_iter()
         .chain(carol.collect(Duration::from_secs(10), |_| false).await)
@@ -1359,7 +1354,8 @@ async fn ccontrol_stage(
         .collect::<Vec<_>>();
     report.check(
         "ccontrol: the msgchan receives log lines",
-        has(&logged, "alice (") && has(&logged, "GLINE"),
+        has(&logged, &format!(": GLINE {CC_GLINE_MASK} "))
+            && has(&logged, &format!(": REMGLINE {CC_GLINE_MASK}")),
         logged,
     );
 }
