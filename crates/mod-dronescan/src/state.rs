@@ -3,7 +3,7 @@
 //!
 //! The old process's [`Dronescan::save`] is encoded as MessagePack with named fields ([`encode`], format
 //! [`STATE_VERSION`]); the new process decodes it in `restore_state`, before `init`, and `init` applies it once the
-//! tables are loaded ([`Dronescan::apply_restored`]), since loading the spam graph forgets the repeat tracking. Kept:
+//! tables are loaded (`Dronescan::apply_restored`), since loading the spam graph forgets the repeat tracking. Kept:
 //!
 //! - **STATUS's start**, so the uptime goes on;
 //! - **drone detection's active list**, and the first calibration after the upgrade leaves those channels out of its
