@@ -27,7 +27,8 @@ config = "modules/dronescan.toml"
 Its settings are in `modules/dronescan.toml` under GNUWorld's key names in snake_case (see
 `examples/modules/dronescan.toml`, which lists every key with its default, GNUWorld's example value). Unknown keys are
 errors. Durations are strings (`"90"`, `"5m"`, `"1h30m"`) and must be longer than zero, except
-`second_spy_join_interval`. No setting is applied live: `reload-config` accepts an unchanged file and refuses a changed
+`second_spy_join_interval` and `recalibrate_interval`, where `"0"` turns the second spy and the periodic calibration
+off. No setting is applied live: `reload-config` accepts an unchanged file and refuses a changed
 one; reload the instance to apply it.
 
 | Key | Default | Meaning |
@@ -543,17 +544,27 @@ GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`sav
 [modules.md](../modules.md#hot-upgrade-save_state-and-restore_state)):
 
 - **kept**: STATUS's start (the uptime goes on), the active list (the calibration at the first `Ready` does not
-  report its channels again), the G-line queue and the recently G-lined IPs, the spam engine's scores, repeat
-  tracking and delayed actions (each runs when it is due, from the first event after the upgrade), and the spy
+  report its channels again), the G-line queue and the recently G-lined IPs, the spam engine's scores and repeat
+  tracking (bounded, see below) and its delayed actions (each runs when it is due, from the first event after the
+  upgrade), and the spy
   clients' bookkeeping: which pool user is which spy, the channels each covers as primary or second, cooldowns, kick
   windows and stopped channels, pending joins and personal quits, the joins awaiting the members' confirmation, the
   quits to ask again, and each spy's return backoff;
 - **the spies stay on the network**: the core carries them and announces them after the first `Ready`; the module
-  keeps each (no quit, no new introduce), replaces one that left meanwhile, introduces again one that was still on
-  its way, quits again one whose quit was asked before the upgrade, and detaches one deleted or disabled meanwhile;
+  keeps each (no quit, no new introduce), replaces one that left meanwhile (after its return backoff), introduces
+  again one that was still on its way (under its own nick; while a client of it is still on the network, quit by the
+  core, it waits 10 seconds for it to leave, and takes a suffix only if the nick is taken still), quits again one
+  whose quit was asked before the upgrade, detaches one deleted or disabled meanwhile, and leaves a channel deleted,
+  disabled or made `joinasservice` meanwhile (its spies part, its pending joins are cancelled);
 - **not kept**: what SET changed (the file's values come back, as after a reload), the join and nick counters and the
   cross-channel tracker (the grace period after the `Ready` starts them again), and the calibration, made again at
   the `Ready`.
+
+The spam state saved and restored is bounded so a save stays well within the core's 2 seconds for `save_state`: at
+most 50 000 repeat-tracked texts (those expiring last) and 50 000 scoring buckets (the most recently scored), with at
+most 100 000 occurrences across each (the newest; 10 000 per text, as live). What is beyond is forgotten, as the
+sweep forgets what expires. The gauges (`drone_channels_active`, `gline_queue_length`) show the handed-over state
+from the start.
 
 A state this build cannot read (another format) is refused: the instance then starts fresh, and its carried spies,
 unknown to it, are quit when announced.
@@ -572,13 +583,17 @@ cargo run --release -p rustworld-mod-dronescan --bin dronescan-import -- --dry-r
   `DRONESCAN_IMPORT_TO` the database the instance's pool points at. `--from` and `--to` work too, but arguments show
   in the process list and these URLs usually carry passwords. Error messages never print the URLs.
 - The module's migrations are applied to the target first (they stay applied after a dry run), then everything is
-  written in **one transaction**. `--dry-run` rolls it back and prints what would be imported.
+  written in **one transaction**. `--dry-run` rolls it back and prints what would be imported; it leaves nothing
+  else behind (the tables' id sequences are set only just before a commit, each to its table's highest id, an empty
+  table's left alone).
 - A target with rows in any table the import writes is refused. `--force` imports anyway: a row with the same key (an
   account, a channel, a name or nick without case, an exclusion's type and value, a rule's event or action) is updated,
-  so running it again changes nothing. Nothing is deleted.
+  so running it again changes nothing: a timestamp GNUWorld never set (0) keeps the target's, as does `last_seen`
+  when GNUWorld's is 0. Nothing is deleted.
 - **Users need their account ID.** GNUWorld's dronescan stores none, and RustWorld's users are identified by account
   and account ID only: give each with `--account-id <account>=<id>` (ircu2's `acc_id`, X's user ID). A user without
-  one is skipped and listed; add it later with ADDUSER while it is logged in.
+  one is skipped and listed; add it later with ADDUSER while it is logged in. An ID given for an account no GNUWorld
+  user has is listed and not used; an account given with different IDs is listed and its user not imported.
 - The output lists the rows written per table and **every source row left out, with the reason**.
 
 | GNUWorld | RustWorld | Notes |
@@ -586,12 +601,12 @@ cargo run --release -p rustworld-mod-dronescan --bin dronescan-import -- --dry-r
 | `users` | `users` | By `user_name` (lowercased) with `access`, `last_seen`, `created`, `last_updated(_by)`; only with an account ID; a level of 0 or less, or a name that is no account's, is skipped |
 | `exceptionalChannels` | `exceptional_channels` | By casefolded name |
 | `spyclients` | `spy_clients` | By nick without case; an empty account is none |
-| `spam_events` | `spam_events` | By name without case; an event type GNUWorld's HEAD does not have, or a target outside 0 to 255, is skipped; `requires_event_id` follows the imported ids |
-| `spam_rules` | `spam_rules` | By name without case; `points_per` other than `IP` is `CLIENT` and `report_source` other than `SPYCLIENT` is `BOT`, as GNUWorld reads them; `wait_on_rule_id` follows the imported ids |
+| `spam_events` | `spam_events` | By name without case; an event type GNUWorld's HEAD does not have, or a target outside 0 to 255, is skipped; `requires_event_id` follows the imported ids (one pointing at an event left out is none, and listed) |
+| `spam_rules` | `spam_rules` | By name without case; `points_per` other than `IP` is `CLIENT` and `report_source` other than `SPYCLIENT` is `BOT`, as GNUWorld reads them; `wait_on_rule_id` follows the imported ids (one pointing at a rule left out is none, and listed) |
 | `spam_actions` | `spam_actions` | By name without case; an action type other than GLINE or KILL (GNUWorld's removed REPORT) is skipped |
-| `spam_rule_events`, `spam_rule_actions`, `spam_rule_channels`, `monitored_channel_spyclients` | the same | By the imported rows; a link to a row left out is skipped |
+| `spam_rule_events`, `spam_rule_actions`, `spam_rule_channels`, `monitored_channel_spyclients` | the same | By the imported rows; a link to a row left out is skipped; a rule's channel in lower case, as GNUWorld's ADDCHAN stores it |
 | `spam_exclusions` | `spam_exclusions` | By type and value; a type GNUWorld does not have is skipped |
-| `monitored_channels` | `monitored_channels` | By name, in lower case; a name that is no channel's is skipped |
+| `monitored_channels` | `monitored_channels` | By name, in lower case; a name that is no channel's, or one differing from another only in case, is skipped |
 
 GNUWorld's ids are kept where the target does not use them, so the ids the SPAM commands show stay the same on a
 fresh target. A negative number GNUWorld reads as "none" (`max_occurrence`, `duration`, `rand_min`, `rand_max`, the
@@ -681,7 +696,8 @@ GNUWorld bugs that are fixed:
 - LASTCOM reads the shared audit log, so it lists what the audit log recorded (the command and its arguments, by
   account) rather than GNUWorld's raw lines.
 - STATUS's uptime counts from when the module's code first ran in the process (the first instance), since the core
-  does not expose the process's start; GNUWorld counted from the server's start.
+  does not expose the process's start; GNUWorld counted from the server's start. It goes on across a hot upgrade
+  (the start is handed over).
 - CHECK shows the name of each user's server where GNUWorld showed its two-character P10 numeric, which a mesh user
   does not have (user decision).
 - CTCP VERSION answers `RustWorld DroneScan <version>` (user decision).
@@ -751,6 +767,13 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
 - Minor ones from phases 1 to 3: the G-line ID counter is not shared with other modules; missing config keys take
   their defaults instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the
   users cache always reloads.
+- Across a hot upgrade, what SET changed, the join and nick counters and the cross-channel tracker, and the
+  calibration are not carried (H7); the spam scores are, where the plan had them restart empty (H4).
+- `dronescan-import --account-id <account>=<id>` gives users the account IDs GNUWorld does not store; without it no
+  user is imported (I1).
+- `dronescan-import` skips and lists the source rows RustWorld's schema cannot hold (unknown event, action or
+  exclusion types, a target outside 0 to 255, a name that is no channel's, names differing only in case), where
+  GNUWorld would load them and ignore them at run time (I5).
 - Not built, for the user to decide: disabling rules of threshold 0 or less (S21, P25), refusing `SET <name> name`
   with no value (P57).
 
