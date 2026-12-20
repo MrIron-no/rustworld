@@ -376,8 +376,6 @@ impl Module for Cloner {
                 NetEvent::Shutdown { .. } => self.timers.stop(ctx),
                 NetEvent::Ready => self.reconcile_now(ctx),
                 NetEvent::PacedDone { id, .. } => self.in_flight.ended(*id),
-                // A recovery: a `PacedDone` may have been lost on the way.
-                NetEvent::Resync => self.in_flight.clear(),
                 NetEvent::LinkLost { .. } => self.clones.link_lost(),
                 _ => {}
             }

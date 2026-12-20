@@ -15,7 +15,9 @@
 //!   - `NotAllowed` and `Host`: the batch is dropped with a WARN (the grant lacks a scope or a service grant, or the
 //!     core's queue is full or gone).
 //! - **Delayed JOIN** ([`paced_join`]): up to `per_second` clones join the channel, read from the state of this tick,
-//!   until the total has been tried; it stops early when a round joins none (GNUWorld).
+//!   until the total has been tried; it stops early when a round joins none (GNUWorld). A round the host is too busy
+//!   to take is tried again at the next tick, for at most [`MAX_BUSY_ROUNDS`] ticks in a row, then the JOIN stops with
+//!   a WARN.
 //! - **CYCLE** ([`Timers::cycle_due`], [`cycle`]): every `secs` ticks, `floor(clones * pct / 100)` random clones quit
 //!   and are queued again with the flags and channels the state shows for them ([`respawn_settings`]), as GNUWorld
 //!   reads them off the live client; the next ticks introduce them and they join those channels once landed, as far
@@ -47,6 +49,9 @@ use crate::random;
 
 /// The interval of the module's timer.
 pub const TICK: Duration = Duration::from_secs(1);
+
+/// How many ticks in a row a delayed JOIN waits for a busy host before it gives up.
+pub const MAX_BUSY_ROUNDS: u32 = 30;
 
 /// What the timer needs of the network beyond a [`Net`]: introducing users.
 pub trait Pool: Net {
@@ -121,15 +126,37 @@ pub fn load(clones: &mut Clones, cfg: &Config, rng: &mut StdRng, net: &mut dyn P
 }
 
 /// Lets up to `per_second` clones of the delayed JOIN join its channel; ends it when none joined or none are left to
-/// try. Returns how many joined.
+/// try. A round the host is too busy to take ([`crate::commands::Busy`]) is tried again at the next tick, up to [`MAX_BUSY_ROUNDS`]
+/// in a row; then the JOIN ends with a WARN. Returns how many joined.
 pub fn paced_join(clones: &mut Clones, net: &mut dyn Net) -> usize {
     let Some(d) = clones.delayed_join.clone() else {
         return 0;
     };
     let n = d.remaining.min(d.per_second);
     let remaining = d.remaining - n;
-    let joined = join_clones(clones, net, n, &d.channel);
-    clones.delayed_join = (joined > 0 && remaining > 0).then_some(DelayedJoin { remaining, ..d });
+    let Ok(joined) = join_clones(clones, net, n, &d.channel) else {
+        let busy_rounds = d.busy_rounds.saturating_add(1);
+        if busy_rounds >= MAX_BUSY_ROUNDS {
+            tracing::warn!(
+                "delayed JOIN of {} stopped: the host was busy for {busy_rounds} ticks in a row; {} clones not joined",
+                d.channel,
+                d.remaining
+            );
+            clones.delayed_join = None;
+        } else {
+            tracing::debug!(
+                "delayed JOIN of {}: the host is busy; trying again",
+                d.channel
+            );
+            clones.delayed_join = Some(DelayedJoin { busy_rounds, ..d });
+        }
+        return 0;
+    };
+    clones.delayed_join = (joined > 0 && remaining > 0).then_some(DelayedJoin {
+        remaining,
+        busy_rounds: 0,
+        ..d
+    });
     joined
 }
 

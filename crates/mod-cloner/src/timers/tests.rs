@@ -11,6 +11,7 @@ use rustworld_util::irc::casefold;
 use rustworld_util::join::JoinRefusal;
 
 use super::*;
+use crate::commands::Busy;
 
 /// The first clone; the clones are `CLONE..CLONE + CLONES`.
 const CLONE: u128 = 0x100;
@@ -26,6 +27,8 @@ struct FakePool {
     quits: Vec<SessionId>,
     stuck: BTreeSet<SessionId>,
     skipped: Vec<JoinRefusal>,
+    /// How many more batches the host is too busy to take.
+    busy: u32,
 }
 
 impl Net for FakePool {
@@ -55,6 +58,13 @@ impl Net for FakePool {
     }
     fn join_skipped(&mut self, refusal: &JoinRefusal) {
         self.skipped.push(*refusal);
+    }
+    fn act_all(&mut self, actions: Vec<Action>) -> Result<usize, Busy> {
+        if self.busy > 0 {
+            self.busy -= 1;
+            return Err(Busy);
+        }
+        Ok(actions.into_iter().filter(|a| self.act(a.clone())).count())
     }
 }
 
@@ -102,6 +112,7 @@ fn pool(results: Vec<Result<(), SpawnError>>) -> FakePool {
         quits: Vec::new(),
         stuck: BTreeSet::new(),
         skipped: Vec::new(),
+        busy: 0,
     }
 }
 
@@ -481,6 +492,7 @@ fn the_delayed_join_paces_and_ends() {
         channel: "#OPEN".into(),
         per_second: 2,
         remaining: 3,
+        busy_rounds: 0,
     });
     assert_eq!(paced_join(&mut c, &mut p), 2);
     assert_eq!(c.delayed_join.as_ref().map(|d| d.remaining), Some(1));
@@ -507,10 +519,60 @@ fn the_delayed_join_stops_when_a_round_joins_none() {
             channel: channel.into(),
             per_second: 2,
             remaining: 4,
+            busy_rounds: 0,
         });
         assert_eq!(paced_join(&mut c, &mut p), 0);
         assert_eq!(c.delayed_join, None, "{channel}");
     }
+    assert!(p.actions.is_empty());
+}
+
+#[test]
+fn a_delayed_join_round_the_host_is_too_busy_for_is_tried_again() {
+    let mut c = landed();
+    let mut p = pool(Vec::new());
+    p.busy = 2;
+    c.delayed_join = Some(DelayedJoin {
+        channel: "#open".into(),
+        per_second: 2,
+        remaining: 3,
+        busy_rounds: 0,
+    });
+    assert_eq!(paced_join(&mut c, &mut p), 0);
+    assert_eq!(paced_join(&mut c, &mut p), 0);
+    assert_eq!(
+        c.delayed_join
+            .as_ref()
+            .map(|d| (d.remaining, d.busy_rounds)),
+        Some((3, 2)),
+        "kept, nothing counted as tried"
+    );
+    assert_eq!(paced_join(&mut c, &mut p), 2);
+    assert_eq!(
+        c.delayed_join
+            .as_ref()
+            .map(|d| (d.remaining, d.busy_rounds)),
+        Some((1, 0))
+    );
+}
+
+#[test]
+fn a_delayed_join_gives_up_on_a_host_busy_for_too_long() {
+    let mut c = landed();
+    let mut p = pool(Vec::new());
+    p.busy = u32::MAX;
+    c.delayed_join = Some(DelayedJoin {
+        channel: "#open".into(),
+        per_second: 2,
+        remaining: 3,
+        busy_rounds: 0,
+    });
+    for _ in 1..MAX_BUSY_ROUNDS {
+        assert_eq!(paced_join(&mut c, &mut p), 0);
+        assert!(c.delayed_join.is_some());
+    }
+    assert_eq!(paced_join(&mut c, &mut p), 0);
+    assert_eq!(c.delayed_join, None);
     assert!(p.actions.is_empty());
 }
 
@@ -523,6 +585,7 @@ fn a_tick_loads_joins_and_cycles() {
         channel: "#open".into(),
         per_second: 1,
         remaining: 5,
+        busy_rounds: 0,
     });
     c.cycle = every(2, 50.0);
     let mut t = Timers::new();
@@ -591,6 +654,7 @@ fn work_is_queued_clones_a_delayed_join_or_a_cycle() {
         channel: "#c".into(),
         per_second: 1,
         remaining: 1,
+        busy_rounds: 0,
     });
     assert!(Timers::needed(&c));
     c.delayed_join = None;

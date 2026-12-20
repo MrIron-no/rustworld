@@ -8,7 +8,7 @@ use rustworld_util::join::join_allowed;
 use super::clones::{Clones, DelayedJoin};
 use rustworld_util::command::is_numeric;
 
-use super::{BULK_BUSY, Net, action_text, digits, with_channel_prefix};
+use super::{BULK_BUSY, Busy, Net, action_text, digits, with_channel_prefix};
 
 /// Whether a bulk command must wait for the batch still being sent ([`Net::bulk_running`]); if so, says so.
 fn bulk_refused(net: &mut dyn Net) -> bool {
@@ -26,11 +26,17 @@ fn find_channel<'a>(state: &'a State, name: &str) -> Option<&'a Channel> {
 
 /// Makes up to `n` of the clones join `channel`, in order, skipping each one already on it or that the channel's
 /// join rules refuse (`rustworld_util::join::join_allowed`, each refusal reported to [`Net::join_skipped`]); stops
-/// looking once `n` are found. The joins go as one batch ([`Net::act_all`]); returns how many were submitted.
-pub fn join_clones(clones: &Clones, net: &mut dyn Net, n: usize, channel: &str) -> usize {
+/// looking once `n` are found. The joins go as one batch ([`Net::act_all`]); returns how many were submitted, or
+/// [`Busy`] when the host could not take the batch now.
+pub fn join_clones(
+    clones: &Clones,
+    net: &mut dyn Net,
+    n: usize,
+    channel: &str,
+) -> Result<usize, Busy> {
     let state = net.state();
     let Some(chan) = find_channel(state, channel) else {
-        return 0;
+        return Ok(0);
     };
     let hidden_host = ircu3_core::rules::settings(state).hidden_host.clone();
     let mut allowed = Vec::new();
@@ -121,6 +127,7 @@ pub(super) fn join(clones: &mut Clones, net: &mut dyn Net, command: &str, st: &T
             channel,
             per_second,
             remaining: total,
+            busy_rounds: 0,
         });
         net.reply(&format!(
             "Queuing {per_second} clones per second ({total} in total)."
@@ -131,8 +138,10 @@ pub(super) fn join(clones: &mut Clones, net: &mut dyn Net, command: &str, st: &T
     if bulk_refused(net) {
         return;
     }
-    let joined = join_clones(clones, net, total, &channel);
-    net.reply(&format!("Done. {joined} clones joined."));
+    match join_clones(clones, net, total, &channel) {
+        Ok(joined) => net.reply(&format!("Done. {joined} clones joined.")),
+        Err(Busy) => net.reply(BULK_BUSY),
+    }
 }
 
 /// PART `<#channel> [n] [reason]`.
@@ -178,8 +187,10 @@ pub(super) fn part(clones: &mut Clones, net: &mut dyn Net, command: &str, st: &T
             reason: reason.clone(),
         })
         .collect();
-    let parted = net.act_all(parts);
-    net.reply(&format!("Done. {parted} clones parted."));
+    match net.act_all(parts) {
+        Ok(parted) => net.reply(&format!("Done. {parted} clones parted.")),
+        Err(Busy) => net.reply(BULK_BUSY),
+    }
 }
 
 /// Quits up to `n` clones, in order, with `reason`, as one request ([`Net::quit_all`]); returns how many the core
@@ -283,7 +294,9 @@ pub(super) fn say(clones: &Clones, net: &mut dyn Net, command: &str, st: &Tokens
             text: text.clone(),
         })
         .collect();
-    net.act_all(messages);
+    if net.act_all(messages) == Err(Busy) {
+        net.reply(BULK_BUSY);
+    }
 }
 
 /// Whether user `session` is one the clones must not message: the module's own pseudo-user, one of its clones, a

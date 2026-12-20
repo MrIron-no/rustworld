@@ -128,7 +128,8 @@ added): all of them, or the first `n`. A clone is skipped when the channel's rul
 invite-only, key, limit, registered-only, TLS-only, banned). With `-d` the joins are spread: that many clones per second.
 Replies: `Usage: JOIN <#channel> [# of clones] [-d # of clones per second]`; `Unable to locate that channel.`;
 `Done. <n> clones joined.`; with `-d`, `Queuing <per_second> clones per second (<total> in total).`, and
-`Joining of clones ongoing. Please wait.` while an earlier `-d` is running.
+`Joining of clones ongoing. Please wait.` while an earlier `-d` is running. A `-d` round the host is too busy to take is tried again
+the next second, for 30 seconds at most; then the JOIN stops with a WARN in the log.
 
 **PART** `<#channel> [# of clones] [reason]` makes clones on the channel part, all or the first `n`, with the reason.
 Replies: `Usage: PART <#channel> [# of clones] [reason]`; `Unable to locate that channel.`; `Done. <n> clones parted.`
@@ -163,8 +164,9 @@ member), the module's own pseudo-user, or one of its clones.
   in to accounts, and a service that trusts accounts would take their messages for the account owners'.
 - **Bulk actions are paced:** 256 per 100 ms, one batch at a time. While the module's last batch is still being
   sent, JOIN, PART and the SAYALL family reply `A bulk action is still running; try again when it has finished.` and
-  do nothing, so bulk commands in a row do not add up to a faster rate. A batch whose end the module never hears of
-  stops counting a minute after it should have finished, or at once when the module resyncs.
+  do nothing, so bulk commands in a row do not add up to a faster rate. They give the same reply when the host is
+  too busy to take the batch. A batch whose end the module never hears of
+  stops counting a minute after it should have finished (a resync does not end it: the host still reports the end).
 - **Refused clones are retried.** A clone the core refuses (a nick in use, say) is queued again, twice at most, then
   dropped. The refusals are logged at WARN, once per second.
 - **QUIT `n` quits fewer** when some of the first `n` clones are no longer the core's, and the reply counts the ones

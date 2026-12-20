@@ -116,16 +116,46 @@ async fn bulk_commands_go_one_batch_at_a_time() {
     assert_eq!(replies, ["Done. 3 clones joined."]);
 }
 
-/// A `Resync` forgets the batches in flight: their `PacedDone` may have been lost, and must not hold the bulk
-/// commands back for good.
+/// A `Resync` leaves the batches in flight alone: the host still delivers their `PacedDone`, which is what opens the
+/// gate again.
 #[tokio::test]
-async fn a_resync_lets_bulk_commands_through_again() {
+async fn a_resync_does_not_let_bulk_commands_through() {
+    let (mut m, ctx, mut rx, state) = cloner().await;
+    command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
+    let (batches, _) = drain(&mut rx);
+    let [first] = batches[..] else {
+        panic!("{batches:?}")
+    };
+    event(&mut m, &ctx, NetEvent::Resync).await;
+    command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
+    assert_eq!(
+        drain(&mut rx),
+        (Vec::new(), vec![commands::BULK_BUSY.to_owned()])
+    );
+    let done = NetEvent::PacedDone {
+        id: first,
+        sent: 3,
+        cancelled: false,
+    };
+    m.handle(&ctx, deliver(done, state.clone())).await.unwrap();
+    command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
+    let (batches, replies) = drain(&mut rx);
+    assert_eq!(batches.len(), 1);
+    assert!(replies.is_empty(), "{replies:?}");
+}
+
+/// A batch whose `PacedDone` never comes holds the gate for its pace and [`commands::BULK_GRACE`], on the monotonic
+/// clock.
+#[tokio::test(start_paused = true)]
+async fn a_lost_paced_done_holds_the_gate_until_the_grace_runs_out() {
     let (mut m, ctx, mut rx, state) = cloner().await;
     command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
     assert_eq!(drain(&mut rx).0.len(), 1);
+    // One round of 3 actions: its pace is one interval, then the grace.
+    tokio::time::advance(commands::BULK_GRACE).await;
     command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
     assert_eq!(drain(&mut rx).1, [commands::BULK_BUSY]);
-    event(&mut m, &ctx, NetEvent::Resync).await;
+    tokio::time::advance(commands::BULK_INTERVAL).await;
     command(&mut m, &ctx, &state, "SAYALL #rw hello").await;
     let (batches, replies) = drain(&mut rx);
     assert_eq!(batches.len(), 1);

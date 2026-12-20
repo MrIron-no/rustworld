@@ -46,6 +46,8 @@ pub(super) struct FakeNet {
     pub(super) own: Option<SessionId>,
     /// Whether a bulk batch is still running.
     pub(super) running: bool,
+    /// Whether the host is too busy to take a batch.
+    pub(super) busy: bool,
 }
 
 impl Net for FakeNet {
@@ -75,11 +77,14 @@ impl Net for FakeNet {
         self.quits.push((session, reason.to_owned()));
         true
     }
-    fn act_all(&mut self, actions: Vec<Action>) -> usize {
+    fn act_all(&mut self, actions: Vec<Action>) -> Result<usize, Busy> {
+        if self.busy {
+            return Err(Busy);
+        }
         self.batches.push(actions.len());
         let n = actions.len();
         self.actions.extend(actions);
-        n
+        Ok(n)
     }
     fn quit_all(&mut self, sessions: Vec<SessionId>, reason: &str) -> Vec<SessionId> {
         self.quit_batches.push(sessions.len());
@@ -197,6 +202,7 @@ fn net_with(state: State, granted: &[Scope]) -> FakeNet {
         quit_batches: Vec::new(),
         own: Some(SessionId(PSEUDO)),
         running: false,
+        busy: false,
     }
 }
 
@@ -599,6 +605,7 @@ fn join_with_d_queues_a_delayed_join() {
             channel: "#open".to_owned(),
             per_second: 2,
             remaining: 3,
+            busy_rounds: 0,
         })
     );
     assert_eq!(

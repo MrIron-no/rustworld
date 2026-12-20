@@ -88,6 +88,8 @@ pub struct DelayedJoin {
     pub per_second: usize,
     /// Clones still to join.
     pub remaining: usize,
+    /// Ticks in a row at which the host was too busy to take the round ([`crate::commands::Busy`]).
+    pub busy_rounds: u32,
 }
 
 /// The module's clones and the settings of its timers.

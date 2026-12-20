@@ -124,31 +124,39 @@ fn bulk_commands_wait_for_the_running_batch() {
     assert_eq!(n.batches, [3]);
 }
 
-/// A batch is in flight from its submission until its end, or until it has overrun its pace by [`BULK_GRACE`];
-/// clearing forgets every batch.
+/// A batch is in flight from its submission until its end, or until it has overrun its pace by [`BULK_GRACE`] on
+/// the monotonic clock.
 #[test]
-fn in_flight_batches_end_clear_or_time_out() {
-    let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap();
+fn in_flight_batches_end_or_time_out() {
+    let t0 = tokio::time::Instant::now();
     let mut f = InFlight::default();
-    assert!(!f.running(0));
-    f.started(PacedId(1), 1, 1_000);
-    f.started(PacedId(2), 1, 1_000);
-    assert!(f.running(1_000));
+    assert!(!f.running(t0));
+    f.started(PacedId(1), 1, t0);
+    f.started(PacedId(2), 1, t0);
+    assert!(f.running(t0));
     f.ended(PacedId(1));
-    assert!(f.running(1_000), "the other batch still runs");
+    assert!(f.running(t0), "the other batch still runs");
     f.ended(PacedId(7));
     f.ended(PacedId(2));
-    assert!(!f.running(1_000));
-
-    f.started(PacedId(3), 1, 0);
-    f.clear();
-    assert!(!f.running(0));
+    assert!(!f.running(t0));
 
     // A batch of three rounds is given its three intervals and the grace, then forgotten.
     let actions = 2 * BULK_BURST as usize + 1;
-    f.started(PacedId(4), actions, 0);
-    let deadline = ms(BULK_INTERVAL * 3 + BULK_GRACE);
-    assert!(f.running(deadline - 1));
+    f.started(PacedId(4), actions, t0);
+    let deadline = t0 + BULK_INTERVAL * 3 + BULK_GRACE;
+    assert!(f.running(deadline - Duration::from_millis(1)));
     assert!(!f.running(deadline));
-    assert!(!f.running(0), "forgotten for good");
+    assert!(!f.running(t0), "forgotten for good");
+}
+
+/// A bulk command whose batch the host is too busy to take says so rather than report nothing done.
+#[test]
+fn a_bulk_command_the_host_is_too_busy_for_says_so() {
+    let mut c = landed();
+    let mut n = net();
+    n.busy = true;
+    for text in ["JOIN #open", "PART #here", "SAYALL #open hi"] {
+        assert_eq!(cmd(&mut c, &mut n, text), [BULK_BUSY], "{text}");
+    }
+    assert!(n.actions.is_empty());
 }

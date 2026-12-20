@@ -19,7 +19,9 @@ mod tests_bulk;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use rustworld_core::{Ctx, PacedId, Scope};
+use tokio::time::Instant;
+
+use rustworld_core::{Ctx, PacedId, Scope, SubmitError};
 use rustworld_mesh::{Action, InboundMessage, SessionId, Source, State};
 use rustworld_util::command::Tokens;
 use rustworld_util::join::JoinRefusal;
@@ -49,9 +51,10 @@ pub trait Net {
     /// Quits clone `session` with `reason`; false when the core did not take the request.
     fn quit(&mut self, session: SessionId, reason: &str) -> bool;
     /// Submits `actions` (clones joining, parting or speaking, one each) as one batch, paced so that the host's queue
-    /// takes them a few at a time; returns how many were taken. By default each goes through [`Net::act`].
-    fn act_all(&mut self, actions: Vec<Action>) -> usize {
-        actions.into_iter().filter(|a| self.act(a.clone())).count()
+    /// takes them a few at a time; returns how many were taken, or [`Busy`] when the host cannot take a batch now. By
+    /// default each goes through [`Net::act`].
+    fn act_all(&mut self, actions: Vec<Action>) -> Result<usize, Busy> {
+        Ok(actions.into_iter().filter(|a| self.act(a.clone())).count())
     }
     /// Quits the clones `sessions` with `reason` as one request; returns the sessions whose quit the core took. By
     /// default each goes through [`Net::quit`].
@@ -74,6 +77,11 @@ pub trait Net {
     }
 }
 
+/// A batch the host could not take now ([`Net::act_all`]): its request queue, or the module's room for paced actions,
+/// is full. Nothing was queued; the same batch may be tried again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
 /// How many actions of a batch ([`Net::act_all`]) the host sends per [`BULK_INTERVAL`].
 pub const BULK_BURST: u32 = 256;
 
@@ -86,23 +94,25 @@ pub const BULK_BUSY: &str = "A bulk action is still running; try again when it h
 /// How long a batch may overrun its pace before it no longer counts as running: its `PacedDone` may have been lost.
 pub const BULK_GRACE: Duration = Duration::from_secs(60);
 
-/// The paced batches the module submitted that have not ended yet (`NetEvent::PacedDone`), each with the wall-clock
-/// time (unix ms) at which it is given up on: its rounds at [`BULK_BURST`] per [`BULK_INTERVAL`], and [`BULK_GRACE`].
+/// The paced batches the module submitted that have not ended yet, each with the monotonic instant at which it is
+/// given up on: its rounds at [`BULK_BURST`] per [`BULK_INTERVAL`], and [`BULK_GRACE`]. Only a batch's own
+/// `NetEvent::PacedDone` ends it before then: the host delivers that event even across a resync (it is directed, not
+/// part of the view).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct InFlight {
-    batches: BTreeMap<PacedId, u64>,
+    batches: BTreeMap<PacedId, Instant>,
 }
 
 impl InFlight {
-    /// Batch `id` of `actions` actions was submitted at `now_ms`.
-    pub fn started(&mut self, id: PacedId, actions: usize, now_ms: u64) {
+    /// Batch `id` of `actions` actions was submitted at `now`.
+    pub fn started(&mut self, id: PacedId, actions: usize, now: Instant) {
         let burst = usize::try_from(BULK_BURST).unwrap_or(usize::MAX);
         let rounds = u32::try_from(actions.div_ceil(burst)).unwrap_or(u32::MAX);
         let pace = BULK_INTERVAL
             .saturating_mul(rounds)
             .saturating_add(BULK_GRACE);
-        let pace = u64::try_from(pace.as_millis()).unwrap_or(u64::MAX);
-        self.batches.insert(id, now_ms.saturating_add(pace));
+        let until = now.checked_add(pace).unwrap_or(now + BULK_GRACE);
+        self.batches.insert(id, until);
     }
 
     /// Batch `id` ended; an unknown one is ignored.
@@ -110,14 +120,9 @@ impl InFlight {
         self.batches.remove(&id);
     }
 
-    /// Forgets every batch: after a resync, whose `PacedDone`s may have been lost.
-    pub fn clear(&mut self) {
-        self.batches.clear();
-    }
-
-    /// Whether a batch is running at `now_ms`; one past its time is forgotten.
-    pub fn running(&mut self, now_ms: u64) -> bool {
-        self.batches.retain(|_, until| now_ms < *until);
+    /// Whether a batch is running at `now`; one past its time is forgotten.
+    pub fn running(&mut self, now: Instant) -> bool {
+        self.batches.retain(|_, until| now < *until);
         !self.batches.is_empty()
     }
 }
@@ -195,26 +200,30 @@ impl Net for CtxNet<'_> {
 
     /// A paced batch ([`Ctx::submit_paced`]): one request to the host, sent [`BULK_BURST`] per [`BULK_INTERVAL`].
     /// An action of a clone the core no longer holds is left out, so it does not refuse the whole batch.
-    fn act_all(&mut self, actions: Vec<Action>) -> usize {
+    fn act_all(&mut self, actions: Vec<Action>) -> Result<usize, Busy> {
         let owned: BTreeSet<SessionId> = self.ctx.pool_users().into_iter().collect();
         let actions: Vec<Action> = actions
             .into_iter()
             .filter(|a| actor(a).is_some_and(|s| owned.contains(&s)))
             .collect();
         if actions.is_empty() {
-            return 0;
+            return Ok(0);
         }
         let n = actions.len();
         match self.ctx.submit_paced(actions, BULK_BURST, BULK_INTERVAL) {
             Ok(batch) => {
                 if let Some(in_flight) = self.in_flight.as_deref_mut() {
-                    in_flight.started(batch.id, n, rustworld_util::time::now_unix_ms());
+                    in_flight.started(batch.id, n, Instant::now());
                 }
-                n
+                Ok(n)
+            }
+            Err(SubmitError::Busy) => {
+                tracing::debug!(instance = %self.ctx.instance(), "{n} clone actions not taken: the host is busy");
+                Err(Busy)
             }
             Err(e) => {
                 tracing::warn!(instance = %self.ctx.instance(), "{n} clone actions refused: {e}");
-                0
+                Ok(0)
             }
         }
     }
@@ -246,7 +255,7 @@ impl Net for CtxNet<'_> {
     fn bulk_running(&mut self) -> bool {
         self.in_flight
             .as_deref_mut()
-            .is_some_and(|f| f.running(rustworld_util::time::now_unix_ms()))
+            .is_some_and(|f| f.running(Instant::now()))
     }
 }
 
