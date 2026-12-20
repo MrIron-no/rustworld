@@ -183,7 +183,8 @@ fn a_stale_or_disabled_landing_is_quit() {
     assert!(!t.s.live.contains_key(&1) && t.s.owns(session(1)));
 }
 
-/// A nick the network refuses is asked again with a suffix, up to three times; any other refusal is logged.
+/// A nick the network refuses is asked again with a suffix, up to three times; any other refusal is logged and said
+/// in the console.
 #[test]
 fn a_refused_nick_is_asked_again_with_a_suffix() {
     let mut t = T::new();
@@ -198,15 +199,21 @@ fn a_refused_nick_is_asked_again_with_a_suffix() {
     }
     let e = t.run(|s, w| s.refused(w, tag, "nick taken"));
     assert!(spawns(&e).is_empty());
-    assert!(matches!(&e[..], [Effect::Log(l)] if l.starts_with("spy client 1 (spyone")));
+    assert!(
+        matches!(&e[..], [Effect::Log(l), Effect::Console(_)] if l.starts_with("spy client 1 (spyone"))
+    );
     let e = t.run(|s, w| s.introduce_all(w));
     let tag = spawns(&e)[0].tag;
-    let e = t.run(|s, w| s.refused(w, tag, "max_pseudo_users reached"));
+    let e = t.run(|s, w| s.refused(w, tag, "service: invalid account name"));
     assert_eq!(
         e,
-        [Effect::Log(
-            "spy client 1 (spyone) refused: max_pseudo_users reached".to_owned()
-        )]
+        [
+            Effect::Log("spy client 1 (spyone) refused: service: invalid account name".to_owned()),
+            Effect::Console(
+                "[SpyClient] Spy client id 1 (spyone) refused by the network: service: invalid account name."
+                    .to_owned()
+            ),
+        ]
     );
 }
 

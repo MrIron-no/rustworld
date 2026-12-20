@@ -302,10 +302,18 @@ impl Spies {
             Some(spy) if reason.contains("nick") && s.refusals < NICK_REFUSALS => {
                 self.introduce(w, &spy, true, s.refusals + 1);
             }
-            _ => self.emit(Effect::Log(format!(
-                "spy client {} ({}) refused: {reason}",
-                s.id, s.nick
-            ))),
+            _ => {
+                self.emit(Effect::Log(format!(
+                    "spy client {} ({}) refused: {reason}",
+                    s.id, s.nick
+                )));
+                // The network refused it for good (an account name IRCu cannot hold, a mode the grant does not
+                // allow, ...): say so where the opers look, as for a spy the core cannot introduce.
+                self.console(format!(
+                    "[SpyClient] Spy client id {} ({}) refused by the network: {reason}.",
+                    s.id, s.nick
+                ));
+            }
         }
         self.settle(w);
     }
