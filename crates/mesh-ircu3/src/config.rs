@@ -10,7 +10,8 @@
 //! - Joining from a seed (no `network_config`), ircu3's own loaders verify the network cache and fetch the network
 //!   config from a seed. They read `service.toml` from a path, so the text goes to a private temporary file (mode
 //!   0600, next to the network cache, with a random name), removed when the load is over: at once when the cache is
-//!   read, after the wait for a seed when there is none yet. A fresh start removes the ones a killed process left.
+//!   read, after the wait for a seed when there is none yet. Each is locked while it exists; a fresh start removes the
+//!   ones a killed process left (unlocked), not those of another daemon sharing the directory.
 //!   The network cache's directory must exist and be writable ([`check_network_cache_dir`]); it is checked before any
 //!   seed is contacted.
 //! - [`pending_bootstrap`] (for `check-config`) checks the seed keys with `ServiceConfig::parse` and writes nothing.
@@ -295,10 +296,15 @@ pub fn pending_bootstrap(
 /// The error for a member that joins from a seed without `network_cache` (which config validation refuses first).
 const NO_CACHE: &str = "member.network_cache: required without member.network_config";
 
+/// The name of the stand-in network: as short as a network name can be. Clients see a dotless member name as
+/// `<member>.<network>`, which must fit 63 bytes; the real name is not known yet, so the check holds the member name
+/// only to what every network allows (61 bytes) and leaves the rest to the start, which knows the network.
+const STAND_IN_NETWORK: &str = "n";
+
 /// A network config that lists `member` alone, as a service member, for [`pending_bootstrap`].
 fn stand_in_network(member: &MemberConfig) -> NetworkConfig {
     NetworkConfig {
-        name: "network".into(),
+        name: STAND_IN_NETWORK.into(),
         casemapping: "rfc1459".into(),
         members: vec![Member {
             name: member.name.clone(),
@@ -350,7 +356,7 @@ pub fn check_network_cache_dir(member: &MemberConfig, base_dir: &Path) -> Result
     }
     let probe = dir.join(format!(".rustworld-probe-{}", random_hex()));
     match write_private(&probe, b"") {
-        Ok(()) => {
+        Ok(_) => {
             let _ = std::fs::remove_file(&probe);
             Ok(())
         }
@@ -371,16 +377,36 @@ fn is_service_file_name(name: &str) -> bool {
         })
 }
 
-/// Removes the synthesized service configs in `dir`, left by a process that was killed while it waited for a seed:
-/// regular files whose names are such a config's, nothing else.
+/// Takes the lock of the service configs in `dir`, a lock on the directory itself (blocking: it is held only for a
+/// few file operations): held while one is created and locked, and while stale ones are removed, so a removal never
+/// sees a config between its creation and its lock. Released when the returned handle is dropped; `None` when it
+/// cannot be taken.
+fn lock_service_dir(dir: &Path) -> Option<std::fs::File> {
+    let handle = std::fs::File::open(dir).ok()?;
+    handle.lock().ok()?;
+    Some(handle)
+}
+
+/// Whether nobody holds the service config at `path`: its owner keeps it locked while it exists.
+fn unlocked(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|f| f.try_lock().is_ok())
+}
+
+/// Removes the synthesized service configs in `dir` left by a process that was killed while it waited for a seed:
+/// regular files whose names are such a config's and that no process holds locked, nothing else. A config of another
+/// daemon sharing the directory is locked by it, and kept.
 fn remove_stale_service_files(dir: &Path) {
+    let Some(_guard) = lock_service_dir(dir) else {
+        tracing::debug!(target: TARGET, dir = %dir.display(), "cannot lock the service configs; none removed");
+        return;
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let is_file = entry.file_type().is_ok_and(|t| t.is_file());
         let named = entry.file_name().to_str().is_some_and(is_service_file_name);
-        if is_file && named {
+        if is_file && named && unlocked(&entry.path()) {
             let path = entry.path();
             match std::fs::remove_file(&path) {
                 Ok(()) => tracing::info!(
@@ -426,10 +452,13 @@ fn finish(
     Ok(cfg)
 }
 
-/// The synthesized `service.toml` on disk for ircu3's path-based loaders: owner-only, removed on drop.
+/// The synthesized `service.toml` on disk for ircu3's path-based loaders: owner-only, locked while it exists (so a
+/// sibling daemon's cleanup leaves it), removed on drop.
 struct ServiceFile {
     path: PathBuf,
     label: PathBuf,
+    /// The open file, holding its lock.
+    _held: std::fs::File,
 }
 
 impl ServiceFile {
@@ -441,15 +470,24 @@ impl ServiceFile {
             "{SERVICE_FILE_PREFIX}{}{SERVICE_FILE_SUFFIX}",
             random_hex()
         ));
-        write_private(&path, text.as_bytes()).map_err(|e| {
+        let cannot = |e: std::io::Error| {
             Ircu3Error::Config(format!(
                 "member.network_cache: cannot write the service config for ircu3 next to the network cache: {}: {e}",
                 path.display()
             ))
-        })?;
+        };
+        // Created and locked under the directory's lock, so a cleanup never finds it unlocked.
+        let guard = lock_service_dir(&dir);
+        let held = write_private(&path, text.as_bytes()).map_err(cannot)?;
+        if let Err(e) = held.try_lock() {
+            let _ = std::fs::remove_file(&path);
+            return Err(cannot(e.into()));
+        }
+        drop(guard);
         Ok(ServiceFile {
             path,
             label: label(base_dir),
+            _held: held,
         })
     }
 
@@ -472,9 +510,9 @@ impl Drop for ServiceFile {
     }
 }
 
-/// Creates `path` (it must not exist) readable and writable by its owner only, holding `bytes`. A file left half
-/// written is removed.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Creates `path` (it must not exist) readable and writable by its owner only, holding `bytes`; returns it open. A
+/// file left half written is removed.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -482,7 +520,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .open(path)?;
     file.write_all(bytes).inspect_err(|_| {
         let _ = std::fs::remove_file(path);
-    })
+    })?;
+    Ok(file)
 }
 
 #[cfg(test)]

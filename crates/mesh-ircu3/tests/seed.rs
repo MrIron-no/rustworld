@@ -337,13 +337,22 @@ async fn a_fresh_start_removes_the_service_configs_an_earlier_process_left() {
         std::fs::write(dir.join(name), "").unwrap();
     }
     std::fs::create_dir(dir.join(".rustworld-service-99.toml")).unwrap();
+    // Another daemon sharing the directory, waiting for a seed: it holds its service config locked.
+    let live = ".rustworld-service-00000000000000aa.toml";
+    std::fs::write(dir.join(live), "").unwrap();
+    let held = std::fs::File::open(dir.join(live)).unwrap();
+    held.try_lock().unwrap();
     prepare_or_bootstrap(&seed_member(&[]), &dir).await.unwrap();
     for name in stale {
         assert!(!dir.join(name).exists(), "{name} left");
     }
-    for name in kept.iter().chain(&[".rustworld-service-99.toml"]) {
+    for name in kept.iter().chain(&[".rustworld-service-99.toml", live]) {
         assert!(dir.join(name).exists(), "{name} removed");
     }
+    // Once its owner is gone (the lock released), the next start removes it.
+    drop(held);
+    prepare_or_bootstrap(&seed_member(&[]), &dir).await.unwrap();
+    assert!(!dir.join(live).exists(), "{live} left");
 }
 
 #[tokio::test]
@@ -373,6 +382,28 @@ async fn pending_bootstrap_writes_nothing_and_names_the_keys_at_fault() {
         "{e}"
     );
     assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
+}
+
+/// check-config cannot know the network's name, so it holds a dotless member name (which clients see as
+/// `<member>.<network>`, at most 63 bytes) only to what the shortest network name allows: up to 61 bytes passes,
+/// whatever the stand-in's name, and the real network decides at start.
+#[test]
+fn pending_bootstrap_holds_a_dotless_name_only_to_what_every_network_allows() {
+    let dir = temp_dir();
+    for len in [55, 56, 60, 61] {
+        let member = MemberConfig {
+            name: "x".repeat(len),
+            ..seed_member(&[&closed_address()])
+        };
+        let pending = pending_bootstrap(&member, &dir);
+        assert!(pending.is_ok(), "{len}: {pending:?}");
+    }
+    let member = MemberConfig {
+        name: "x".repeat(62),
+        ..seed_member(&[&closed_address()])
+    };
+    let e = pending_bootstrap(&member, &dir).unwrap_err().to_string();
+    assert!(e.contains("server name"), "{e}");
 }
 
 /// Proposes `config` on h1 once h1 is ready and linked to h2 and x.
