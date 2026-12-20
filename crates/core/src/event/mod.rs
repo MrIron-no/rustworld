@@ -354,7 +354,9 @@ pub enum NetEvent {
         /// Opaque payload.
         payload: Arc<dyn Any + Send + Sync>,
     },
-    /// The process is shutting down.
+    /// The module is being unloaded: `unload`, a reload (unload then load), or the process shutting down. A stopping
+    /// module may still quit its pool users and send goodbye messages; whatever is left when its task ends (or after the
+    /// shutdown grace) the core quits with `reason`.
     Shutdown {
         /// Why.
         reason: String,

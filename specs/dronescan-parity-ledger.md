@@ -264,7 +264,7 @@ spies' sessions are landed in the test host's pool, so their acts are recorded. 
 | Y17 | dc:4198-4241 | Every minute: an enabled channel (not joinasservice, not stopped) with a primary and no second gets an idle spy other than the primary, once per interval (channel minutes ≥ 0, else the default; ≤ 0 never); first try at once; the second stays until it leaves | `Y`/channels.rs `check_second_joins` | channels::a_second_spy_joins_once_per_interval, channels::a_second_spy_must_be_idle | same (the default in seconds from `second_spy_join_interval`) |
 | Y18 | dc:4253-4278 | Every minute: an enabled channel without a live primary is retried, at most every 300 s | `Y`/channels.rs `check_missing_joins` | channels::a_channel_without_a_primary_is_retried_every_five_minutes | same |
 | Y19 | dc:362-366, 1157-1169 | The two sweeps every 60 s from attach | `Y`/wire.rs `arm_spy_sweep`, `on_spy_sweep` | — | deviation (proposed): skipped while the link is down (not RUNNING), where no spy is live and no line can be sent |
-| Y20 | dc:1118-1121, 1145-1148, 4287-4306 | Shutdown and unload: every spy quits with a random reason, no part | `Y`/life.rs `shutdown` (`NetEvent::Shutdown`); unload: the core quits the pool | life::shutdown_quits_every_spy | deviation (proposed): on unload or reload the core's reason, `module unloaded` |
+| Y20 | dc:1118-1121, 1145-1148, 4287-4306 | Shutdown and unload: every spy quits with a random reason, no part | `Y`/life.rs `shutdown` (`NetEvent::Shutdown`, which the core sends on unload, reload and process shutdown alike) | life::shutdown_quits_every_spy | same (user 2026-12-20: random reasons at unload too). Only spies the module could not quit itself (its inbox full when the `Shutdown` came, or its task aborted after the shutdown grace) are quit by the core, with its reason |
 | Y21 | dc:4314-4382 | After REHASH: spies gone or disabled detached ("[SpyClient] Detached spy client id %d (removed or disabled in DB)."), new ones introduced, orphaned channels a join in 0-10 s or "[SpyClient] No available spy client to take over %s after removal (%s)." | `Y`/life.rs `resync`, R commands/info.rs `rehash_command` | life::rehash_resyncs_the_spies, spam_spy::rehash_resyncs_the_spies | same |
 | Y22 | dc:864-929 | A kicked spy: "[SpyClient] %s was kicked from %s by %s (%s)." (`<server>`); 24 h window; at 2 the channel stops ("Stopping monitoring of %s after %d spy client kicks in 24h.") and a promoted second parts; else a replacement in 300-1500 s or "No available spy client to replace %s in %s (%s)." | `Y`/channels.rs `kicked`, `Y`/wire.rs `on_spy_kick` | channels::kicks_are_reported_and_two_in_a_day_stop_the_channel, channels::a_kick_after_a_day_starts_a_new_window, channels::a_stopped_channel_parts_its_promoted_second_spy, wire::a_kick_of_a_spy_is_reported | same |
 | Y23 | dronescan.h:711; dc:901 (insert), read at dc:3999, 4043, 4208, 4264, 4359, never erased | A stopped channel stays stopped until the module is loaded again; ENABLE does not restart it | `Y`/mod.rs `stopped` | channels::kicks_are_reported_and_two_in_a_day_stop_the_channel | same |
@@ -295,20 +295,21 @@ Status tally (Y1-Y45, after the audit's findings): same 32 (Y1-Y4, Y6-Y11, Y13, 
 Y3 with a proposed deviation on the account ID), fixed (proposed) 1 (Y12), deviation (proposed) 6 (Y5, Y15, Y16, Y19,
 Y20, Y44), new 5 (Y36, with a proposed deviation on the spies' modes; Y37, Y39, Y43, Y45), missing 1 (Y38: phase 7),
 mismatch 0. After phase 7: Y38 new (closed by H6); missing 0. Closed from earlier phases: S28, S42, S43, P40-P47 (same).
-After the user's decisions (2026-12-20): fixed (agreed) 1 (Y12), deviation (agreed) 2 (Y16, Y44), deviation
-(proposed) 4 (Y5, Y15, Y19, Y20).
+After the user's decisions (2026-12-20): fixed (agreed) 1 (Y12), deviation (agreed) 3 (Y3, Y16, Y44), deviation
+(proposed) 3 (Y5, Y15, Y19); Y20 same (spies quit with random reasons at unload too, which the code already did).
 
 ### Proposed deviations (phase 6, for the user)
 
-1. Y3: the spy's account ID is not sent (the core's `UserSpec` has the account name only).
+1. Y3: the spy's account ID is not sent (the core's `UserSpec` has the account name only). Decided by the user
+   2026-12-20: spies are introduced without an account ID.
 2. Y5: at `Ready` the channels are scheduled once the spies have landed or been refused.
 3. Y12 (fixed): a channel that does not exist is not recorded as covered, so the retry joins it later. Decided by the
    user 2026-12-20: kept fixed.
 4. Y15: a spy's personal quit returns once the network reports it gone. Y16 and Y44: a spy gone unasked returns
    after 10 s, doubled per repeat within five minutes, at most five minutes (decided by the user 2026-12-20: kept).
 5. Y19: the minute sweeps do nothing while the link is down.
-6. Y20: on unload or reload the spies quit with the core's `module unloaded`, not a random reason (they do at
-   process shutdown).
+6. Y20: withdrawn. The core sends `Shutdown` on unload and reload as well, so the spies quit with random reasons
+   there too, as the user wants (2026-12-20).
 7. Y39, Y43, Y45 (port-only): refused joins and quits are dropped or retried; no room and invalid spies are said in
    the console; a user landed under a dropped tag is quit.
 8. Y36: the grant allows the spies `+i` only; a spy stored with other modes is refused by the network.

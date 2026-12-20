@@ -503,7 +503,7 @@ pool, so the spam engine sees the monitored channels the pseudo-user is not on. 
   back; one killed, G-lined or split off is replaced in its channels and introduced again, after 10 seconds, doubled
   for each repeat within five minutes up to five minutes;
 - a spy disabled or deleted parts and quits (`Spy client disabled`); REHASH introduces new ones and detaches those
-  gone; at shutdown every spy quits with a random reason.
+  gone; on unload, reload or shutdown every spy quits with a random reason.
 
 The grant must make room for them (see [Network grant](#network-grant)): `max_pseudo_users` counts
 `max_spy_clients` + 1 of them, and `channel.join` lets them into `forcejoin` channels.
@@ -808,7 +808,6 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
   asked again; no room in the grant or an invalid spy is said in the console; a user landed under a tag the module
   dropped is quit (Y39, Y43, Y45).
 - The minute sweeps do nothing while the link is down (Y19).
-- On unload or reload the spies quit with the core's `module unloaded`, not a random reason (Y20).
 - The grant allows the spies `+i` only; a spy stored with other modes is refused by the network (Y36).
 - Minor ones from phases 1 to 3: the G-line ID counter is not shared with other modules; missing config keys take
   their defaults instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the
