@@ -1,7 +1,9 @@
 //! SPAM ACTION: LIST, ADD, DEL and SET (`SPAMCommand.cc` 1399-1569, GNUWorld's `handleAction`). There is no SHOW;
 //! `S` is SET.
 
-use super::{READ, WRITE, denied, find_action, log_failure, lower, relink, truthy, upper, yes_no};
+use super::{
+    READ, WRITE, denied, empty_name, find_action, log_failure, lower, relink, truthy, upper, yes_no,
+};
 use crate::cnum::atoi_i32;
 use crate::commands::{CommandCtx, Reply};
 use crate::store::spam::SpamAction;
@@ -148,6 +150,9 @@ async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     let id = a.id;
     let field = lower(&st[4]);
     let value = st.get(5).cloned().unwrap_or_default();
+    if let Some(refused) = empty_name(&field, &value) {
+        return refused;
+    }
     match field.as_str() {
         "name" => a.name.clone_from(&value),
         "action_type" => {

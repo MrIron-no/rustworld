@@ -1,8 +1,9 @@
 //! SPAM EVENT: LIST, SHOW, ADD, DEL and SET (`SPAMCommand.cc` 397-750, GNUWorld's `handleEvent`).
 
 use super::{
-    READ, Touched, WRITE, denied, find_event, find_rule, invalid_target, log_failure, lower,
-    parse_target, pattern_error, relink, relink_touching, target_string, truthy, upper, yes_no,
+    READ, Touched, WRITE, denied, empty_name, find_event, find_rule, invalid_target, log_failure,
+    lower, parse_target, pattern_error, relink, relink_touching, target_string, truthy, upper,
+    yes_no,
 };
 use crate::cnum::atoi_i32;
 use crate::commands::{CommandCtx, Reply};
@@ -303,6 +304,9 @@ async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     let id = ev.id;
     let field = lower(&st[4]);
     let value = st.get(5).cloned().unwrap_or_default();
+    if let Some(refused) = empty_name(&field, &value) {
+        return refused;
+    }
     match field.as_str() {
         "name" => ev.name.clone_from(&value),
         "description" => ev.description = Some(value.clone()),

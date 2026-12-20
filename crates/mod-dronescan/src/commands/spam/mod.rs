@@ -104,6 +104,12 @@ pub(super) fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 
+/// SET `name` with no value (or only spaces) is refused, a deviation (ledger P57, agreed with the user 2026-12-20):
+/// GNUWorld wrote the empty name, which no later word can reach (the tokenizer drops `""`).
+pub(super) fn empty_name(field: &str, value: &str) -> Option<Reply> {
+    (field == "name" && value.trim().is_empty()).then(|| vec!["Name cannot be empty.".to_owned()])
+}
+
 /// GNUWorld's `checkAccess` (`SPAMCommand.cc` 111-118): "Access denied." when the user's level is below `level`.
 pub(super) fn denied(cx: &CommandCtx<'_>, level: i32) -> Option<Reply> {
     (cx.user.access < level).then(|| vec!["Access denied.".to_owned()])

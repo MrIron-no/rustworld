@@ -3,8 +3,8 @@
 
 use super::rule_links::{self, Linked};
 use super::{
-    READ, Touched, WRITE, action_name, denied, event_name, find_action, find_rule, log_failure,
-    lower, relink, relink_touching, truthy, upper, yes_no,
+    READ, Touched, WRITE, action_name, denied, empty_name, event_name, find_action, find_rule,
+    log_failure, lower, relink, relink_touching, truthy, upper, yes_no,
 };
 use crate::cnum::atoi_i32;
 use crate::commands::{CommandCtx, Reply};
@@ -361,6 +361,9 @@ async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     let id = rule.id;
     let field = lower(&st[4]);
     let value = st.get(5).cloned().unwrap_or_default();
+    if let Some(refused) = empty_name(&field, &value) {
+        return refused;
+    }
     let mut clear_channels = false;
     match field.as_str() {
         "name" => rule.name.clone_from(&value),

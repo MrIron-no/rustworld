@@ -425,12 +425,12 @@ async fn event_set_changes_every_field() {
     assert_eq!(&fresh.spam, f.store().spam());
 }
 
-/// Ledger P57, GNUWorld's trap kept (SC 669-670, 1236-1237, 1525-1526): SET name with no value writes an empty name,
-/// and no word can name it again (the tokenizer drops `""`), so the row is out of reach of SHOW, SET and DEL until
-/// the database is edited.
+/// Ledger P57, a deviation (agreed, user 2026-12-20): GNUWorld's SET name with no value writes an empty name that no
+/// word can reach again (the tokenizer drops `""`, SC 669-670, 1236-1237, 1525-1526). Here it is refused and nothing
+/// changes.
 #[tokio::test]
-async fn set_name_without_a_value_writes_an_empty_name() {
-    let Some(mut f) = spam_fixture("set_name_without_a_value_writes_an_empty_name").await else {
+async fn set_name_without_a_value_is_refused() {
+    let Some(mut f) = spam_fixture("set_name_without_a_value_is_refused").await else {
         return;
     };
     run(
@@ -442,25 +442,17 @@ async fn set_name_without_a_value_writes_an_empty_name() {
         ],
     )
     .await;
-    for (line, reply) in [
-        ("SPAM EVENT SET e name", "Event 1: name set to ''."),
-        ("SPAM RULE SET r name", "Rule 1: name set to ''."),
-        (r#"SPAM ACTION SET a name """#, "Action 1: name set to ''."),
-        (r#"SPAM EVENT SHOW """#, "Usage: SPAM EVENT SHOW <name>"),
-        (r#"SPAM RULE DEL """#, "Usage: SPAM RULE DEL <name>"),
+    let before = f.store().spam().clone();
+    for line in [
+        "SPAM EVENT SET e name",
+        "SPAM RULE SET r name",
+        r#"SPAM ACTION SET a name """#,
+        r#"SPAM EVENT SET e name " ""#,
     ] {
-        assert_eq!(f.send(1, line).await, [reply], "{line}");
+        assert_eq!(f.send(1, line).await, ["Name cannot be empty."], "{line}");
     }
-    let t = f.store().spam();
-    assert_eq!(
-        (
-            t.events[0].name.as_str(),
-            t.rules[0].name.as_str(),
-            t.actions[0].name.as_str()
-        ),
-        ("", "", "")
-    );
-    assert!(
-        f.send(3, "SPAM EVENT LIST").await[1].starts_with("[1]                         Type: TEXT")
-    );
+    assert_eq!(f.store().spam(), &before);
+    let fresh = f.store().load_all().await.unwrap();
+    assert_eq!(&fresh.spam, &before);
+    assert_eq!(f.send(3, "SPAM EVENT SHOW e").await[1], "Name    : e");
 }
