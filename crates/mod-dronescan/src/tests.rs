@@ -174,7 +174,9 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
             Scope::UserKill,
             Scope::ChannelBurst,
             Scope::ChannelJoin,
-            Scope::AccountSet
+            Scope::AccountSet,
+            Scope::AccountLookup,
+            Scope::QueryXquery
         ]
         .into_iter()
         .collect()

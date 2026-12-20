@@ -152,7 +152,8 @@ pub(super) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
 
 /// REHASH: reloads the cached tables from the database and rebuilds the spam graph from them (GNUWorld's
 /// `refreshSpamCaches`: the repeat tracking is forgotten, the scores kept). GNUWorld answers `Done.` whatever its
-/// reloads did (`REHASHCommand.cc` 47-54); a failure is only logged, and the caches stay as they were.
+/// reloads did (`REHASHCommand.cc` 47-54); a failure is only logged, and the caches stay as they were. Then the users
+/// `dronescan-import` left pending are resolved (`crate::pending`), at once while the network is up.
 pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move {
         if let Err(e) = cx.store.refresh().await {
@@ -171,6 +172,12 @@ pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
             clock: cx.clock,
         }
         .run(cx.net, |s, w| s.resync(w));
+        // The users dronescan-import left pending: now while the network is up, else at the next Ready.
+        if cx.state == RunState::Run {
+            crate::pending::resolve(cx.ctx, cx.config, cx.store, cx.net).await;
+        } else {
+            *cx.pending_users_due = true;
+        }
         vec![
             "Reloading all caches from the database...".to_owned(),
             "Done.".to_owned(),

@@ -13,7 +13,7 @@ use rustworld_core::grant::NetworkNeeds;
 use crate::config::Config;
 
 /// Why the module needs each scope it asks for.
-pub(crate) const SCOPE_NOTES: [(Scope, &str); 9] = [
+pub(crate) const SCOPE_NOTES: [(Scope, &str); 11] = [
     (
         Scope::Pseudo,
         "its pseudo-user: the console channel's log lines and the command replies; its spy clients",
@@ -40,6 +40,14 @@ pub(crate) const SCOPE_NOTES: [(Scope, &str); 9] = [
     (
         Scope::AccountSet,
         "spy clients stored with an account are logged in to it",
+    ),
+    (
+        Scope::AccountLookup,
+        "users dronescan-import left pending, nobody logged in to their account: its ID from the policy backend",
+    ),
+    (
+        Scope::QueryXquery,
+        "users dronescan-import left pending, nobody logged in to their account: its ID from the channel service (XQUERY ISUSER)",
     ),
 ];
 

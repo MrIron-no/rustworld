@@ -183,6 +183,7 @@ async fn a_gnuworld_database_is_imported() {
         counts,
         [
             ("users", 1),
+            ("import_pending", 1),
             ("exceptional_channels", 2),
             ("spy_clients", 2),
             ("spam_events", 3),
@@ -196,12 +197,14 @@ async fn a_gnuworld_database_is_imported() {
             ("monitored_channel_spy_clients", 1),
         ]
     );
-    // Users without an account ID (all of GNUWorld's) are listed, with how to bring them.
-    assert!(
-        skipped(&report, "users", "bob")
-            .unwrap()
-            .contains("--account-id bob=<id>"),
-        "{report}"
+    // bob, given with different IDs, is left pending for the module, as a user without an ID is.
+    assert_eq!(skipped(&report, "users", "bob"), None, "{report}");
+    assert_eq!(
+        report.pending,
+        [PendingUser {
+            account: "bob".to_owned(),
+            access: 750
+        }]
     );
     assert!(skipped(&report, "users", "bad name!").is_some());
     assert!(
@@ -217,7 +220,7 @@ async fn a_gnuworld_database_is_imported() {
     assert!(
         skipped(&report, "--account-id", "bob")
             .unwrap()
-            .contains("different IDs (1, 2)")
+            .contains("different IDs (1, 2): none is used")
     );
     assert!(
         skipped(&report, "spam_events", "needs requires_event_id 6")
@@ -364,8 +367,103 @@ async fn a_gnuworld_database_is_imported() {
     assert_eq!(rule_channels, ["#later", "#spam"]);
     let text = report.to_string();
     assert!(text.starts_with("Import committed.\nRows imported:\n"));
-    assert!(text.contains("Skipped rows (16):"), "{text}");
+    assert!(text.contains("Skipped rows (15):"), "{text}");
     assert!(text.ends_with(&format!("{NOT_IMPORTED}\n")));
+}
+
+/// A user given with `--account-id` is imported with it; one without is written to `import_pending` with its level and
+/// GNUWorld's fields, and listed as pending, resolved by the module.
+#[tokio::test]
+async fn a_user_without_an_account_id_is_left_pending() {
+    let Some(db) = dbs("a_user_without_an_account_id_is_left_pending").await else {
+        return;
+    };
+    let report = run(&db.source, &db.target, &opts()).await.unwrap();
+    assert_eq!(
+        (report.count("users"), report.count("import_pending")),
+        (1, 1)
+    );
+    let text = report.to_string();
+    assert!(
+        text.contains(
+            "Pending users (1), resolved by the module at its first Ready:\n  bob (level 750)\n"
+        ),
+        "{text}"
+    );
+    let store = Store::open(db.target.clone()).await.unwrap();
+    assert_eq!(store.snapshot().user("alice").unwrap().account_id, 7001);
+    assert!(store.snapshot().user("bob").is_none());
+    let pending = store.pending_users().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let bob = &pending[0];
+    assert_eq!((bob.account.as_str(), bob.access), ("bob", 750));
+    assert_eq!(bob.last_seen, None);
+    assert_eq!(bob.created_at, 1_600_000_000_000);
+    assert_eq!(bob.updated_by.as_deref(), Some("Alice"));
+}
+
+/// Without any `--account-id`, every valid user is pending and none is imported.
+#[tokio::test]
+async fn without_account_ids_every_user_is_pending() {
+    let Some(db) = dbs("without_account_ids_every_user_is_pending").await else {
+        return;
+    };
+    let report = run(&db.source, &db.target, &Options::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.count("users"), report.count("import_pending")),
+        (0, 2)
+    );
+    let accounts: Vec<&str> = report.pending.iter().map(|p| p.account.as_str()).collect();
+    assert_eq!(accounts, ["alice", "bob"]);
+    // The invalid name and the level of 0 are still skipped, not pending.
+    assert!(skipped(&report, "users", "bad name!").is_some());
+    assert!(skipped(&report, "users", "carol").is_some());
+    let store = Store::open(db.target.clone()).await.unwrap();
+    assert_eq!(store.users().count(), 0);
+    let pending: Vec<(String, i32)> = store
+        .pending_users()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.account, p.access))
+        .collect();
+    assert_eq!(
+        pending,
+        [("alice".to_owned(), 1000), ("bob".to_owned(), 750)]
+    );
+}
+
+/// Forced, a user without an ID the target has already (resolved by the module meanwhile) is updated in place, its
+/// account ID kept, and not left pending again.
+#[tokio::test]
+async fn a_forced_run_updates_a_resolved_user_in_place() {
+    let Some(db) = dbs("a_forced_run_updates_a_resolved_user_in_place").await else {
+        return;
+    };
+    run(&db.source, &db.target, &opts()).await.unwrap();
+    let mut store = Store::open(db.target.clone()).await.unwrap();
+    let added = store.adopt_pending("bob", 4242).await.unwrap();
+    assert_eq!(added.map(|u| (u.account_id, u.access)), Some((4242, 750)));
+    sqlx::query("UPDATE dronescan.users SET access = 5 WHERE account = 'bob'")
+        .execute(&db.target)
+        .await
+        .unwrap();
+    let forced = Options {
+        force: true,
+        ..opts()
+    };
+    let report = run(&db.source, &db.target, &forced).await.unwrap();
+    assert_eq!(
+        (report.count("users"), report.count("import_pending")),
+        (2, 0)
+    );
+    assert!(report.pending.is_empty());
+    let store = Store::open(db.target.clone()).await.unwrap();
+    let bob = store.snapshot().user("bob").unwrap();
+    assert_eq!((bob.account_id, bob.access), (4242, 750));
+    assert!(store.pending_users().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -395,6 +493,8 @@ async fn a_forced_second_run_changes_nothing() {
     };
     run(&db.source, &db.target, &opts()).await.unwrap();
     let before = Store::open(db.target.clone()).await.unwrap();
+    let pending_before = before.pending_users().await.unwrap();
+    assert_eq!(pending_before.len(), 1);
     let err = run(&db.source, &db.target, &opts()).await.unwrap_err();
     assert!(matches!(err, ImportError::TargetNotEmpty("users")), "{err}");
     let forced = Options {
@@ -410,6 +510,7 @@ async fn a_forced_second_run_changes_nothing() {
             .collect()
     };
     assert_eq!(users(&after), users(&before));
+    assert_eq!(after.pending_users().await.unwrap(), pending_before);
 }
 
 /// Into a target that has rows of its own: an id the target uses already is not taken over (the row gets a fresh
@@ -469,6 +570,8 @@ async fn timestamps(db: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT 'users ' || account || ' ' || updated_at::text || ' ' || coalesce(last_seen::text, '-') \
          FROM dronescan.users \
+         UNION ALL SELECT 'pending ' || account || ' ' || updated_at::text || ' ' || created_at::text || ' ' || \
+         coalesce(last_seen::text, '-') FROM dronescan.import_pending \
          UNION ALL SELECT 'spy ' || nick || ' ' || modified_at::text FROM dronescan.spy_clients \
          UNION ALL SELECT 'event ' || name || ' ' || modified_at::text FROM dronescan.spam_events \
          UNION ALL SELECT 'rule ' || name || ' ' || modified_at::text FROM dronescan.spam_rules \

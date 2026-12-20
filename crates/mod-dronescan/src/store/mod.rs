@@ -40,6 +40,7 @@ macro_rules! ts {
 }
 
 mod channels;
+mod pending;
 pub mod spam;
 mod spam_links;
 mod spam_write;
@@ -110,6 +111,23 @@ pub struct UserRecord {
     /// When the row last changed (unix ms).
     pub updated_at: i64,
     /// Who last changed it (`nick!ident@host`, or `bootstrap`).
+    pub updated_by: Option<String>,
+}
+
+/// A row of `dronescan.import_pending`: a GNUWorld user `dronescan-import` brought without an account ID.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct PendingRecord {
+    /// Services account, lowercase.
+    pub account: String,
+    /// Access level, above zero.
+    pub access: i32,
+    /// When the user last ran a command in GNUWorld (unix ms), if ever.
+    pub last_seen: Option<i64>,
+    /// When GNUWorld made the user (unix ms; the import's time when GNUWorld never set it).
+    pub created_at: i64,
+    /// When GNUWorld last changed the user (unix ms; likewise).
+    pub updated_at: i64,
+    /// Who last changed it in GNUWorld.
     pub updated_by: Option<String>,
 }
 

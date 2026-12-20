@@ -2,9 +2,9 @@
 //! levels below their own.
 
 use rustworld_core::BoxFuture;
-use rustworld_mesh::State;
 
 use super::{CommandCtx, Reply, atoi, now_ms, pretty_time};
+use crate::pending::online_account_id;
 use crate::store::{NewUser, UserRecord};
 
 /// `last_seen` as ACCESS shows it: GNUWorld's 0 for never, `1970-01-01 00:00:00` (`ACCESSCommand.cc` 62).
@@ -35,18 +35,6 @@ pub(super) fn access_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
         _ => access_lines(cx.user),
     };
     Box::pin(async move { lines })
-}
-
-/// The account ID of a client on `net` logged in to `account` with a non-zero ID, if any.
-fn online_account_id(net: &State, account: &str) -> Option<i64> {
-    net.users
-        .values()
-        .filter(|u| {
-            u.account
-                .as_deref()
-                .is_some_and(|a| a.eq_ignore_ascii_case(account))
-        })
-        .find_map(|u| i64::try_from(u.account_meta.id).ok().filter(|id| *id > 0))
 }
 
 /// ADDUSER <account> <level>: a new user, below the caller's level, bound to the ID of a client logged in to the

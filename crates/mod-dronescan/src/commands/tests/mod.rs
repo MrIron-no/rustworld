@@ -4,6 +4,7 @@
 mod drone;
 mod flood;
 mod info;
+mod pending;
 mod spam;
 mod spam_action;
 mod spam_chan;

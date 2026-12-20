@@ -24,7 +24,8 @@
 //! table and its account ID is non-zero and the one stored with the row. There is no login, no password and no
 //! access without an account (see [`commands`]). The first user comes from `bootstrap_user`, a services account and its
 //! account ID: while the users table is empty, `init` adds that account at level 1000 with that ID and warns that the
-//! key should now be removed. Once any user exists it does nothing. Nothing else stores an account ID but ADDUSER.
+//! key should now be removed. Once any user exists it does nothing. Otherwise an account ID is stored only by ADDUSER
+//! and for the users `dronescan-import` left pending, which the first `Ready` resolves (`pending`).
 //!
 //! # Config reload
 //!
@@ -43,6 +44,7 @@ pub mod flood;
 pub mod grant;
 pub mod import;
 mod metrics;
+mod pending;
 pub mod spam;
 pub mod spy;
 pub mod state;
@@ -133,6 +135,9 @@ pub struct Dronescan {
     /// Whether the next calibration's check leaves out the channels on the active list (the first after a hot
     /// upgrade, whose active list was handed over).
     skip_active_once: bool,
+    /// Whether the next `Ready` resolves the users `dronescan-import` left pending ([`pending`]): set at load, and by
+    /// a REHASH while the network is not up.
+    pending_users_due: bool,
 }
 
 impl Dronescan {
@@ -162,6 +167,7 @@ impl Dronescan {
             spy_sweep_timer: None,
             restored: None,
             skip_active_once: false,
+            pending_users_due: true,
         }
     }
 }
@@ -331,6 +337,11 @@ impl Module for Dronescan {
                     // GNUWorld's BurstChannels introduces the spies (dronescan.cc 400-420), once per link.
                     if !linked {
                         self.spies_run(ctx, &d.snapshot, |s, w| s.ready(w));
+                    }
+                    if std::mem::take(&mut self.pending_users_due)
+                        && let Some(store) = self.store.as_mut()
+                    {
+                        pending::resolve(ctx, &self.config, store, &d.snapshot).await;
                     }
                 }
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),

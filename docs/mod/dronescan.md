@@ -65,7 +65,8 @@ Its tables live in the schema `dronescan`, created and migrated on load; without
 fails, the instance does not load. The schema follows GNUWorld's (`doc/dronescan.sql`) with clean names: the users, the
 exceptional channels, the spam events, rules, actions, exclusions, monitored channels and spy clients. GNUWorld's
 `fakeclients` and `comlog` tables are gone: LASTCOM reads the shared audit log. Coming from GNUWorld, `dronescan-import`
-copies its database ([Importing from GNUWorld](#importing-from-gnuworld)).
+copies its database ([Importing from GNUWorld](#importing-from-gnuworld)); `import_pending` holds the users it brought
+without an account ID until the module resolves them.
 
 The spam engine has no config keys: its events, rules, actions, exclusions, monitored channels and spy clients are
 rows of these tables, managed with [SPAM](#the-spam-command) and read again by REHASH.
@@ -84,6 +85,7 @@ config with mod.dronescan the only module enabled
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
+    "account.lookup",  # dronescan: users dronescan-import left pending, nobody logged in to their account: its ID from the policy backend
     "account.set",     # dronescan: spy clients stored with an account are logged in to it
     "channel.burst",   # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim; also the joinasservice monitored channels, opped
     "channel.invite",  # dronescan: INVITE to the console channel
@@ -92,6 +94,7 @@ scopes = [
     "channel.topic",   # dronescan: the console channel's topic
     "gline",           # dronescan: G-lines from the G-line queue: on join-flooding IPs (with jc_gline_enable) and by spam rules' GLINE actions
     "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies; its spy clients
+    "query.xquery",    # dronescan: users dronescan-import left pending, nobody logged in to their account: its ID from the channel service (XQUERY ISUSER)
     "user.kill",       # dronescan: spam rules' KILL actions
 ]
 nicks = [
@@ -107,7 +110,10 @@ The `gline` scope serves the join-flood G-lines and the spam rules' GLINE action
 `user.kill` serves the spam rules' KILL actions, also server-sourced. The spy clients are pool users of the
 member: `max_pseudo_users` counts `max_spy_clients` of them plus one, for a spy coming back while the core still counts
 the one it replaces; `channel.join` lets them into `forcejoin` channels past bans and `+i`, `+k`, `+l` and `+r`, and
-`account.set` logs in a spy stored with an account.
+`account.set` logs in a spy stored with an account. `account.lookup` and `query.xquery` serve the users
+`dronescan-import` left pending, when nobody is logged in to the account: [`ctx.account_id`](../modules.md#account-ids)
+asks the policy backend, then the channel service when `[member] channel_service` is set
+([Pending users](#pending-users)).
 
 ## Access
 
@@ -126,8 +132,9 @@ others. As in GNUWorld, HELP, CHECK, LIST, INFO, INVITE, RESET, SET and STATS ch
 `bootstrap_user = { account = "<your services account>", id = <its account ID> }`. The ID is the account's ircu2
 `acc_id`: X's user ID on a network whose accounts are X's. While the users table is empty, the instance adds that
 account at level 1000 with that ID when it loads, and warns (`made <account> (account ID <id>) the first user …`).
-The account alone is refused. Nothing but ADDUSER (which takes the ID from a client logged in to the account) stores
-an account ID later. Remove the key afterwards.
+The account alone is refused. Later, an account ID is stored only by ADDUSER (which takes it from a client logged in
+to the account) and for a user `dronescan-import` left pending ([Pending users](#pending-users)). Remove the key
+afterwards.
 
 ## Commands
 
@@ -591,14 +598,17 @@ cargo run --release -p rustworld-mod-dronescan --bin dronescan-import -- --dry-r
   so running it again changes nothing: a timestamp GNUWorld never set (0) keeps the target's, as does `last_seen`
   when GNUWorld's is 0. Nothing is deleted.
 - **Users need their account ID.** GNUWorld's dronescan stores none, and RustWorld's users are identified by account
-  and account ID only: give each with `--account-id <account>=<id>` (ircu2's `acc_id`, X's user ID). A user without
-  one is skipped and listed; add it later with ADDUSER while it is logged in. An ID given for an account no GNUWorld
-  user has is listed and not used; an account given with different IDs is listed and its user not imported.
-- The output lists the rows written per table and **every source row left out, with the reason**.
+  and account ID only, never bound on first use. `--account-id <account>=<id>` (ircu2's `acc_id`, X's user ID) gives
+  one by hand, and the user is imported with it. A user without one is written to `import_pending` with its level and
+  GNUWorld's fields and listed as **pending**: the module resolves it at its first `Ready`
+  ([Pending users](#pending-users)). Forced, a user without an ID that the target has already is updated in place,
+  its account ID kept. An ID given for an account no GNUWorld user has is listed and not used; an account given with
+  different IDs is listed, none is used, and its user is pending.
+- The output lists the rows written per table, the pending users, and **every source row left out, with the reason**.
 
 | GNUWorld | RustWorld | Notes |
 |---|---|---|
-| `users` | `users` | By `user_name` (lowercased) with `access`, `last_seen`, `created`, `last_updated(_by)`; only with an account ID; a level of 0 or less, or a name that is no account's, is skipped |
+| `users` | `users`, `import_pending` | By `user_name` (lowercased) with `access`, `last_seen`, `created`, `last_updated(_by)`; with an account ID given into `users`, else into `import_pending`; a level of 0 or less, or a name that is no account's, is skipped |
 | `exceptionalChannels` | `exceptional_channels` | By casefolded name |
 | `spyclients` | `spy_clients` | By nick without case; an empty account is none |
 | `spam_events` | `spam_events` | By name without case; an event type GNUWorld's HEAD does not have, or a target outside 0 to 255, is skipped; `requires_event_id` follows the imported ids (one pointing at an event left out is none, and listed) |
@@ -613,6 +623,31 @@ fresh target. A negative number GNUWorld reads as "none" (`max_occurrence`, `dur
 overrides, `second_spy_join_interval_min`) is written as NULL, as the SPAM commands write it. `created_by` and
 `modified_by` name the GNUWorld user's account. Not imported: `fakeclients` (gone), `comlog` (LASTCOM reads the audit
 log) and the users' `flags`.
+
+### Pending users
+
+The module resolves the users in `import_pending` at its first `Ready` after it loads, and after a REHASH (at once
+while the network is up, else at the next `Ready`). For each, in account order:
+
+- a client logged in to the account with an account ID gives that ID, from the network state;
+- else [`ctx.account_id`](../modules.md#account-ids) asks the policy backend, then the channel service (`XQUERY
+  ISUSER`) when `[member] channel_service` is set (the grant's `account.lookup` and `query.xquery`).
+
+Found, the user is added with that ID, its level and GNUWorld's fields, and the addition is audited (`IMPORTUSER
+<account> <level> <id>`, by the pseudo-user). Not found, or nothing could answer, the user is not added. An account
+that is a user already (added by ADDUSER meanwhile) is left as it is. Either way the pending row is dropped, and the
+outcome is one console line, also in the log:
+
+```
+[I] [Import] Added alice at level 1000 with account ID 1234 (logged in now).
+[I] [Import] Added bob at level 750 with account ID 5678 (account lookup).
+[W] [Import] Did not add carol (level 300): no such account.
+[W] [Import] Did not add dave (level 300): no account ID found (account lookup unavailable: ...).
+[W] [Import] Did not add erin (level 750): erin is a user already.
+```
+
+A user not added can be added later with ADDUSER while it is logged in. Only a database failure leaves a row pending
+(`[E] [Import] Could not add ...`), for the next REHASH or load.
 
 ## Parity decisions
 
@@ -653,18 +688,19 @@ What GNUWorld does that may look wrong, kept on purpose:
 - **Orders** are GNUWorld's maps': the active list by exact channel name, the join windows and nick counts by name in
   ASCII case, the per-IP lists by the IP text.
 - **The spam engine's quirks**: `case_sensitive` does not affect `TEXT` (use `(?i)`); a rule's threshold of 0 or
-  less fires on every text in its scope (each such rule is named in a warning at load and REHASH); scores are never
+  less fires on every text in its scope, as GNUWorld's does (each such rule is named in a warning at load and REHASH;
+  user decision 2026-12-20, ledger S21 and P25); scores are never
   forgotten by REHASH, the repeat tracking is; a spam G-line is queued even when the same mask waits already (the
   second is dropped by the 120-second window when it comes up); `report_source` signs as the spy only when it is
   exactly `SPYCLIENT`, and `points_per` scores per IP only when it is exactly `IP`.
-- **The SPAM commands** keep GNUWorld's texts and its traps: `SET <name> name` with no value writes an empty name that
-  no later command can reach (whether to refuse it is for the user); a pseudo-user in a `joinasservice` channel
-  deleted with CHAN DEL stays there, as GNUWorld's bot does.
+- **The SPAM commands** keep GNUWorld's texts and its traps: a pseudo-user in a `joinasservice` channel deleted with
+  CHAN DEL stays there, as GNUWorld's bot does.
 - **Spies**: a channel stopped after two kicks stays stopped until the instance is loaded again (ENABLE does not
   restart it); a message counts for the channel's primary spy only, and with no primary on the network for every spy
   on the channel; the pseudo-user on a channel counts apart from the spies.
 
-GNUWorld bugs that are fixed:
+GNUWorld bugs that are fixed (the SPAM and spy ones, P13, P15a, P23, P36, P48, P63 and Y12, kept fixed by user
+decision 2026-12-20):
 
 - **RANGE's variable** was read with `atoi`, so `channelRange = 0.2` (and any SET) became 0. Here it is a number with a
   fraction.
@@ -726,7 +762,18 @@ GNUWorld bugs that are fixed:
 - SPAM's changes are logged in the audit log, not `comlog`, and `modified_by` names the account that made them
   (GNUWorld wrote NULL).
 - Hot upgrades keep the state and the spies ([Across a hot upgrade](#across-a-hot-upgrade)); GNUWorld has none.
-- `dronescan-import` imports a user only with its account ID given (`--account-id`), since GNUWorld stores none.
+- `dronescan-import` takes a user's account ID from `--account-id`, since GNUWorld stores none; a user without one is
+  pending, and the module adds it with the ID of a client logged in to the account or from the account lookup, or
+  drops it when neither has one ([Pending users](#pending-users); user decision 2026-12-20, ledger I1).
+- `SET <name> name` with no value (SPAM EVENT, RULE and ACTION) is refused with `Name cannot be empty.` and nothing
+  changes; GNUWorld wrote an empty name that no later command could reach (user decision 2026-12-20, ledger P57).
+- `points_per` other than CLIENT or IP is refused by the schema (`Failed to update rule <id>.`); GNUWorld stored any
+  word and read it as CLIENT (user decision 2026-12-20, ledger P26).
+- A spy that left unasked (killed, G-lined) comes back after 10 seconds, doubled for each repeat within five minutes,
+  at most five minutes, so a spy killed on sight does not loop; GNUWorld brought it back on the next tick (user
+  decision 2026-12-20, ledger Y16, Y44).
+- The spam scores and repeat tracking are carried across a hot upgrade, within the bounds in
+  [Across a hot upgrade](#across-a-hot-upgrade) (user decision 2026-12-20, ledger H4).
 
 ### Proposed deviations, awaiting the user's decision
 
@@ -745,18 +792,13 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
 - Long `[S]`, console and reply lines are split at 400 bytes rather than cut at 511 or 512 (S55, P53).
 - SET `case_sensitive` recompiles the TEXT_REPEAT exclusion pattern at once; GNUWorld's kept the old case until REHASH
   (P16).
-- `points_per` other than CLIENT or IP is refused by the schema (GNUWorld stores any word, read as CLIENT) (P26).
 - Names and values are not limited to GNUWorld's 100 and 200 characters (P54).
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
 - Padding is by characters, not bytes, so non-ASCII names line up differently (P59).
-- The fixes above to SPAM DEL, refused writes and negative values (P13, P15a, P23, P36, P48, P63), the spy join of a
-  missing channel (Y12).
 - A spy's account ID is not sent at introduce (the core's user spec carries the account name; ircu3 sets the ID)
   (Y3).
 - At `Ready` the spies' channels are scheduled once every spy has landed or been refused (GNUWorld's introduce is
-  synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15); a spy that left unasked
-  (killed, G-lined) comes back after 10 seconds, doubled for each repeat within five minutes, at most five minutes, so
-  a spy killed on sight does not loop (Y16, Y44).
+  synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15).
 - Port-only handling of what GNUWorld's synchronous acts cannot meet: a refused spy join is dropped and a spy not
   among a channel's members a minute after it was put there is dropped (the retry joins again); a refused quit is
   asked again; no room in the grant or an invalid spy is said in the console; a user landed under a tag the module
@@ -768,14 +810,10 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
   their defaults instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the
   users cache always reloads.
 - Across a hot upgrade, what SET changed, the join and nick counters and the cross-channel tracker, and the
-  calibration are not carried (H7); the spam scores are, where the plan had them restart empty (H4).
-- `dronescan-import --account-id <account>=<id>` gives users the account IDs GNUWorld does not store; without it no
-  user is imported (I1).
+  calibration are not carried (H7).
 - `dronescan-import` skips and lists the source rows RustWorld's schema cannot hold (unknown event, action or
   exclusion types, a target outside 0 to 255, a name that is no channel's, names differing only in case), where
   GNUWorld would load them and ignore them at run time (I5).
-- Not built, for the user to decide: disabling rules of threshold 0 or less (S21, P25), refusing `SET <name> name`
-  with no value (P57).
 
 ## Metrics
 

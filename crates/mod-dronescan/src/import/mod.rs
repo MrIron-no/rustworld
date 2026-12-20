@@ -13,11 +13,15 @@
 //! What is carried over, and how:
 //!
 //! - **users**: by account (`user_name`, lowercased) with its level. GNUWorld's dronescan stores no account ID, and
-//!   RustWorld's users are identified by account and account ID only, so a user is imported only with an ID given for
-//!   its account ([`Options::account_ids`], the tool's `--account-id <account>=<id>`); every other user is skipped
-//!   and listed (add it with ADDUSER while it is logged in), as is an ID given for an account no GNUWorld user has,
-//!   and an account given with different IDs (its user is not imported). `last_seen`, `created` and `last_updated(_by)` are kept;
-//!   `flags` is not used by GNUWorld and is left out.
+//!   RustWorld's users are identified by account and account ID only, never bound on first use. A user with an ID
+//!   given for its account ([`Options::account_ids`], the tool's `--account-id <account>=<id>`) is imported with it.
+//!   Every other is written to `import_pending` with its level and GNUWorld's fields, and listed as pending
+//!   ([`Report::pending`]): the module resolves it at its first `Ready` (from a client logged in to the account, else
+//!   the account lookup) and adds it, or drops it when no ID is found (`crate::pending`). Forced, a user without an
+//!   ID the target has already is updated in place, its account ID kept. An ID given for an account no GNUWorld user
+//!   has is listed and not used; an account given with different IDs is listed and none is used (its user is left
+//!   pending). `last_seen`, `created` and `last_updated(_by)` are kept; `flags` is not used by GNUWorld and is left
+//!   out.
 //! - **exceptionalChannels**: by casefolded name.
 //! - **spyclients**, **spam_events**, **spam_rules**, **spam_actions**, **spam_exclusions**, **monitored_channels**:
 //!   GNUWorld's ids are kept where the target does not use them, so the SPAM commands' ids stay the same on a fresh
@@ -129,6 +133,15 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// A GNUWorld user written to `import_pending`, for the module to resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingUser {
+    /// The account, lower case.
+    pub account: String,
+    /// Its level.
+    pub access: i32,
+}
+
 /// The rows written to each table and the rows left out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
@@ -138,6 +151,8 @@ pub struct Report {
     pub counts: Vec<(&'static str, usize)>,
     /// Every source row left out, with the reason.
     pub skipped: Vec<Skipped>,
+    /// The users written to `import_pending` (no account ID given), in source order.
+    pub pending: Vec<PendingUser>,
 }
 
 impl Report {
@@ -174,8 +189,9 @@ impl Report {
 
 /// What the import leaves behind on purpose, printed with every summary.
 pub const NOT_IMPORTED: &str = "Not imported: fakeclients (gone in RustWorld), comlog (LASTCOM reads the audit log), \
-the users' flags, and users without an account ID (GNUWorld's dronescan stores none: give it with --account-id \
-<account>=<id>, or add the user with ADDUSER while it is logged in).";
+the users' flags. GNUWorld's dronescan stores no account IDs: a user without --account-id <account>=<id> is pending, \
+and the module adds it at its first Ready with the account's ID from a client logged in to it or from the account \
+lookup, or drops it when neither has one.";
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -190,6 +206,16 @@ impl fmt::Display for Report {
         writeln!(f, "Rows imported:")?;
         for (table, n) in &self.counts {
             writeln!(f, "  {table:<30} {n}")?;
+        }
+        if !self.pending.is_empty() {
+            writeln!(
+                f,
+                "Pending users ({}), resolved by the module at its first Ready:",
+                self.pending.len()
+            )?;
+            for p in &self.pending {
+                writeln!(f, "  {} (level {})", p.account, p.access)?;
+            }
         }
         if self.skipped.is_empty() {
             writeln!(f, "Skipped rows: none")?;
@@ -214,8 +240,9 @@ fn non_empty(s: Option<String>) -> Option<String> {
 }
 
 /// The tables the import writes; a target with rows in any of them is refused unless forced.
-const TARGET_TABLES: [&str; 8] = [
+const TARGET_TABLES: [&str; 9] = [
     "users",
+    "import_pending",
     "exceptional_channels",
     "spy_clients",
     "spam_events",
@@ -326,7 +353,7 @@ fn account_ids(
                 "--account-id",
                 &account,
                 format!(
-                    "given with different IDs ({}): the user is not imported",
+                    "given with different IDs ({}): none is used, the user is pending",
                     list.join(", ")
                 ),
             );
@@ -342,6 +369,7 @@ async fn import_users(
     report: &mut Report,
 ) -> Result<(), ImportError> {
     report.table("users");
+    report.table("import_pending");
     let mut seen = BTreeSet::new();
     for u in users {
         let row = format!("{} (id {})", u.user_name, u.id);
@@ -358,17 +386,6 @@ async fn import_users(
             report.skip("users", row, format!("access level {} (none)", u.access));
             continue;
         }
-        let Some(account_id) = ids.get(&account).copied().filter(|id| *id > 0) else {
-            report.skip(
-                "users",
-                row,
-                format!(
-                    "GNUWorld stores no account ID for {account}; give it with --account-id {account}=<id>, or add \
-                     the user with ADDUSER"
-                ),
-            );
-            continue;
-        };
         if !seen.insert(account.clone()) {
             report.skip(
                 "users",
@@ -377,6 +394,10 @@ async fn import_users(
             );
             continue;
         }
+        let Some(account_id) = ids.get(&account).copied().filter(|id| *id > 0) else {
+            pend_user(conn, &u, &account, &row, report).await?;
+            continue;
+        };
         sqlx::query(concat!(
             "INSERT INTO dronescan.users AS t (account, account_id, access, last_seen, created_at, updated_at, updated_by) ",
             "VALUES ($1, $2, $3, to_timestamp(NULLIF($4::int8, 0)), ",
@@ -398,8 +419,71 @@ async fn import_users(
         .execute(&mut *conn)
         .await
         .context(|| format!("writing dronescan.users for {row}"))?;
+        // Left pending by an earlier run, the user has its ID now.
+        sqlx::query("DELETE FROM dronescan.import_pending WHERE account = $1")
+            .bind(&account)
+            .execute(&mut *conn)
+            .await
+            .context(|| format!("clearing dronescan.import_pending for {row}"))?;
         report.add("users");
     }
+    Ok(())
+}
+
+/// A user without an account ID: one the target has already (forced) is updated in place, its account ID kept; any
+/// other is written to `import_pending` for the module to resolve.
+async fn pend_user(
+    conn: &mut PgConnection,
+    u: &SrcUser,
+    account: &str,
+    row: &str,
+    report: &mut Report,
+) -> Result<(), ImportError> {
+    let updated = sqlx::query(concat!(
+        "UPDATE dronescan.users AS t SET access = $2, last_seen = coalesce(to_timestamp(NULLIF($3::int8, 0)), ",
+        "t.last_seen), updated_at = ",
+        secs_or_keep!(4, "updated_at"),
+        ", updated_by = $5 WHERE account = $1"
+    ))
+    .bind(account)
+    .bind(u.access)
+    .bind(u.last_seen)
+    .bind(u.last_updated)
+    .bind(non_empty(Some(u.last_updated_by.clone())))
+    .execute(&mut *conn)
+    .await
+    .context(|| format!("updating dronescan.users for {row}"))?;
+    if updated.rows_affected() > 0 {
+        report.add("users");
+        return Ok(());
+    }
+    sqlx::query(concat!(
+        "INSERT INTO dronescan.import_pending AS t (account, access, last_seen, created_at, updated_at, updated_by) ",
+        "VALUES ($1, $2, to_timestamp(NULLIF($3::int8, 0)), ",
+        secs_or_now!(4),
+        ", ",
+        secs_or_now!(5),
+        ", $6) ON CONFLICT (account) DO UPDATE SET access = EXCLUDED.access, ",
+        "last_seen = coalesce(EXCLUDED.last_seen, t.last_seen), created_at = ",
+        secs_or_keep!(4, "created_at"),
+        ", updated_at = ",
+        secs_or_keep!(5, "updated_at"),
+        ", updated_by = EXCLUDED.updated_by"
+    ))
+    .bind(account)
+    .bind(u.access)
+    .bind(u.last_seen)
+    .bind(u.created)
+    .bind(u.last_updated)
+    .bind(non_empty(Some(u.last_updated_by.clone())))
+    .execute(&mut *conn)
+    .await
+    .context(|| format!("writing dronescan.import_pending for {row}"))?;
+    report.add("import_pending");
+    report.pending.push(PendingUser {
+        account: account.to_owned(),
+        access: u.access,
+    });
     Ok(())
 }
 

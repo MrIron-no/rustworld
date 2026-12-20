@@ -12,8 +12,9 @@
 //! that transaction back and only prints the summary (the migrations stay applied). A target that already has rows in
 //! the tables written is refused unless `--force` is given, which updates the rows with the same key; nothing is
 //! deleted. GNUWorld's dronescan stores no account IDs, and RustWorld's users are identified by account and account
-//! ID only: `--account-id <account>=<id>` gives a user's ID, and a user without one is skipped and listed. See
-//! `rustworld_mod_dronescan::import` for the mapping.
+//! ID only: `--account-id <account>=<id>` gives a user's ID. A user without one is pending: it is listed, and the
+//! module adds it at its first Ready with the ID of a client logged in to the account or from the account lookup, or
+//! drops it when neither has one. See `rustworld_mod_dronescan::import` for the mapping.
 
 #![warn(missing_docs)]
 
@@ -53,8 +54,9 @@ struct Args {
     /// updated. Nothing is deleted.
     #[arg(long)]
     force: bool,
-    /// The account ID (ircu2's acc_id, X's user ID) of a GNUWorld user's account, which GNUWorld does not store; a
-    /// user is imported only with one. Repeat for each user; an account given with different IDs is not imported.
+    /// The account ID (ircu2's acc_id, X's user ID) of a GNUWorld user's account, which GNUWorld does not store. A
+    /// user without one is left pending for the module, which looks the ID up at its first Ready. Repeat for each
+    /// user; an account given with different IDs uses none.
     #[arg(long = "account-id", value_name = "ACCOUNT=ID", value_parser = account_id)]
     account_ids: Vec<(String, i64)>,
 }
