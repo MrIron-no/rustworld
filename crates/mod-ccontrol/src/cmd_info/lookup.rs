@@ -131,7 +131,14 @@ pub(crate) fn whois_lines(state: &State, nick: &str, now: u64) -> Reply {
         )
     });
     if let Some(account) = &u.account {
-        out.push(format!("{n} is authed as [{}]", clean(account)));
+        // GNUWorld's line names the account only; the user asked for its account ID too (2026-12-20). An ID of 0 is
+        // one the network does not know, and is left out.
+        let id = u.account_meta.id;
+        if id == 0 {
+            out.push(format!("{n} is authed as [{}]", clean(account)));
+        } else {
+            out.push(format!("{n} is authed as [{}] (ID {id})", clean(account)));
+        }
         let flags = account_flags(u.account_meta.flags);
         if !flags.is_empty() {
             out.push(format!("   Flags: {flags}"));
@@ -544,7 +551,7 @@ mod tests {
             [
                 "ALICE is alice!al@a.example [10.0.0.1]".to_owned(),
                 format!("ALICE has been connected for 1d2h1m1s [since {connected}]"),
-                "ALICE is authed as [alice]".to_owned(),
+                "ALICE is authed as [alice] (ID 7)".to_owned(),
                 "   Flags: TOTP_REQ_IPR SUSPENDED FRAUD CERTONLY ".to_owned(),
                 "Numeric: unknown, UserModes: +owz, Server Numeric: unknown (hub.example.net)"
                     .to_owned(),

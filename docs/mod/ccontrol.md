@@ -524,6 +524,8 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
   condition tells only a service (`+k`) and leaves opers in silence.
 - **Remote oper (auto_op)** removes the `+o` it gave when the oper logs out, changes account, is removed or suspended,
   or has `auto_op` turned off, and re-classes on a level change; an operator who opered himself is never deopered.
+- **WHOIS shows the account ID** of a logged-in user: `<nick> is authed as [<account>] (ID <id>)` (GNUWorld names the
+  account only); the ID is left out when the network does not know it.
 - **CONFIG `-GBCount` and `-GBInterval`** refuse 0: the network's pacing sends at least one G-line per interval of at
   least a second.
 - **Not ported:** passwords, notes, opernews, exceptions, the comlog table (the audit log replaces it), the `GetLAG` and

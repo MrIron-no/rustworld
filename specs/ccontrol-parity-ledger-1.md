@@ -233,6 +233,7 @@ Port: `servers.rs`, `cmd_jupe.rs`.
   - CHANINFO `Created at time: %d (%s ago)` has no unix number in the port, and `Topic set ... [ts]` is a date in the port.
 - **M28 (Low). WHOIS/CHANINFO/SCAN texts.**
   - WHOIS lacks `%s has used its current nickname for ...`, `Numeric: ..., Server Numeric: ...`, the TLS `Fingerprint:` line, `%s is an IRCoperator` (the port prints `is an IRC operator (class X)`), the `* - Channel contains control codes` footer (control codes are stripped), and the real-host variant `(%s)`.
+  - WHOIS adds the account ID to `%s is authed as [%s]` as ` (ID <id>)` when the network knows it (deviation, the user's request 2026-12-20; `whois_shows_everything`).
   - WHOIS adds `Realname:` and `Hydra:` lines; the connected line is `has been connected since ...` (GNUWorld: `has been connected for %s [since %ld]`).
   - CHANINFO caps members at 50 for CODERs and adds `Topic: (none)`.
   - SCAN's `-h` and `-fh` cannot be told apart (no hidden hosts in the state).
