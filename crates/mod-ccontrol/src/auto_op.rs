@@ -33,7 +33,8 @@
 //!
 //! One act is in flight per session; a change meanwhile is acted on when its outcome comes (the session is looked at
 //! again after every outcome but a refused `-o`). An act that times out is forgotten and the session looked at again,
-//! so a `+o` or `-o` still wanted is sent again.
+//! so a `+o` or `-o` still wanted is sent again. A confirmed `-o` is not sent again while the network has yet to show
+//! the user without the status (until its `OperChange`, or a `Resync` that still shows the status).
 //!
 //! # When it is inert
 //!
@@ -184,6 +185,9 @@ pub(crate) struct AutoOp {
     opered: BTreeMap<SessionId, Tracked>,
     /// Acts awaiting their outcome.
     sent: BTreeMap<ActionId, Sent>,
+    /// Sessions whose `-o` was confirmed before the network showed the change (its `OperChange`): not deopered again
+    /// meanwhile, as the state still shows this member's grant.
+    deopered: BTreeSet<SessionId>,
     /// Sessions whose `+o` was refused, with the class asked for: not asked again for it.
     refused: BTreeMap<SessionId, Option<String>>,
     /// The refusals already logged.
@@ -230,6 +234,7 @@ impl AutoOp {
                 self.forget(*session);
             }
             NetEvent::OperChange { session, oper } => {
+                self.deopered.remove(session);
                 // Its status is not this module's any more: dropped (`MODE -o`) or another's.
                 let ours = state
                     .users
@@ -268,6 +273,8 @@ impl AutoOp {
             NetEvent::Ready | NetEvent::Resync => {
                 self.opered.retain(|s, _| state.users.contains_key(s));
                 self.refused.retain(|s, _| state.users.contains_key(s));
+                // A fresh state: a grant it still shows was not removed after all.
+                self.deopered.clear();
                 let mut sessions: BTreeSet<SessionId> = self.ours_all(&view).into_iter().collect();
                 sessions.extend(
                     state
@@ -356,6 +363,7 @@ impl AutoOp {
     /// Forgets a session that left.
     fn forget(&mut self, session: SessionId) {
         self.opered.remove(&session);
+        self.deopered.remove(&session);
         self.refused.remove(&session);
     }
 
@@ -377,6 +385,7 @@ impl AutoOp {
         if self.sent.values().any(|s| s.session == session) {
             return;
         }
+        let deopered = self.deopered.contains(&session);
         let want = wanted(config, tables, user, now);
         let ours = self.ours(view, session, user);
         // A class the network grant does not list would only be refused: say so once and ask nothing, rather than
@@ -385,7 +394,7 @@ impl AutoOp {
         if let (Some(Some(class)), Some(grant)) = (&want, view.grant)
             && !grant.oper_classes.iter().any(|c| c == class)
         {
-            if ours.is_some() {
+            if ours.is_some() && !deopered {
                 self.deoper(ctx, session, user, &format!("class {class} not granted"));
             }
             self.warn_once(
@@ -413,11 +422,11 @@ impl AutoOp {
                     self.oper(ctx, view, session, user, class, false);
                 }
             }
-            (None, Some(_)) => {
+            (None, Some(_)) if !deopered => {
                 let why = why_not(tables, user, self.opered.get(&session), now);
                 self.deoper(ctx, session, user, why);
             }
-            (None, None) => {}
+            (None, Some(_)) | (None, None) => {}
         }
     }
 
@@ -455,6 +464,7 @@ impl AutoOp {
         };
         match ctx.submit(action) {
             Ok(id) => {
+                self.deopered.remove(&session);
                 let before = self.opered.insert(session, tracked);
                 let sent = Sent {
                     session,
@@ -504,6 +514,7 @@ impl AutoOp {
             Outcome::Confirmed => {
                 if sent.oper.is_none() {
                     self.opered.remove(&sent.session);
+                    self.deopered.insert(sent.session);
                 }
                 ctx.log_event(tracing::Level::INFO, None, &sent.line);
                 Some(sent.session)

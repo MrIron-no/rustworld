@@ -879,3 +879,5 @@ fn the_account_id_must_be_the_opers() {
     assert!(matches!(tables.identify(user(3)), Identity::NoAccountId(_)));
     assert!(wanted(&config, &tables, user(1), 0).is_none());
 }
+
+mod confirmed_first;
