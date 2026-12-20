@@ -11,6 +11,9 @@
 //! | `glines_queued_total` | counter | | G-lines added to the G-line queue |
 //! | `glines_sent_total` | counter | | G-lines sent from the queue |
 //! | `gline_queue_length` | gauge | | G-lines waiting in the queue |
+//! | `spam_matches_total` | counter | `event_type` | Spam events that matched a text: `text` (a TEXT pattern matched), `text_repeat` (a TEXT_REPEAT text reached its count) |
+//! | `spam_rule_fires_total` | counter | | Spam rules that reached their threshold |
+//! | `spam_actions_total` | counter | `action`, `outcome` | Spam actions run, by `action` (`gline`, `kill`): `done` (G-line queued, kill sent), `skipped` (no address to G-line; the user gone or a channel service), `failed` (the kill not submitted) |
 //!
 //! No family is labelled by channel or nick. Every helper registers its family again, which returns the one `init`
 //! registered (see [`rustworld_core::metrics`]); a family that cannot be registered is skipped, never an error of the
@@ -40,6 +43,21 @@ const QUEUE_LENGTH: Family = (
     "G-lines waiting in the G-line queue",
     &[],
 );
+const SPAM_MATCHES: Family = (
+    "spam_matches",
+    "Spam events that matched a text, by event type (text, text_repeat)",
+    &["event_type"],
+);
+const SPAM_FIRES: Family = (
+    "spam_rule_fires",
+    "Spam rules that reached their threshold",
+    &[],
+);
+const SPAM_ACTIONS: Family = (
+    "spam_actions",
+    "Spam actions run, by action (gline, kill) and outcome (done, skipped, failed)",
+    &["action", "outcome"],
+);
 
 /// Registers every family, so a scrape shows them from the start; logs one that cannot be registered.
 pub(crate) fn register(ctx: &Ctx) {
@@ -50,6 +68,9 @@ pub(crate) fn register(ctx: &Ctx) {
         JOIN_FLOODS,
         GLINES_QUEUED,
         GLINES_SENT,
+        SPAM_MATCHES,
+        SPAM_FIRES,
+        SPAM_ACTIONS,
     ]
     .into_iter()
     .map(|(n, h, l)| (n, ctx.metrics().counter(n, h, l).err()));
@@ -123,5 +144,26 @@ pub(crate) fn queue_length(ctx: &Ctx, n: usize) {
     let (family, help, labels) = QUEUE_LENGTH;
     if let Ok(g) = ctx.metrics().gauge(family, help, labels) {
         g.set(&[], i64::try_from(n).unwrap_or(i64::MAX));
+    }
+}
+
+/// A spam event of `event_type` (`TEXT` or `TEXT_REPEAT`) matched.
+pub(crate) fn spam_match(ctx: &Ctx, event_type: &str) {
+    let (family, help, labels) = SPAM_MATCHES;
+    if let Ok(c) = ctx.metrics().counter(family, help, labels) {
+        c.inc(&[&event_type.to_ascii_lowercase()]);
+    }
+}
+
+/// A spam rule fired.
+pub(crate) fn spam_rule_fire(ctx: &Ctx) {
+    count(ctx, SPAM_FIRES, 1);
+}
+
+/// A spam `action` (`gline`, `kill`) ran with `outcome` (`done`, `skipped`, `failed`).
+pub(crate) fn spam_action(ctx: &Ctx, action: &str, outcome: &str) {
+    let (family, help, labels) = SPAM_ACTIONS;
+    if let Ok(c) = ctx.metrics().counter(family, help, labels) {
+        c.inc(&[action, outcome]);
     }
 }

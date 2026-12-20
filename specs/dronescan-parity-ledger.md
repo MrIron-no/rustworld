@@ -40,6 +40,76 @@ Tests are named by path under `R` (`…::tests::…`) or, for the core, under cr
 | M21 | STATUSCommand.cc:50; dc:4513-4515; HELPCommand.cc:409-411, 452-457 | R lib.rs `process_started_ms`, commands/info.rs `status_lines`, commands/mod.rs `usage`, commands/help.rs | R commands::tests::info::the_uptime_is_the_processs, …::status_lines_show_uptime_queue_and_state, …::status_runs_after_ready_and_takes_no_arguments, …::help_for_a_command, …::help_lists_every_command | same, but the start is when the module's code first ran in the process (the core exposes no start time) |
 | M22 | dc:4464-4510 | R drone/report.rs `duration_string(i64)` | R drone::tests::report::negative_durations_print_as_gnuworlds, drone::tests::report::a_long_line_is_not_cut_and_a_future_channel_has_a_negative_age | same |
 
+## Phase 4: the spam engine (2026-12-20)
+
+Built by the phase 4 builder; the independent audit of section 2 of the parity plan has not run yet. `S` =
+`R`/spam, tests under `S`/tests (`engine::…`, `repeat::…`, `graph::…`, `report::…`, `golden::…`, `wire::…`,
+`store::…`). The golden scenario's expected fires come from `tests/parity/dronescan_spam.py`, a line-by-line
+transcription of dc:2826-3183.
+
+| # | GNUWorld (file:line) | Behaviour | RustWorld (file) | Test | Status |
+|---|---|---|---|---|---|
+| S1 | dc:227, 2351-2380 | The spam tables are loaded at start and by REHASH (REHASHCommand.cc 52); a reload forgets the repeat tracking (dc:2369) and keeps the scores | R store/spam.rs `SpamTables::load`, `S`/mod.rs `Spam::load`, R lib.rs `init`, R commands/info.rs `rehash_command` | graph::a_reload_forgets_the_repeats_and_keeps_the_scores, store::rehash_rebuilds_the_spam_graph | same |
+| S2 | dc:2552-2774 | Load orders: every table by id; rule events by rule then event; rule actions by rule then binding id; rule channels by rule then name; NULLs as -1 / 0 / empty | R store/spam.rs | store::the_spam_tables_load_in_gnuworlds_order | same (NULL kept as `None`, read as GNUWorld's sentinel where used) |
+| S3 | dc:2409-2483 | The graph is rebuilt whole; links to a missing rule, event or action are skipped; links ignore `enabled` | `S`/graph.rs `Graph::build` | graph::the_graph_links_what_exists | same |
+| S4 | dc:2485-2508 | TEXT patterns compile without flags (`(?i)` in the pattern for no case); only TEXT compiles `param` | `S`/pattern.rs, `S`/graph.rs | graph::patterns_compile_as_gnuworld_compiles_them | deviation (agreed, decision 1): `fancy-regex`, Unicode text, not PCRE2 on bytes |
+| S5 | dc:2510-2536 | TEXT_REPEAT's exclusion pattern compiles caseless unless `case_sensitive` | `S`/graph.rs | graph::patterns_compile_as_gnuworld_compiles_them | same |
+| S6 | dc:2501-2506, 2529-2534 | A pattern that does not compile is only logged to elog; the event matches nothing | `S`/graph.rs `BadPattern`, `S`/wire.rs `log_bad_patterns` (WARN in the module log at init and REHASH) | graph::a_pattern_that_does_not_compile_is_reported, store::rehash_rebuilds_the_spam_graph | deviation (agreed, decision 1) |
+| S7 | dc:3021-3024 | A PCRE2 error is no match | `S`/pattern.rs `BACKTRACK_LIMIT` (100 000 steps) | graph::a_runaway_pattern_is_no_match | deviation (agreed, decision 1: backtrack limit) |
+| S8 | dc:2807-2815 | The actor is a snapshot: numeric, numeric IP, nick, ident, real host | `S`/score.rs `Actor` (session for the numeric, `numeric_ip` for the IP) | repeat::a_crossuser_repeat_scores_every_participant | same |
+| S9 | dc:2928-2953; libgnuworld/match.cc 32-57, 96-114 | Exclusions: CHAN (only with a channel), NICK, IP, OPER (only for an operator), by `match()`: empty matches nothing, `@` masks never match, two addresses compare as blocks, else a glob without case (RFC 1459 table) | `S`/mod.rs `Spam::excluded`, `S`/pattern.rs `gnu_match` | engine::exclusions_skip_the_text, graph::gnu_match_is_gnuworlds | same |
+| S10 | dc:2959-2967 | GATEWAYIP names an address (glob or block) whose G-lines are `user@ip`; it does not skip detection | `S`/mod.rs `Spam::gateway`, `S`/wire.rs `spam_execute` | engine::exclusions_skip_the_text, wire::a_gateway_address_is_glined_by_ident | same |
+| S11 | dc:2975-3032 | processSpamText: exclusion first; each enabled event watching the source, in id order; TEXT scores on a match, TEXT_REPEAT tracks; other types skipped; then each actor to evaluate | `S`/mod.rs `Spam::process_text` | engine::a_matching_text_scores_and_the_rule_fires_at_its_threshold, engine::disabled_events_and_other_sources_are_not_checked | same |
+| S12 | dc:2826-2860 | scoreEvent: per enabled linked rule, the bucket's expired occurrences (`now - t >= point_expiry`) dropped, one added unless `max_occurrence` is reached, the text and time recorded | `S`/mod.rs `Spam::score`, `S`/score.rs `Score::evict` | engine::an_occurrence_counts_for_less_than_point_expiry_seconds, engine::max_occurrence_caps_the_occurrences_counted, engine::a_point_expiry_of_zero_never_fires, golden::the_golden_scenario_fires_as_gnuworld | same |
+| S13 | dc:3040-3050 | Scoring key `<rule>.<channel lower or privmsg>.<numeric or IP>`, no channel part when global | `S`/score.rs `scoring_key` | engine::scoring_keys_are_gnuworlds, engine::points_per_ip_adds_up_the_sessions_of_an_address, engine::each_channel_scores_apart | same |
+| S14 | dc:2869-2921 | TEXT_REPEAT: the exclusion pattern keeps text out; key by event, scope and (unless cross-user) the numeric, text folded by `string_lower` unless case-sensitive; sliding window; scores from `repeat_min_count`, the entry kept | `S`/mod.rs `Spam::repeat`, `S`/score.rs `repeat_key` | repeat::* (6 tests), golden::the_golden_scenario_fires_as_gnuworld | same |
+| S15 | dc:2902-2911 | Cross-user: every participant in the window scores once and is evaluated, as last seen | `S`/mod.rs `Spam::repeat` | repeat::a_crossuser_repeat_scores_every_participant | deviation (proposed): participants in session order, GNUWorld's in numeric-string order (RustWorld has no numerics) |
+| S16 | dc:1228-1242, 359 | Every 60 s from attach, repeat entries with `now > expires_at` are dropped | `S`/wire.rs `on_spam_sweep`, `arm_spam_sweep` (from `init`), `S`/score.rs `sweep_repeats` | repeat::the_sweep_drops_expired_entries, wire::the_sweep_drops_expired_repeats_every_minute | same |
+| S17 | dc:2826-2860, 3177-3182 (no free) | Scores are never freed | `S`/mod.rs `Spam::prune_scores`, run by the 60 s sweep | engine::pruning_spent_scores_changes_no_fire | deviation (proposed): spent scores (no occurrence in window, or event gone) are dropped; unobservable unless a later reload lengthens `point_expiry` |
+| S18 | dc:3083-3087 | A text in a channel that is not monitored scores but is not evaluated | `S`/mod.rs `Spam::evaluate` | engine::an_unmonitored_channel_scores_but_fires_nothing | same |
+| S19 | dc:3089-3120 | Enabled rules in id order; channel scope: `allchans` excludes the rule's channels, otherwise only they count (lower-case compare); a private message is in scope for every rule | `S`/mod.rs `Spam::in_scope` | engine::allchans_excludes_and_its_absence_includes_the_rules_channels, engine::a_private_message_is_evaluated_against_every_rule, engine::rules_fire_in_id_order_with_their_channel | same |
+| S20 | dc:3122-3163 | Total = Σ occurrences in window × (override ≥ 0 else points), over linked events whether enabled or not; the trigger text is the latest scored, a tie to the later event | `S`/mod.rs `Spam::evaluate` | engine::a_points_override_replaces_the_events_points, engine::a_disabled_events_score_still_counts, engine::the_trigger_text_is_the_latest_scored | same |
+| S21 | dc:3165 | Fires at `total >= threshold`; a threshold of 0 or less fires on every text in scope (nothing scored is 0) | `S`/mod.rs `Spam::evaluate` | engine::a_threshold_of_zero_fires_on_any_text | same (quirk kept, phase 5's SPAM RULE validation may want to refuse it) |
+| S22 | dc:3177-3182 | A fire removes the rule's linked events from its bucket | `S`/mod.rs `Spam::evaluate` | engine::a_fire_resets_the_rules_score | same |
+| S23 | dc:3170-3175 | A fire in a monitored channel commits `last_triggered_ts` and `_rule` | R store/spam.rs `Store::last_triggered`, `S`/wire.rs `spam_fire` | store::a_fire_records_the_rule_in_its_channel, store::last_triggered_keeps_the_latest_fire | deviation (proposed): written apart from the module's task (a slow database must not stall it), an older write never overwrites a newer one; GNUWorld commits synchronously |
+| S24 | dc:3310-3352 | Actions resolved in binding order, enabled only: type from the binding, reason override else action's else `Spam detected` (empty counts as none), duration override else action's else 3600, delay override else action's, at least 0, plus `rand()` in [min, max] (swapped) when both set | `S`/report.rs `resolve` | report::actions_resolve_with_overrides_and_defaults, report::the_jitter_draws_between_rand_min_and_rand_max | same |
+| S25 | dc:3196-3207, 3213-3221 | Report text: control bytes, DEL and 0x80-0x9F blanked, cut at 200 bytes plus `...`; the log copy uncut | `S`/report.rs `sanitize_for_report`, `sanitize_for_log` | report::trigger_text_is_sanitised_and_cut | deviation (proposed): text is UTF-8 here, so characters (U+0000-001F, U+007F, U+0080-009F) are blanked, not bytes (GNUWorld blanks UTF-8 continuation bytes), and the cut backs up to a character boundary |
+| S26 | dc:3260-3283 | `[S] <rule>: <nick>!<user>@<host> <ip> in <channels> by <detector> -> <actions>[ - "<text>"]`, `(no channel)`, `report only`, `GLINE <n>s`, `(now)` / `(in Ns)` | `S`/report.rs `report_line` | report::the_report_line_is_gnuworlds (SPAM.md's examples) | same |
+| S27 | dc:2994-2998, 3056-3072 | For a private text the line shows the monitored channels the sender is in, `, ` separated | `S`/wire.rs `monitored_channels_of` | wire::private_texts_are_checked_as_gnuworld_checks_them | deviation (proposed): in casefolded-name order, GNUWorld's in its client channel-list order |
+| S28 | dc:3354-3369 | The detector is the spy that saw it, else the channel's active spy, else the bot | `S`/wire.rs `bot_nick` (the bot) | wire::a_channel_message_fires_reports_and_glines | missing (phase 6: spies) |
+| S29 | dc:3371-3412 | Reported unless silent with no enabled action; sent as a plain `Message` to the console by the bot (no level prefix, no console level); `report_source = SPYCLIENT` sends as the spy only if it is in the console | `S`/wire.rs `spam_fire` | wire::a_silent_rule_hides_only_report_only_fires, wire::a_channel_message_fires_reports_and_glines | same for BOT; SPYCLIENT falls back to the bot, as GNUWorld does with no spy (spies: phase 6) |
+| S30 | dc:3381-3393 (log4cplus `ds.event`) | The full line to dronescan-event.log | `S`/wire.rs (module log, sub-target `event`) | — | same (the module log stands for log4cplus) |
+| S31 | dc:3414-3446 | Delay ≤ 0 runs at once; otherwise a one-shot timer holds the resolved action and the actor | `S`/wire.rs `spam_fire`, `on_spam_timer`, `Pending` | wire::a_delayed_action_runs_on_its_timer | same; a timer the host refuses (queue full) drops the action with an ERROR log: deviation (proposed), GNUWorld's timers cannot fail |
+| S32 | dc:3466-3472, glineData.h | GLINE: `*@ip`, or `user@ip` for a GATEWAYIP address, queued with duration, reason, `prefix_auto`, without de-duplication | `S`/wire.rs `spam_execute`, R flood/gline.rs `push_always` | wire::a_channel_message_fires_reports_and_glines, wire::a_gateway_address_is_glined_by_ident | same; an actor whose address the state lacks or cannot parse is not G-lined (logged): deviation (proposed), the queue needs an address |
+| S33 | dc:1541-1592 | The queue sends `[AUTO ][N] reason - ID: E…`, N the users the mask covers, skipping an IP G-lined in 120 s | R flood/wire.rs (phase 3) | wire::a_channel_message_fires_reports_and_glines, wire::a_gateway_address_is_glined_by_ident | same (phase 3 rows) |
+| S34 | dc:3483-3505; client.cc 534-545 | KILL by numeric, from the server, with the reason; skipped when the client has gone; `xClient::Kill` refuses a `+k` client | `S`/wire.rs `spam_kill` | wire::kill_actions_kill_the_session_unless_it_is_gone_or_a_service | same (the log says skipped for `+k`, where GNUWorld's says Killed) |
+| S35 | dc:3474-3505 (log4cplus `ds.spam.action`) | Each action's outcome to spam-action.log, GNUWorld's texts | `S`/wire.rs (module log, sub-target `action`) | — | same |
+| S36 | dc:786-790, 810-814; msg_P.cc 82-116, msg_O.cc 25-60 | Channel PRIVMSG (`CHAN_PRIV`) and NOTICE (`CHAN_NOT`) seen by the bot, while RUN | `S`/wire.rs `spam_message`, R lib.rs (before command dispatch) | wire::a_channel_message_fires_reports_and_glines, wire::channel_ctcps_and_notices_are_their_own_sources, wire::nothing_is_checked_before_ready | same |
+| S37 | msg_P.cc 229-279; dc:465-470 | A channel PRIVMSG starting with `\1` is CTCP_CHAN, its text the first non-empty `\1` run; msg_O.cc has no CTCP: a NOTICE is checked whole | `S`/wire.rs `ctcp_text` | wire::channel_ctcps_and_notices_are_their_own_sources | same |
+| S38 | dc:592-594 | PRIVMSG to the bot from a non-operator (`PRIVMSG`) | `S`/wire.rs `spam_message` | wire::private_texts_are_checked_as_gnuworld_checks_them | same (operator = an oper grant in the state, as phases 1-3) |
+| S39 | dc:425-427, 835-839 | CTCP (`CTCP_PRIV`, its text) and NOTICE (`NOTICE`) to the bot, from anyone | `S`/wire.rs `spam_message` | wire::private_texts_are_checked_as_gnuworld_checks_them | same |
+| S40 | dc:577-587 | A part reason that is not empty (`PART`), in RUN | `S`/wire.rs `spam_part`, R lib.rs | wire::part_reasons_are_checked | same |
+| S41 | dc:508-531, 546-552 | A quit reason that is not empty (`QUIT`), for each monitored channel the user is on (still attached when the event posts); a kill passes no reason | `S`/wire.rs `spam_quit`, `History` | wire::quit_reasons_are_checked_in_each_monitored_channel_the_user_was_in | deviation (proposed): the core delivers a quit with the state after it, so the user's channels come from the module's previous network delivery; a user that connects, joins and quits within one update is not seen, and a quit without a reason hint arrives as `Quit` (core default) |
+| S42 | dc:452-458, 478-485, 773-778, 797-803, 822-828, 847-852; dc:3593-3605 | The `OnFake*` handlers for spies, and only the primary spy counts | — | — | missing (phase 6) |
+| S43 | dc:521 | Spies' own quits are not checked | — | — | missing (phase 6) |
+| S44 | dc:407-414 | At burst the bot joins every enabled `joinasservice` monitored channel (`JoinChannel`: burst join, op, no modes) | `S`/wire.rs `join_service_channels` (when the pseudo-user lands in the console), R grant.rs (`channel.burst`) | wire::the_pseudo_user_joins_its_monitored_channels | same; a refused burst join falls back to a plain join |
+| S45 | — | Metrics: matches by event type, rule fires, actions by type and outcome; nothing by channel or nick | R metrics.rs | — | new (plan) |
+
+Status tally (S1-S45): same 32 (S1-S3, S5, S8-S14, S16, S18-S22, S24, S26, S29-S40, S44; S31 and S32 each with a
+proposed edge case below), deviation (agreed, decision 1) 3 (S4, S6, S7), deviation (proposed) 6 (S15, S17, S23, S25,
+S27, S41), missing 3 (S28, S42, S43: phase 6), new 1 (S45), mismatch 0.
+
+### Proposed deviations (phase 4, for the user)
+
+1. S15, S27: orders RustWorld cannot reproduce (no P10 numerics; the state keeps channels as a set): cross-user
+   participants in session order, a private text's channels in casefolded-name order.
+2. S17: spent scores dropped by the 60 s sweep; GNUWorld's score map grows without bound.
+3. S23: `last_triggered_*` written off the module's task, latest wins.
+4. S25: sanitising by character on UTF-8 text.
+5. S31: an action whose delay timer the host refuses is dropped (ERROR logged).
+6. S32: no G-line for an actor without a parseable address.
+7. S41: quits read in the previous delivered state; the core's `Quit` default reason.
+
 ## Deviations recorded
 
 These are from parity §1 and the plan's decisions:
@@ -83,8 +153,8 @@ New this round:
 
 ## Untested (same, no test yet)
 
-- The C++ transcription for the golden tests (`tests/parity/`, plan §3) does not exist yet: today's golden tests were
-  worked by hand.
+- The C++ transcription for the golden tests (`tests/parity/`, plan §3) exists for the spam engine only
+  (`tests/parity/dronescan_spam.py`, phase 4); the golden tests of phases 2 and 3 were worked by hand.
 
 Tested this round: the failure replies of ADDUSER, MODUSER, REMUSER and ADD/REMEXCEPTIONALCHANNEL
 (R commands::tests::users::failed_writes_answer_in_gnuworlds_words, with the database closed); last_seen for an

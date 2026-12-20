@@ -63,6 +63,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 rcgen = "0.14.12"
 prometheus-client = "0.26"
 rand = { version = "0.10.5", default-features = false, features = ["std", "std_rng"] }
+fancy-regex = "0.21"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

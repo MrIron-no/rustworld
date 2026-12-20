@@ -6,7 +6,8 @@
 //! The module handles its events one at a time on its own task, so the [`Store`] it owns keeps a plain in-memory
 //! [`Snapshot`] of the tables read on hot paths (users and exceptional channels); no lock is needed. [`Store::open`]
 //! loads it, [`Store::refresh`] reloads it (REHASH), and every write method changes the database first and the
-//! snapshot only once the database accepted the change. The spam tables have no methods yet; later phases add them.
+//! snapshot only once the database accepted the change. The spam tables are cached too ([`spam`]): the spam engine
+//! is built from them, and REHASH reloads them with the rest.
 //!
 //! # Conventions
 //!
@@ -39,12 +40,15 @@ macro_rules! ts {
 }
 
 mod channels;
+pub mod spam;
 mod users;
 
 use std::collections::BTreeMap;
 
 use rustworld_mesh::User;
 use sqlx::PgPool;
+
+pub use self::spam::SpamTables;
 
 /// Why a [`Store`] operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +146,8 @@ pub struct Snapshot {
     pub users: BTreeMap<String, UserRecord>,
     /// `dronescan.exceptional_channels`, by casefolded name.
     pub exceptional: BTreeMap<String, ExceptionalChannel>,
+    /// The spam tables.
+    pub spam: SpamTables,
 }
 
 impl Snapshot {
@@ -199,6 +205,7 @@ impl Store {
         ))
         .fetch_all(&mut *tx)
         .await?;
+        let spam = SpamTables::load(&mut tx).await?;
         tx.commit().await?;
         Ok(Snapshot {
             users: users.into_iter().map(|u| (u.account.clone(), u)).collect(),
@@ -206,6 +213,7 @@ impl Store {
                 .into_iter()
                 .map(|c| (c.name_key.clone(), c))
                 .collect(),
+            spam,
         })
     }
 

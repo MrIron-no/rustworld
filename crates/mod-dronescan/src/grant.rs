@@ -5,7 +5,7 @@ use rustworld_core::Scope;
 use rustworld_core::grant::NetworkNeeds;
 
 /// Why the module needs each scope it asks for.
-pub(crate) const SCOPE_NOTES: [(Scope, &str); 5] = [
+pub(crate) const SCOPE_NOTES: [(Scope, &str); 7] = [
     (
         Scope::Pseudo,
         "its pseudo-user: the console channel's log lines and the command replies",
@@ -18,7 +18,12 @@ pub(crate) const SCOPE_NOTES: [(Scope, &str); 5] = [
     (Scope::ChannelInvite, "INVITE to the console channel"),
     (
         Scope::Gline,
-        "G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)",
+        "G-lines from the G-line queue: on join-flooding IPs (with jc_gline_enable) and by spam rules' GLINE actions",
+    ),
+    (Scope::UserKill, "spam rules' KILL actions"),
+    (
+        Scope::ChannelBurst,
+        "its pseudo-user burst-joins the joinasservice monitored channels opped",
     ),
 ];
 

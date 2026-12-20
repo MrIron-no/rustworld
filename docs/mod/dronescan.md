@@ -73,12 +73,13 @@ config with mod.dronescan the only module enabled
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "channel.burst",   # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
+    "channel.burst",   # dronescan: its pseudo-user burst-joins the joinasservice monitored channels opped; dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
     "channel.invite",  # dronescan: INVITE to the console channel
     "channel.mode",    # dronescan: +o for IRC operators joining the console channel
     "channel.topic",   # dronescan: the console channel's topic
-    "gline",           # dronescan: G-lines on join-flooding IPs from the G-line queue (with jc_gline_enable)
+    "gline",           # dronescan: G-lines from the G-line queue: on join-flooding IPs (with jc_gline_enable) and by spam rules' GLINE actions
     "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies
+    "user.kill",       # dronescan: spam rules' KILL actions
 ]
 nicks = [
     "E",               # dronescan: its pseudo-user
@@ -87,8 +88,9 @@ max_pseudo_users = 1   # dronescan: 1 pseudo-user
 umodes = "idk"         # dronescan: +idk on its pseudo-user
 ```
 
-The `gline` scope serves the join-flood G-lines. They are set by the member (server-sourced), as GNUWorld's
-`setGline` sets them; with `jc_gline_enable = false` none is ever sent.
+The `gline` scope serves the join-flood G-lines and the spam rules' GLINE actions. They are set by the member
+(server-sourced), as GNUWorld's `setGline` sets them; with `jc_gline_enable = false` no join-flood G-line is ever sent.
+`user.kill` serves the spam rules' KILL actions, also server-sourced.
 
 ## Access
 

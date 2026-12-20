@@ -35,6 +35,7 @@ use tracing::Level;
 use crate::config::Config;
 use crate::drone::Detector;
 use crate::flood::Floods;
+use crate::spam::Spam;
 use crate::store::{Store, UserRecord};
 use crate::{Dronescan, RunState};
 
@@ -256,6 +257,8 @@ pub struct CommandCtx<'c> {
     pub drone: &'c mut Detector,
     /// Join and nick floods and the G-line queue.
     pub floods: &'c mut Floods,
+    /// The spam engine.
+    pub spam: &'c mut Spam,
 }
 
 impl CommandCtx<'_> {
@@ -306,6 +309,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         state,
         drone,
         floods,
+        spam,
         ..
     } = module;
     let Some(store) = store.as_mut() else {
@@ -376,6 +380,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         state: *state,
         drone,
         floods,
+        spam,
     };
     let lines = (command.handler)(&mut cx).await;
     crate::metrics::command(ctx, command.name, "ok");

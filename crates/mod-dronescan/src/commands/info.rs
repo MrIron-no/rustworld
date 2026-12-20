@@ -150,14 +150,17 @@ pub(super) fn status_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
     Box::pin(async move { lines })
 }
 
-/// REHASH: reloads the cached tables from the database. GNUWorld answers `Done.` whatever its reloads did
-/// (`REHASHCommand.cc` 47-54); a failure is only logged, and the caches stay as they were.
+/// REHASH: reloads the cached tables from the database and rebuilds the spam graph from them (GNUWorld's
+/// `refreshSpamCaches`: the repeat tracking is forgotten, the scores kept). GNUWorld answers `Done.` whatever its
+/// reloads did (`REHASHCommand.cc` 47-54); a failure is only logged, and the caches stay as they were.
 pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     Box::pin(async move {
         if let Err(e) = cx.store.refresh().await {
             let text = format!("REHASH: reloading the caches failed: {e}");
             cx.ctx.log_event(tracing::Level::ERROR, None, &text);
         }
+        let bad = cx.spam.load(cx.store.spam());
+        crate::spam::wire::log_bad_patterns(cx.ctx, &bad);
         vec![
             "Reloading all caches from the database...".to_owned(),
             "Done.".to_owned(),

@@ -121,6 +121,13 @@ impl GlineQueue {
         true
     }
 
+    /// Queues `gline` at the back even when its mask is waiting already, as GNUWorld queues a spam action's G-line
+    /// (`dronescan.cc` 3470-3472); the second one is dropped when it comes up if the first was sent less than
+    /// [`RECENT_WINDOW`] before.
+    pub fn push_always(&mut self, gline: QueuedGline) {
+        self.queue.push_back(gline);
+    }
+
     /// Puts `gline` back at the front (it could not be sent).
     pub fn push_front(&mut self, gline: QueuedGline) {
         self.queue.push_front(gline);

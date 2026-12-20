@@ -1,9 +1,9 @@
 //! mod.dronescan: GNUWorld's drone scanner (`mod.dronescan`) ported to RustWorld.
 //!
-//! Phases 1 to 3 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
+//! Phases 1 to 4 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
 //! config, the database, the commands that manage users and exceptional channels, drone detection ([`drone`], wired to
-//! the network in [`detect`]), and join floods, nick floods and the G-line queue ([`flood`]). The spam engine and spy
-//! clients come in later phases.
+//! the network in [`detect`]), join floods, nick floods and the G-line queue ([`flood`]), and the spam engine
+//! ([`spam`]) on what the pseudo-user sees. The SPAM commands and spy clients come in later phases.
 //!
 //! # Presence
 //!
@@ -41,8 +41,10 @@ pub mod drone;
 pub mod flood;
 pub mod grant;
 mod metrics;
+pub mod spam;
 pub mod store;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use rustworld_core::{
@@ -55,6 +57,8 @@ use sqlx::migrate::Migrator;
 pub use crate::config::Config;
 use crate::drone::Detector;
 use crate::flood::Floods;
+use crate::spam::Spam;
+use crate::spam::wire::{Clock, History, Pending};
 use crate::store::Store;
 
 /// Factory kind of this module.
@@ -98,6 +102,16 @@ pub struct Dronescan {
     nick_timer: Option<u64>,
     /// The G-line queue's timer, once armed (it runs from `init`).
     gline_timer: Option<u64>,
+    /// The spam engine.
+    spam: Spam,
+    /// The spam engine's clock.
+    spam_clock: Clock,
+    /// Spam actions waiting for their delay, by timer id.
+    spam_pending: BTreeMap<u64, Pending>,
+    /// The spam sweep's timer, once armed (it runs from `init`).
+    spam_sweep_timer: Option<u64>,
+    /// The states of the last two network deliveries (for quits).
+    history: History,
 }
 
 impl Dronescan {
@@ -115,6 +129,11 @@ impl Dronescan {
             join_timer: None,
             nick_timer: None,
             gline_timer: None,
+            spam: Spam::new(rustworld_util::time::now_unix_ms()),
+            spam_clock: Clock::new(),
+            spam_pending: BTreeMap::new(),
+            spam_sweep_timer: None,
+            history: History::default(),
         }
     }
 }
@@ -185,12 +204,17 @@ impl Module for Dronescan {
                 .await
                 .map_err(|e| ModuleError::Other(format!("loading the {SCHEMA} tables: {e}")))?;
             bootstrap(ctx, &self.config, &mut store).await?;
+            let bad = self.spam.load(store.spam());
+            spam::wire::log_bad_patterns(ctx, &bad);
             tracing::info!(
                 instance = %ctx.instance(),
                 database = %ctx.database_name().unwrap_or_default(),
                 schema = SCHEMA,
                 users = store.users().count(),
                 exceptional_channels = store.exceptional_channels().count(),
+                spam_events = store.spam().events.len(),
+                spam_rules = store.spam().rules.len(),
+                monitored_channels = store.spam().monitored.len(),
                 "dronescan database ready"
             );
             metrics::register(ctx);
@@ -198,6 +222,7 @@ impl Module for Dronescan {
             self.arm_expiry(ctx);
             self.arm_recalibration(ctx);
             self.arm_flood_timers(ctx);
+            self.arm_spam_sweep(ctx);
             Ok(())
         })
     }
@@ -208,8 +233,13 @@ impl Module for Dronescan {
         d: Delivery,
     ) -> BoxFuture<'a, Result<(), ModuleError>> {
         Box::pin(async move {
+            self.history.observe(d.seq, &d.snapshot);
             match &d.event {
-                NetEvent::Message(msg) => commands::dispatch(self, ctx, msg, &d.snapshot).await,
+                NetEvent::Message(msg) => {
+                    // GNUWorld checks a text for spam before it is read as a command (dronescan.cc 593, 426).
+                    self.spam_message(ctx, &d.snapshot, msg);
+                    commands::dispatch(self, ctx, msg, &d.snapshot).await;
+                }
                 NetEvent::Join {
                     channel,
                     session,
@@ -218,6 +248,11 @@ impl Module for Dronescan {
                     let settings = &self.drone.settings;
                     let net = &d.snapshot;
                     console::on_join(ctx, net, &self.config, settings, channel, *session, *kind);
+                    if ctx.my_pseudo() == Some(*session)
+                        && rustworld_util::irc::casefold_eq(channel, &self.config.console_channel)
+                    {
+                        self.join_service_channels(ctx, net);
+                    }
                     // GNUWorld's OnJoin returns for a create or a burst join (dronescan.cc 555-561).
                     if *kind == JoinKind::Live {
                         self.on_channel_join(ctx, net, channel);
@@ -225,17 +260,27 @@ impl Module for Dronescan {
                     }
                 }
                 NetEvent::Part {
-                    channel, session, ..
-                } => self.on_flood_part(&d.snapshot, channel, *session),
+                    channel,
+                    session,
+                    reason,
+                } => {
+                    self.on_flood_part(&d.snapshot, channel, *session);
+                    // GNUWorld's OnPart counts the part, then checks its reason (dronescan.cc 577-587).
+                    self.spam_part(ctx, &d.snapshot, channel, *session, reason);
+                }
                 NetEvent::ServerLinked { .. } => self.on_server_linked(ctx, &d.snapshot),
                 NetEvent::ServerSplit { .. } => self.mark_split(),
                 NetEvent::Ready => self.on_ready(ctx, &d.snapshot),
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),
                 NetEvent::LinkLost { .. } => self.state = RunState::Burst,
                 NetEvent::UserConnected { session, .. } => self.on_connect(&d.snapshot, *session),
-                NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
+                NetEvent::UserQuit {
+                    session, reason, ..
+                } => {
+                    self.spam_quit(ctx, *session, reason);
                     self.drone.forget(*session);
                 }
+                NetEvent::UserKilled { session, .. } => self.drone.forget(*session),
                 NetEvent::NickChange { session, .. } => {
                     self.on_nick_change(ctx, &d.snapshot, *session);
                     self.on_flood_nick(ctx, &d.snapshot, *session);
@@ -252,6 +297,12 @@ impl Module for Dronescan {
                     self.on_nick_timer(ctx, &d.snapshot);
                 }
                 NetEvent::Timer { id } if self.gline_timer == Some(*id) => self.on_gline_timer(ctx),
+                NetEvent::Timer { id } if self.spam_sweep_timer == Some(*id) => {
+                    self.on_spam_sweep(ctx);
+                }
+                NetEvent::Timer { id } if self.spam_pending.contains_key(id) => {
+                    self.on_spam_timer(ctx, *id);
+                }
                 _ => {}
             }
             Ok(())

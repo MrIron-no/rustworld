@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+fancy-regex.workspace = true
+rand.workspace = true
 rustworld-core.workspace = true
 rustworld-db.workspace = true
 rustworld-mesh.workspace = true
