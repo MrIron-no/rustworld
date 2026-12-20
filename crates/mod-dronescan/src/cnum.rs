@@ -1,19 +1,26 @@
 //! C's `atoi` and `atof`, as GNUWorld reads the numbers of its commands: the longest leading number, 0 without one.
 
-/// C's `atoi` on a word: an optional sign and the leading digits, 0 without any (saturating where C's is undefined).
+/// C's `atoi` on a word: an optional sign and the leading digits, 0 without any; out of range it saturates to
+/// `i64::MAX` or `i64::MIN`, as glibc's `strtol` (which its `atoi` calls) does to `LONG_MAX` and `LONG_MIN`.
 pub(crate) fn atoi(word: &str) -> i64 {
     let (negative, digits) = match word.as_bytes().first() {
         Some(b'-') => (true, &word[1..]),
         Some(b'+') => (false, &word[1..]),
         _ => (false, word),
     };
-    let n = digits
+    // Accumulated towards the sign, so a negative overflow saturates to i64::MIN as glibc's strtol does to LONG_MIN.
+    digits
         .bytes()
         .take_while(u8::is_ascii_digit)
         .fold(0i64, |n, d| {
-            n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
-        });
-    if negative { -n } else { n }
+            let d = i64::from(d - b'0');
+            let n = n.saturating_mul(10);
+            if negative {
+                n.saturating_sub(d)
+            } else {
+                n.saturating_add(d)
+            }
+        })
 }
 
 /// C's `atoi` into an `int`, as the SPAM commands read their numbers: leading blanks skipped, the `long` glibc's
@@ -91,6 +98,8 @@ mod tests {
             ("-5", -5),
             ("+7", 7),
             ("99999999999999999999999", i64::MAX),
+            ("-99999999999999999999999", i64::MIN),
+            ("-9223372036854775808", i64::MIN),
         ] {
             assert_eq!(atoi(word), n, "{word}");
         }
@@ -112,6 +121,10 @@ mod tests {
             ("x", 0),
             ("4294967297", 1),
             ("99999999999999999999", -1),
+            // strtol saturates a negative overflow to LONG_MIN, whose low 32 bits are 0.
+            ("-99999999999999999999", 0),
+            ("-9223372036854775808", 0),
+            ("-9223372036854775807", 1),
         ] {
             assert_eq!(atoi_i32(word), n, "{word}");
         }
