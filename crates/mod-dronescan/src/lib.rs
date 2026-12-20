@@ -108,8 +108,14 @@ pub struct Dronescan {
     spam_clock: Clock,
     /// Spam actions waiting for their delay, by timer id.
     spam_pending: BTreeMap<u64, Pending>,
+    /// Spam actions whose timer the host refused, armed again at the next event.
+    spam_unarmed: Vec<Pending>,
     /// The spam sweep's timer, once armed (it runs from `init`).
     spam_sweep_timer: Option<u64>,
+    /// Whether the sweep should run (set when it is first armed): without a timer it is armed at the next event.
+    spam_sweep_wanted: bool,
+    /// When a repeat cap was last warned of (unix seconds).
+    spam_cap_warned: Option<i64>,
     /// The states of the last two network deliveries (for quits).
     history: History,
 }
@@ -132,7 +138,10 @@ impl Dronescan {
             spam: Spam::new(rustworld_util::time::now_unix_ms()),
             spam_clock: Clock::new(),
             spam_pending: BTreeMap::new(),
+            spam_unarmed: Vec::new(),
             spam_sweep_timer: None,
+            spam_sweep_wanted: false,
+            spam_cap_warned: None,
             history: History::default(),
         }
     }
@@ -159,6 +168,9 @@ fn manifest(config: &Config) -> Manifest {
             EventKind::Message,
             EventKind::Join,
             EventKind::Part,
+            // Kick and OperChange keep the state of the previous delivery current for a quit (spam::wire).
+            EventKind::Kick,
+            EventKind::OperChange,
             EventKind::UserConnected,
             EventKind::UserQuit,
             EventKind::UserKilled,
@@ -205,7 +217,7 @@ impl Module for Dronescan {
                 .map_err(|e| ModuleError::Other(format!("loading the {SCHEMA} tables: {e}")))?;
             bootstrap(ctx, &self.config, &mut store).await?;
             let bad = self.spam.load(store.spam());
-            spam::wire::log_bad_patterns(ctx, &bad);
+            spam::wire::log_load_warnings(ctx, &self.spam, &bad);
             tracing::info!(
                 instance = %ctx.instance(),
                 database = %ctx.database_name().unwrap_or_default(),
@@ -234,6 +246,7 @@ impl Module for Dronescan {
     ) -> BoxFuture<'a, Result<(), ModuleError>> {
         Box::pin(async move {
             self.history.observe(d.seq, &d.snapshot);
+            self.spam_tick(ctx);
             match &d.event {
                 NetEvent::Message(msg) => {
                     // GNUWorld checks a text for spam before it is read as a command (dronescan.cc 593, 426).
@@ -275,9 +288,12 @@ impl Module for Dronescan {
                 NetEvent::LinkLost { .. } => self.state = RunState::Burst,
                 NetEvent::UserConnected { session, .. } => self.on_connect(&d.snapshot, *session),
                 NetEvent::UserQuit {
-                    session, reason, ..
+                    session,
+                    reason,
+                    hinted,
+                    ..
                 } => {
-                    self.spam_quit(ctx, *session, reason);
+                    self.spam_quit(ctx, *session, reason, *hinted);
                     self.drone.forget(*session);
                 }
                 NetEvent::UserKilled { session, .. } => self.drone.forget(*session),

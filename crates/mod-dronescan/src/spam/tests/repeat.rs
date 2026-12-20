@@ -1,7 +1,6 @@
 //! TEXT_REPEAT: `processRepeatEvent` (`dc` = dronescan.cc 2869-2921) and the 60-second sweep (dc:1228-1242).
 
 use super::*;
-use crate::spam::score::sweep_repeats;
 
 const SPAM: &str = "#spam";
 
@@ -27,7 +26,7 @@ fn a_repeat_scores_from_the_minimum_count_on() {
     assert!(say(&mut s, &a, SPAM, "hi there", 1).is_empty());
     assert!(say(&mut s, &a, SPAM, "hi there", 2).is_empty());
     assert_eq!(say(&mut s, &a, SPAM, "hi there", 3), ["rep"]);
-    let entry = s.repeats.values().next().unwrap();
+    let entry = s.repeats.iter().next().unwrap().1;
     assert_eq!(entry.occurrences.len(), 4);
     assert_eq!(entry.expires_at, 63);
 }
@@ -109,9 +108,9 @@ fn the_sweep_drops_expired_entries() {
     let a = actor(1, "a", "10.0.0.1");
     say(&mut s, &a, SPAM, "old", 0);
     say(&mut s, &a, SPAM, "new", 30);
-    sweep_repeats(&mut s.repeats, 60);
+    s.repeats.sweep(60);
     assert_eq!(s.repeats.len(), 2);
-    sweep_repeats(&mut s.repeats, 61);
+    s.repeats.sweep(61);
     assert_eq!(s.repeats.len(), 1);
-    assert!(s.repeats.keys().next().unwrap().ends_with("new"));
+    assert!(s.repeats.iter().next().unwrap().0.ends_with("new"));
 }

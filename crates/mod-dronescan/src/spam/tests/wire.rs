@@ -21,7 +21,7 @@ const CONSOLE: &str = "#ds.console";
 
 /// 1 `spammer` (10.1.1.1), 2 `oper` (an IRC operator), 3 `gated` (behind the gateway 192.0.2.10), 4 `service`
 /// (`+k`); `#spam` (1, 2, 3, 4 and the pseudo-user), `#Two` (1), `#quiet` (1); the pseudo-user `E` in the console.
-fn builder() -> StateBuilder {
+pub(super) fn builder() -> StateBuilder {
     StateBuilder::new()
         .user(1, "spammer", "sp", "spam.example", "10.1.1.1")
         .user(2, "oper", "op", "oper.example", "10.2.2.2")
@@ -44,17 +44,17 @@ fn builder() -> StateBuilder {
         .member("#quiet", 1, false, false)
 }
 
-struct T {
-    m: Dronescan,
-    ctx: Ctx,
+pub(super) struct T {
+    pub(super) m: Dronescan,
+    pub(super) ctx: Ctx,
     log: HostLog,
-    net: Arc<State>,
+    pub(super) net: Arc<State>,
 }
 
 impl T {
     /// A module RUNNING with `tables` loaded; the live state of its context is `live` (the delivery's is
     /// [`builder`]'s).
-    async fn with_live(tables: &SpamTables, live: State) -> T {
+    pub(super) async fn with_live(tables: &SpamTables, live: State) -> T {
         let net = Arc::new(builder().build());
         let mut m =
             Dronescan::new(Config::parse(&toml::from_str("console_level = 0").unwrap()).unwrap());
@@ -74,11 +74,11 @@ impl T {
         t
     }
 
-    async fn new(tables: &SpamTables) -> T {
+    pub(super) async fn new(tables: &SpamTables) -> T {
         T::with_live(tables, builder().build()).await
     }
 
-    async fn deliver(&mut self, event: NetEvent) {
+    pub(super) async fn deliver(&mut self, event: NetEvent) {
         let d = Delivery {
             event,
             snapshot: Arc::clone(&self.net),
@@ -111,13 +111,13 @@ impl T {
         self.deliver(NetEvent::Message(msg)).await;
     }
 
-    async fn chan(&mut self, from: u128, text: &str) {
+    pub(super) async fn chan(&mut self, from: u128, text: &str) {
         let target = InboundTarget::Channel("#spam".to_owned());
         self.message(from, target, MsgKind::Privmsg, text).await;
     }
 
-    /// The console's `[S]` lines and the other actions since the last call (CTCP answers left out).
-    async fn take(&mut self) -> (Vec<String>, Vec<Action>) {
+    /// The console's `[S]` lines (with continuations) and the other actions since the last call (CTCP answers left out).
+    pub(super) async fn take(&mut self) -> (Vec<String>, Vec<Action>) {
         let mut console = Vec::new();
         let mut other = Vec::new();
         for a in self.log.take().await.0 {
@@ -128,7 +128,8 @@ impl T {
                     text,
                     ..
                 } if c == CONSOLE => {
-                    if text.starts_with("[S]") {
+                    // The `[S]` lines and their continuations (console log lines start `[D] `, `[I] `...).
+                    if text.starts_with("[S]") || text.starts_with("  ") {
                         console.push(text);
                     }
                 }
@@ -149,7 +150,7 @@ impl T {
 }
 
 /// A rule `r1` (threshold 1) over a TEXT event `e1` on `pattern` for `bits`, with `#spam` and `#two` monitored.
-fn tables(pattern: &str, bits: i32) -> SpamTables {
+pub(super) fn tables(pattern: &str, bits: i32) -> SpamTables {
     let mut t = one_rule(pattern, 1, 1);
     t.events[0].target = bits;
     t.monitored.push(monitored(2, "#two"));
@@ -157,7 +158,7 @@ fn tables(pattern: &str, bits: i32) -> SpamTables {
 }
 
 /// [`tables`] with the action `kind` bound to `r1`.
-fn with_action(pattern: &str, bits: i32, act: SpamAction) -> SpamTables {
+pub(super) fn with_action(pattern: &str, bits: i32, act: SpamAction) -> SpamTables {
     let mut t = tables(pattern, bits);
     t.rule_actions.push(bind(1, 1, act.id, &act.action_type));
     t.actions.push(act);
@@ -472,4 +473,158 @@ async fn the_sweep_drops_expired_repeats_every_minute() {
     t.deliver(NetEvent::Timer { id }).await;
     assert!(t.m.spam.repeats.is_empty());
     assert_ne!(t.m.spam_sweep_timer, Some(id));
+}
+
+/// `builder()`'s state with session 1 out of `channel` (folded name).
+fn without(channel: &str) -> Arc<State> {
+    let mut st = builder().build();
+    if let Some(c) = st.channels.get_mut(channel) {
+        c.members.remove(&SessionId(1));
+    }
+    if let Some(u) = st.users.get_mut(&SessionId(1)) {
+        u.channels.remove(channel);
+    }
+    Arc::new(st)
+}
+
+/// The state after session 1 left the network.
+fn gone() -> Arc<State> {
+    let mut st = builder().build();
+    for c in st.channels.values_mut() {
+        c.members.remove(&SessionId(1));
+    }
+    st.users.remove(&SessionId(1));
+    Arc::new(st)
+}
+
+fn quit(reason: &str, hinted: bool) -> NetEvent {
+    NetEvent::UserQuit {
+        session: SessionId(1),
+        nick: "spammer".to_owned(),
+        reason: reason.to_owned(),
+        hinted,
+    }
+}
+
+/// msg_S.cc 95 (`removeServer` posts no `EVT_QUIT`) and dc:546-552: a removal no quit accounts for (a netsplit, a
+/// merge, a refused kill: `hinted` false, reason `Quit`) is not checked; a real quit is.
+#[tokio::test(start_paused = true)]
+async fn a_netsplit_is_no_quit() {
+    let mut tb = tables("(?i)quit", target::QUIT);
+    tb.events[0] = SpamEvent {
+        repeat_crossuser: true,
+        ..repeat_event(1, "e1", target::QUIT, 1, 1, 60)
+    };
+    let mut t = T::new(&tb).await;
+    t.deliver_at(NetEvent::Resync, &Arc::new(builder().build()), 1)
+        .await;
+    t.deliver_at(quit("Quit", false), &gone(), 2).await;
+    assert!(t.take().await.0.is_empty());
+    assert!(t.m.spam.repeats.is_empty());
+    t.deliver_at(NetEvent::Resync, &Arc::new(builder().build()), 3)
+        .await;
+    t.deliver_at(quit("Quit", true), &gone(), 4).await;
+    assert_eq!(t.take().await.0.len(), 2);
+}
+
+/// dc:521-531: the channels are the user's just before the quit; one it was kicked from or parted is not checked.
+#[tokio::test(start_paused = true)]
+async fn a_channel_left_before_the_quit_is_not_checked() {
+    for left in [
+        NetEvent::Kick {
+            channel: "#spam".to_owned(),
+            target: SessionId(1),
+            by: None,
+            reason: "out".to_owned(),
+        },
+        NetEvent::Part {
+            channel: "#spam".to_owned(),
+            session: SessionId(1),
+            reason: String::new(),
+        },
+    ] {
+        let mut t = T::new(&tables("spam site", target::QUIT)).await;
+        t.deliver_at(NetEvent::Resync, &Arc::new(builder().build()), 1)
+            .await;
+        t.deliver_at(left, &without("#spam"), 2).await;
+        t.deliver_at(quit("spam site", true), &gone(), 3).await;
+        assert_eq!(
+            t.take().await.0,
+            [
+                "[S] r1: spammer!sp@spam.example 10.1.1.1 in #Two by E -> report only - \"spam site\""
+            ]
+        );
+    }
+}
+
+/// dc:2985 with dc:521: the OPER exclusion of a quit reads the operator status just before it.
+#[tokio::test(start_paused = true)]
+async fn a_quit_reads_the_operator_status_just_before_it() {
+    let mut tb = tables("spam site", target::QUIT);
+    tb.exclusions.push(exclusion(1, "OPER", "*"));
+    let mut t = T::new(&tb).await;
+    t.deliver_at(NetEvent::Resync, &Arc::new(builder().build()), 1)
+        .await;
+    let opered = Arc::new(builder().oper(1, "opers").build());
+    let change = NetEvent::OperChange {
+        session: SessionId(1),
+        oper: true,
+    };
+    t.deliver_at(change, &opered, 2).await;
+    t.deliver_at(quit("spam site", true), &gone(), 3).await;
+    assert!(t.take().await.0.is_empty());
+}
+
+/// dc:524 and dc:3083: a monitored channel is checked and evaluated whether it is enabled or not.
+#[tokio::test(start_paused = true)]
+async fn a_disabled_monitored_channel_is_still_checked() {
+    let mut tb = tables("buy", target::CHAN_PRIV);
+    tb.monitored[0].enabled = false;
+    let mut t = T::new(&tb).await;
+    t.chan(1, "buy").await;
+    assert_eq!(t.take().await.0.len(), 1);
+}
+
+/// dc:593-594 then 597: the text is checked before it is read as a command, so a command to the bot from a client that
+/// is not an IRC operator is scored as a PRIVMSG.
+#[tokio::test(start_paused = true)]
+async fn command_text_is_checked_as_a_privmsg() {
+    let mut t = T::new(&tables("^STATUS$", target::PRIVMSG)).await;
+    t.message(1, InboundTarget::Pseudo(ME), MsgKind::Privmsg, "STATUS")
+        .await;
+    assert_eq!(t.take().await.0.len(), 1);
+}
+
+/// dc:3466-3472 with an address the state cannot parse: no G-line is queued (proposed deviation S32).
+#[tokio::test(start_paused = true)]
+async fn an_actor_without_an_address_is_not_glined() {
+    let tb = with_action("buy", target::CHAN_PRIV, action(1, "g", "GLINE"));
+    let mut t = T::new(&tb).await;
+    let mut st = builder().build();
+    st.users.get_mut(&SessionId(1)).unwrap().ip = "not an ip".to_owned();
+    t.net = Arc::new(st);
+    t.chan(1, "buy").await;
+    assert_eq!(
+        t.take().await.0,
+        ["[S] r1: spammer!sp@spam.example not an ip in #spam by E -> GLINE 3600s (now) - \"buy\""]
+    );
+    assert!(t.m.floods.queue.is_empty());
+}
+
+/// Phases 1-3 console lines are split at 400 bytes; so is a long `[S]` line.
+#[tokio::test(start_paused = true)]
+async fn a_long_report_line_is_split() {
+    let mut tb = tables("^x", target::CHAN_PRIV);
+    tb.rules[0].name = format!("long-{}", "name ".repeat(40));
+    let mut t = T::new(&tb).await;
+    let text = format!("x {}", "word ".repeat(60));
+    t.chan(1, &text).await;
+    let console = t.take().await.0;
+    assert_eq!(console.len(), 2, "{console:?}");
+    assert!(console[0].starts_with("[S] long-") && console[1].starts_with("  "));
+    assert!(
+        console
+            .iter()
+            .all(|l| l.len() <= rustworld_util::text::LINE_MAX)
+    );
 }

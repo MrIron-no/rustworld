@@ -1,6 +1,6 @@
-//! Scores and repeats: the actor snapshot (GNUWorld's `SpamActor`), the scoring buckets (`spamScoreMap`,
-//! `scoreEvent`, `buildScoringKey`) and the repeat tracking of `TEXT_REPEAT` (`repeatTrackMap`). Times are unix
-//! seconds, as GNUWorld's `time(0)`.
+//! Scores: the actor snapshot (GNUWorld's `SpamActor`), the scoring buckets (`spamScoreMap`, `scoreEvent`,
+//! `buildScoringKey`) and the key of a repeat (the tracking itself is in [`super::repeats`]). Times are unix seconds,
+//! as GNUWorld's `time(0)`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
@@ -118,18 +118,6 @@ pub struct Occurrence {
     pub actor: Actor,
 }
 
-/// The occurrences of one text in one scope (GNUWorld's `RepeatEntry`), oldest first, and when the entry expires.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RepeatEntry {
-    /// The occurrences, oldest first.
-    pub occurrences: VecDeque<Occurrence>,
-    /// When the entry may be dropped (the last occurrence plus the event's `point_expiry`).
-    pub expires_at: i64,
-}
-
-/// The repeat tracking: by `<event id>\x1f<scope>\x1f[<session>\x1f]<text>` (`dronescan.cc` 2886-2890).
-pub type Repeats = BTreeMap<String, RepeatEntry>;
-
 /// The repeat key of `text` (already folded as the event asks) for `event_id` in `channel`, by `actor` unless
 /// `crossuser`.
 pub fn repeat_key(
@@ -147,10 +135,4 @@ pub fn repeat_key(
     }
     key.push_str(text);
     key
-}
-
-/// GNUWorld's 60-second sweep (`scheduleRepeatGC`, `dronescan.cc` 1228-1242): drops the repeat entries expired at
-/// `now` (`now > expires_at`).
-pub fn sweep_repeats(repeats: &mut Repeats, now: i64) {
-    repeats.retain(|_, e| now <= e.expires_at);
 }

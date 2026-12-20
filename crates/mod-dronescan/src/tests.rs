@@ -185,6 +185,8 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
         EventKind::Message,
         EventKind::Join,
         EventKind::Part,
+        EventKind::Kick,
+        EventKind::OperChange,
         EventKind::UserConnected,
         EventKind::UserQuit,
         EventKind::UserKilled,

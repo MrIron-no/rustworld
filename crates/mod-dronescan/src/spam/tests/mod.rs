@@ -8,6 +8,7 @@
 mod engine;
 mod golden;
 mod graph;
+mod observe;
 mod repeat;
 mod report;
 mod store;

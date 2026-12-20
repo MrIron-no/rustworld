@@ -23,7 +23,7 @@ pub(crate) const SCOPE_NOTES: [(Scope, &str); 7] = [
     (Scope::UserKill, "spam rules' KILL actions"),
     (
         Scope::ChannelBurst,
-        "its pseudo-user burst-joins the joinasservice monitored channels opped",
+        "also the joinasservice monitored channels, opped",
     ),
 ];
 

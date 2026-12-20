@@ -21,7 +21,7 @@
 
 use rustworld_core::Ctx;
 
-type Family = (&'static str, &'static str, &'static [&'static str]);
+pub(crate) type Family = (&'static str, &'static str, &'static [&'static str]);
 
 const COMMANDS: Family = (
     "commands",
@@ -43,17 +43,17 @@ const QUEUE_LENGTH: Family = (
     "G-lines waiting in the G-line queue",
     &[],
 );
-const SPAM_MATCHES: Family = (
+pub(crate) const SPAM_MATCHES: Family = (
     "spam_matches",
     "Spam events that matched a text, by event type (text, text_repeat)",
     &["event_type"],
 );
-const SPAM_FIRES: Family = (
+pub(crate) const SPAM_FIRES: Family = (
     "spam_rule_fires",
     "Spam rules that reached their threshold",
     &[],
 );
-const SPAM_ACTIONS: Family = (
+pub(crate) const SPAM_ACTIONS: Family = (
     "spam_actions",
     "Spam actions run, by action (gline, kill) and outcome (done, skipped, failed)",
     &["action", "outcome"],

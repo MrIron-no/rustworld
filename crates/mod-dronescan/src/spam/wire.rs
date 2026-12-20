@@ -9,15 +9,18 @@
 //! - a PRIVMSG to the pseudo-user (`PRIVMSG`) from a client that is not an IRC operator (`dronescan.cc` 593), a CTCP
 //!   to it (`CTCP_PRIV`, `dronescan.cc` 426) or a NOTICE to it (`NOTICE`, `dronescan.cc` 836), from anyone;
 //! - a part reason that is not empty (`PART`, `dronescan.cc` 577-587);
-//! - a quit reason that is not empty (`QUIT`), once for each monitored channel the user was in (`dronescan.cc`
-//!   521-531). The delivery of a quit carries the state after it, without the user, so the user and its channels are
-//!   read from the state of the module's previous network delivery ([`History`]). A kill is not checked (GNUWorld's
-//!   `OnKill` passes no reason).
+//! - the reason of a real quit (`QUIT`; a netsplit, merge or refused kill is no quit, `UserQuit::hinted` false, as
+//!   GNUWorld posts no `EVT_QUIT` for them, msg_S.cc 95), not empty, once for each monitored channel the user was in
+//!   (`dronescan.cc` 521-531). The delivery of a quit carries the state after it, so the user, its channels and its
+//!   operator status are read in the state of the module's previous network delivery ([`History`]). The module
+//!   subscribes to every event that changes those (joins, parts, kicks, operator changes), so that state is the one
+//!   just before the quit's update; only a part or kick in the same update as the quit is not seen (the core reports
+//!   no part for a user who quits). A kill is not checked (GNUWorld's `OnKill` passes no reason).
 //!
 //! A fire ([`Dronescan::spam_fire`]) is reported in the console channel by the pseudo-user as a plain PRIVMSG, not a
-//! console log line (`dronescan.cc` 3376-3412: GNUWorld's `Message`, no prefix and no `console_level`), unless the rule
-//! is silent and has no enabled action; with the whole text it goes to the module's log under `event` (GNUWorld's
-//! `dronescan-event.log`). Its actions then run, at once for no delay, else on a timer:
+//! console log line (`dronescan.cc` 3376-3412: GNUWorld's `Message`, no prefix and no `console_level`; split at 400
+//! bytes as every console line is), unless the rule is silent and has no enabled action; with the whole text it goes
+//! to the module's log under `event` (GNUWorld's `dronescan-event.log`). Its actions then run, at once for no delay, else on a timer:
 //!
 //! - GLINE: queued on the phase 3 G-line queue on `*@<ip>`, or `<ident>@<ip>` when a GATEWAYIP exclusion names the
 //!   address, with the action's length, reason and `prefix_auto` (`dronescan.cc` 3466-3472). The queue's timer sends
@@ -25,8 +28,9 @@
 //! - KILL: a server-sourced kill of the actor's session, skipped when it has gone or is a channel service (`+k`,
 //!   GNUWorld's `xClient::Kill`) (`dronescan.cc` 3483-3505).
 //!
-//! Each action is logged under `action` (GNUWorld's `spam-action.log`). A fire in a monitored channel records the
-//! rule and the time in the database (`last_triggered_*`), apart from the module's task.
+//! Delays run on timers (see `spam::timers`). Each action is logged under `action` (GNUWorld's `spam-action.log`). A
+//! fire in a monitored channel records the rule and the time in the database (`last_triggered_*`), apart from the
+//! module's task.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,18 +41,16 @@ use rustworld_mesh::{
     Action, InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionId, Source, State,
 };
 use rustworld_util::irc::casefold;
+use rustworld_util::text::split_lines;
 use rustworld_util::time::now_unix_ms;
 use tokio::time::Instant;
 
 use super::graph::BadPattern;
 use super::report::{ReportFields, Resolved, report_line, sanitize_for_log, sanitize_for_report};
-use super::score::{Actor, sweep_repeats};
+use super::score::Actor;
 use super::{Fire, Input, Outcome, target};
 use crate::flood::gline::QueuedGline;
 use crate::{Dronescan, RunState};
-
-/// How often expired repeats are swept (GNUWorld's fixed 60 s, `dronescan.cc` 1228-1242).
-pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The engine's clock: unix seconds that follow tokio's clock from a wall-clock start, so tests can move it.
 #[derive(Debug, Clone, Copy)]
@@ -122,6 +124,8 @@ pub struct Pending {
     pub rule: String,
     /// The nick of the client that saw the text.
     pub detector: String,
+    /// When it is due (unix ms).
+    pub due_ms: u64,
 }
 
 /// The first `\1`-delimited run that is not empty: the CTCP's text (GNUWorld's `StringTokenizer` on `\1`).
@@ -129,12 +133,19 @@ pub fn ctcp_text(text: &str) -> Option<&str> {
     text.split('\u{1}').find(|t| !t.is_empty())
 }
 
-/// Logs the patterns that did not compile (decision 1).
-pub fn log_bad_patterns(ctx: &Ctx, bad: &[BadPattern]) {
+/// Logs what a load of the spam graph should tell: the patterns that did not compile (decision 1) and the rules whose
+/// threshold is 0 or less (they fire on every text in scope, as in GNUWorld).
+pub fn log_load_warnings(ctx: &Ctx, spam: &super::Spam, bad: &[BadPattern]) {
     for b in bad {
         let text = format!(
             "spam event {}: {} does not compile and matches nothing: {}",
             b.event, b.field, b.error
+        );
+        ctx.log_event(tracing::Level::WARN, None, &text);
+    }
+    for (name, threshold) in spam.non_positive_thresholds() {
+        let text = format!(
+            "spam rule {name} has threshold {threshold}: it fires on every text in its scope, whether anything matched or not"
         );
         ctx.log_event(tracing::Level::WARN, None, &text);
     }
@@ -250,9 +261,10 @@ impl Dronescan {
         self.spam_check(ctx, net, session, reason, target::PART, Some(&name));
     }
 
-    /// `session` quit with `reason`: checked for each monitored channel it was in, in the previous state.
-    pub(crate) fn spam_quit(&mut self, ctx: &Ctx, session: SessionId, reason: &str) {
-        if reason.is_empty() || self.state != RunState::Run {
+    /// `session` quit with `reason`: a real quit (`hinted`; a netsplit or a refused kill is none, and GNUWorld posts
+    /// no `EVT_QUIT` for them, msg_S.cc 95) is checked for each monitored channel the user was in just before it.
+    pub(crate) fn spam_quit(&mut self, ctx: &Ctx, session: SessionId, reason: &str, hinted: bool) {
+        if !hinted || reason.is_empty() || self.state != RunState::Run {
             return;
         }
         let Some(before) = self.history.previous().cloned() else {
@@ -265,6 +277,9 @@ impl Dronescan {
 
     /// Counts what `outcome` matched and acts on its fires.
     fn spam_outcome(&mut self, ctx: &Ctx, outcome: Outcome) {
+        if outcome.capped {
+            self.spam_cap_bit(ctx);
+        }
         for kind in outcome.matches {
             crate::metrics::spam_match(ctx, kind);
         }
@@ -299,10 +314,14 @@ impl Dronescan {
             );
             ctx.log_event(tracing::Level::INFO, Some("event"), &full);
             if let Some(me) = ctx.my_pseudo() {
-                let to = MsgTarget::Channel(self.config.console_channel.clone());
-                if let Err(e) = ctx.privmsg(Source::Pseudo(me), to, &console) {
-                    let text = format!("spam report not sent: {e}");
-                    ctx.log_event(tracing::Level::WARN, None, &text);
+                // Split as every console line is (rustworld_util::text::split_lines).
+                for line in split_lines(vec![console]) {
+                    let to = MsgTarget::Channel(self.config.console_channel.clone());
+                    if let Err(e) = ctx.privmsg(Source::Pseudo(me), to, &line) {
+                        let text = format!("spam report not sent: {e}");
+                        ctx.log_event(tracing::Level::WARN, None, &text);
+                        break;
+                    }
                 }
             }
         }
@@ -317,29 +336,22 @@ impl Dronescan {
                 }
             });
         }
+        let now_ms = self.spam_clock.now_ms();
         for action in fire.actions {
+            let delay_ms = u64::try_from(action.delay)
+                .unwrap_or(0)
+                .saturating_mul(1000);
             let pending = Pending {
                 action,
                 actor: fire.actor.clone(),
                 rule: fire.rule.clone(),
                 detector: detector.clone(),
+                due_ms: now_ms.saturating_add(delay_ms),
             };
             if pending.action.delay <= 0 {
                 self.spam_execute(ctx, &pending);
-                continue;
-            }
-            let after = Duration::from_secs(u64::try_from(pending.action.delay).unwrap_or(0));
-            match ctx.set_timer(after) {
-                Ok(id) => {
-                    self.spam_pending.insert(id, pending);
-                }
-                Err(e) => {
-                    let text = format!(
-                        "SPAM[{}] for {} - rule '{}' not scheduled: {e}",
-                        pending.action.action_type, pending.actor.nick, pending.rule
-                    );
-                    ctx.log_event(tracing::Level::ERROR, Some("action"), &text);
-                }
+            } else {
+                self.spam_schedule(ctx, pending);
             }
         }
     }
@@ -434,26 +446,6 @@ impl Dronescan {
                 crate::metrics::spam_action(ctx, "kill", "failed");
             }
         }
-    }
-
-    /// A delayed action's timer fired: run it.
-    pub(crate) fn on_spam_timer(&mut self, ctx: &Ctx, id: u64) {
-        if let Some(pending) = self.spam_pending.remove(&id) {
-            self.spam_execute(ctx, &pending);
-        }
-    }
-
-    /// The sweep's timer fired: expired repeats (and spent scores) dropped, then it is armed again.
-    pub(crate) fn on_spam_sweep(&mut self, ctx: &Ctx) {
-        let now = self.spam_clock.now_secs();
-        sweep_repeats(&mut self.spam.repeats, now);
-        self.spam.prune_scores(now);
-        self.arm_spam_sweep(ctx);
-    }
-
-    /// Arms the sweep's timer (from `init`).
-    pub(crate) fn arm_spam_sweep(&mut self, ctx: &Ctx) {
-        self.spam_sweep_timer = crate::detect::arm(ctx, SWEEP_INTERVAL, "spam sweep");
     }
 
     /// The pseudo-user landed: it joins the enabled `joinasservice` channels it is not in (GNUWorld's

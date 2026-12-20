@@ -46,6 +46,8 @@ async fn the_spam_tables_load_in_gnuworlds_order() {
     assert_eq!(ids(t.events.iter().map(|e| e.id).collect()), [1, 2]);
     assert_eq!(t.events[0].point_expiry, 60);
     assert_eq!(t.events[0].max_occurrence, None);
+    // sqlSpamEvent.cc 25, 52 (2 by default and for NULL) and the schema's default: repeat_min_count is 2 unless set.
+    assert_eq!(t.events[0].repeat_min_count, 2);
     assert_eq!(ids(t.rules.iter().map(|r| r.id).collect()), [1, 2]);
     let links: Vec<(i32, i32, Option<i32>)> = t
         .rule_events
@@ -129,7 +131,8 @@ async fn rehash_rebuilds_the_spam_graph() {
     );
 }
 
-/// dc:3170-3175: a fire in a monitored channel records the rule and the time in the database.
+/// dc:3168-3176: a fire in a monitored channel records the rule and the time in the database; a fire on a text with no
+/// channel records nothing.
 #[tokio::test]
 async fn a_fire_records_the_rule_in_its_channel() {
     let Some(mut f) = Fixture::new("a_fire_records_the_rule_in_its_channel").await else {
@@ -138,6 +141,29 @@ async fn a_fire_records_the_rule_in_its_channel() {
     seed(&f.pool).await;
     f.send(1, "REHASH").await;
     f.module_mut().state = crate::RunState::Run;
+    // dc:3168-3176: a text with no channel records nothing.
+    let private = InboundMessage {
+        id: MessageId(1),
+        from: SessionId(4),
+        from_nick: "dave".to_owned(),
+        from_account: None,
+        secure: false,
+        target: InboundTarget::Pseudo(crate::commands::tests::ME),
+        kind: MsgKind::Privmsg,
+        text: "buy".to_owned(),
+        seen_by: Vec::new(),
+    };
+    f.deliver(NetEvent::Message(private)).await;
+    // Both rules fire: a private text is in scope for every rule (dc:3098).
+    assert_eq!(f.console().await.len(), 2);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let rule: Option<String> = sqlx::query_scalar(
+        "SELECT last_triggered_rule FROM dronescan.monitored_channels WHERE id = 5",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(rule.as_deref(), Some("old"));
     let msg = InboundMessage {
         id: MessageId(1),
         from: SessionId(4),

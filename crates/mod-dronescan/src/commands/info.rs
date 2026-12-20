@@ -160,7 +160,7 @@ pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
             cx.ctx.log_event(tracing::Level::ERROR, None, &text);
         }
         let bad = cx.spam.load(cx.store.spam());
-        crate::spam::wire::log_bad_patterns(cx.ctx, &bad);
+        crate::spam::wire::log_load_warnings(cx.ctx, cx.spam, &bad);
         vec![
             "Reloading all caches from the database...".to_owned(),
             "Done.".to_owned(),

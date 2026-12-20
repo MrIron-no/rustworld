@@ -17,7 +17,11 @@ number, and an actor's IP its address text. Run it to print the expected fires, 
 import re
 from collections import deque
 
-CHAN_PRIV, PRIVMSG = 1, 2
+CHAN_PRIV, PRIVMSG, CHAN_NOT, PART, QUIT, CTCP_CHAN = 1, 2, 4, 8, 16, 128
+# A step's source: a channel PRIVMSG, a PRIVMSG to the bot, a channel NOTICE, a part reason, a quit reason (one step
+# per monitored channel, as handleClientExit calls processSpamText, dc:521-531), a channel CTCP (its text already the
+# first \1 run, msg_P.cc 245-265).
+BITS = dict(chan=CHAN_PRIV, priv=PRIVMSG, notice=CHAN_NOT, part=PART, quit=QUIT, ctcp=CTCP_CHAN)
 
 # The scenario's graph: events (id order), rules (id order), links (rule, event, points_override or -1), the
 # monitored channels and the rules' channel lists.
@@ -28,39 +32,52 @@ EVENTS = {
             case_sensitive=False, excl=None, max_occ=-1, enabled=True),
     4: dict(type="TEXT_REPEAT", target=CHAN_PRIV | PRIVMSG, points=6, expiry=10, min_count=2, crossuser=False,
             case_sensitive=True, excl="^ok$", max_occ=2, enabled=True),
+    5: dict(type="TEXT", param=r"spam\.example", target=CHAN_NOT | PART | QUIT | CTCP_CHAN, points=6, expiry=60,
+            max_occ=-1, enabled=True),
 }
 RULES = {
     1: dict(name="pills", threshold=10, allchans=True, per="CLIENT", glob=False, enabled=True),
     2: dict(name="flood", threshold=10, allchans=True, per="IP", glob=False, enabled=True),
     3: dict(name="global", threshold=12, allchans=False, per="CLIENT", glob=True, enabled=True),
+    4: dict(name="leave", threshold=12, allchans=True, per="IP", glob=False, enabled=True),
 }
-LINKS = [(1, 1, -1), (1, 2, -1), (2, 3, -1), (2, 4, -1), (3, 1, 2), (3, 2, -1), (3, 4, -1)]
+LINKS = [(1, 1, -1), (1, 2, -1), (2, 3, -1), (2, 4, -1), (3, 1, 2), (3, 2, -1), (3, 4, -1), (4, 5, -1)]
 MONITORED = {"#spam", "#two"}
 RULE_CHANNELS = {2: ["#TWO"], 3: ["#spam"]}
 
-# The scenario: (t, session, nick, ip, channel or None, text).
+# The scenario: (t, session, nick, ip, channel or None, text, source).
 STEPS = [
-    (0, 1, "a", "10.0.0.1", "#spam", "buy now"),
-    (1, 1, "a", "10.0.0.1", "#spam", "cheap buy"),
-    (2, 2, "b", "10.0.0.1", "#spam", "hello all"),
-    (3, 3, "c", "10.0.0.2", "#spam", "HELLO ALL"),
-    (4, 4, "d", "10.0.0.3", "#spam", "hello all"),
-    (5, 1, "a", "10.0.0.1", "#two", "buy"),
-    (6, 1, "a", "10.0.0.1", "#two", "buy buy"),
-    (7, 2, "b", "10.0.0.1", None, "same"),
-    (9, 2, "b", "10.0.0.1", None, "same"),
-    (10, 5, "e", "10.0.0.5", "#spam", "ok"),
-    (11, 5, "e", "10.0.0.5", "#spam", "ok"),
-    (12, 1, "a", "10.0.0.1", "#spam", "buy"),
-    (20, 1, "a", "10.0.0.1", "#spam", "buy"),
-    (31, 1, "a", "10.0.0.1", "#spam", "cheap"),
-    (32, 6, "f", "10.0.0.6", "#other", "buy"),
-    (33, 6, "f", "10.0.0.6", "#other", "buy"),
-    (34, 6, "f", "10.0.0.6", "#spam", "cheap"),
-    (40, 3, "c", "10.0.0.2", "#two", "x y"),
-    (45, 3, "c", "10.0.0.2", "#two", "x y"),
-    (56, 3, "c", "10.0.0.2", "#two", "x y"),
-    (57, 4, "d", "10.0.0.3", "#spam", "hello all"),
+    (0, 1, "a", "10.0.0.1", "#spam", "buy now", "chan"),
+    (1, 1, "a", "10.0.0.1", "#spam", "cheap buy", "chan"),
+    (2, 2, "b", "10.0.0.1", "#spam", "hello all", "chan"),
+    (3, 3, "c", "10.0.0.2", "#spam", "HELLO ALL", "chan"),
+    (4, 4, "d", "10.0.0.3", "#spam", "hello all", "chan"),
+    (5, 1, "a", "10.0.0.1", "#two", "buy", "chan"),
+    (6, 1, "a", "10.0.0.1", "#two", "buy buy", "chan"),
+    (7, 2, "b", "10.0.0.1", None, "same", "priv"),
+    (9, 2, "b", "10.0.0.1", None, "same", "priv"),
+    (10, 5, "e", "10.0.0.5", "#spam", "ok", "chan"),
+    (11, 5, "e", "10.0.0.5", "#spam", "ok", "chan"),
+    (12, 1, "a", "10.0.0.1", "#spam", "buy", "chan"),
+    (20, 1, "a", "10.0.0.1", "#spam", "buy", "chan"),
+    (31, 1, "a", "10.0.0.1", "#spam", "cheap", "chan"),
+    (32, 6, "f", "10.0.0.6", "#other", "buy", "chan"),
+    (33, 6, "f", "10.0.0.6", "#other", "buy", "chan"),
+    (34, 6, "f", "10.0.0.6", "#spam", "cheap", "chan"),
+    (40, 3, "c", "10.0.0.2", "#two", "x y", "chan"),
+    (45, 3, "c", "10.0.0.2", "#two", "x y", "chan"),
+    (56, 3, "c", "10.0.0.2", "#two", "x y", "chan"),
+    (57, 4, "d", "10.0.0.3", "#spam", "hello all", "chan"),
+    (60, 7, "g", "10.0.0.9", "#spam", "free coins", "chan"),
+    (61, 8, "h", "10.0.0.9", "#spam", "FREE COINS", "chan"),
+    (62, 9, "i", "10.0.0.9", "#spam", "free coins", "chan"),
+    (63, 8, "h", "10.0.0.9", "#spam", "free coins", "chan"),
+    (70, 10, "j", "10.0.0.10", "#spam", "see spam.example", "part"),
+    (71, 10, "j", "10.0.0.10", "#spam", "spam.example!", "notice"),
+    (72, 11, "k", "10.0.0.11", "#spam", "ACTION visits spam.example", "ctcp"),
+    (73, 11, "k", "10.0.0.11", "#spam", "bye from spam.example", "quit"),
+    (73, 11, "k", "10.0.0.11", "#two", "bye from spam.example", "quit"),
+    (74, 12, "l", "10.0.0.12", None, "spam.example", "priv"),
 ]
 
 event_rules = {e: sorted(r for (r, ev, _) in LINKS if ev == e) for e in EVENTS}
@@ -151,9 +168,9 @@ def evaluate(actor, channel, now):
                 scores.get(key, {}).pop(ev_id, None)
 
 
-def process_text(now, session, nick, ip, channel, text):
+def process_text(now, session, nick, ip, channel, text, source):
     actor = dict(numeric=session, nick=nick, ip=ip)
-    target = PRIVMSG if channel is None else CHAN_PRIV
+    target = BITS[source]
     to_eval = {session: actor}
     for ev_id in sorted(EVENTS):
         ev = EVENTS[ev_id]

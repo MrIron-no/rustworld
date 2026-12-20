@@ -1,7 +1,12 @@
 //! Patterns and masks: the events' regular expressions (decision 1: `fancy-regex` with a backtrack limit, where
 //! GNUWorld compiles PCRE2) and GNUWorld's `match()` for the exclusions.
+//!
+//! GNUWorld's PCRE2 runs without UTF or UCP on the text's bytes: `\d`, `\w`, `\s` and `\b` are ASCII, `.` is one byte
+//! and `(?i)` folds ASCII only. The patterns here are compiled the same way (`fancy-regex`'s ASCII bytes mode) and
+//! matched on the text's UTF-8 bytes, so a character outside ASCII is several bytes to a pattern, as it is to
+//! GNUWorld's when its clients send UTF-8.
 
-use fancy_regex::{Regex, RegexBuilder};
+use fancy_regex::{BytesMode, Regex, RegexBuilder};
 use rustworld_util::ip::Cidr;
 use rustworld_util::mask::glob_match;
 
@@ -19,6 +24,7 @@ impl Pattern {
     /// error text when it does not compile.
     pub fn compile(source: &str, caseless: bool) -> Result<Pattern, String> {
         RegexBuilder::new(source)
+            .bytes_mode(BytesMode::Ascii)
             .case_insensitive(caseless)
             .backtrack_limit(BACKTRACK_LIMIT)
             .build()
@@ -28,7 +34,7 @@ impl Pattern {
 
     /// Whether `text` matches anywhere in it; a match that runs out of backtracking is no match.
     pub fn is_match(&self, text: &str) -> bool {
-        self.0.is_match(text).unwrap_or(false)
+        self.0.is_match(text.as_bytes()).unwrap_or(false)
     }
 }
 

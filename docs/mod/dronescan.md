@@ -73,7 +73,7 @@ config with mod.dronescan the only module enabled
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "channel.burst",   # dronescan: its pseudo-user burst-joins the joinasservice monitored channels opped; dronescan: its pseudo-user burst-joins its channels opped, with +ntsim
+    "channel.burst",   # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim; also the joinasservice monitored channels, opped
     "channel.invite",  # dronescan: INVITE to the console channel
     "channel.mode",    # dronescan: +o for IRC operators joining the console channel
     "channel.topic",   # dronescan: the console channel's topic

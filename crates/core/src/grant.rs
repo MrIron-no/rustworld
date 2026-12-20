@@ -164,12 +164,23 @@ fn letters(umodes: &str) -> impl Iterator<Item = char> + '_ {
     umodes.chars().filter(|c| *c != '+')
 }
 
-/// Adds `why` to the item `value` of `items`, creating it.
+/// Adds `why` to the item `value` of `items`, creating it. A second reason of the same instance (`<inst>: <note>`) joins
+/// that instance's first one (`<inst>: <first>; <note>`), so the instance is named once.
 fn add(items: &mut BTreeMap<String, Vec<String>>, value: &str, why: String) {
     let reasons = items.entry(value.to_owned()).or_default();
-    if !reasons.contains(&why) {
-        reasons.push(why);
+    if reasons.contains(&why) {
+        return;
     }
+    if let Some((inst, note)) = why.split_once(": ")
+        && let Some(first) = reasons
+            .iter_mut()
+            .find(|r| r.split_once(": ").is_some_and(|(i, _)| i == inst))
+    {
+        first.push_str("; ");
+        first.push_str(note);
+        return;
+    }
+    reasons.push(why);
 }
 
 fn items(map: BTreeMap<String, Vec<String>>) -> Vec<Item> {
@@ -203,13 +214,6 @@ pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
     for m in modules {
         let inst = m.instance;
         let needs = &m.manifest.network;
-        for scope in m.scopes {
-            let why = match needs.scope_notes.get(scope) {
-                Some(note) => format!("{inst}: {note}"),
-                None => inst.to_owned(),
-            };
-            add(&mut scopes, scope.as_str(), why);
-        }
 
         // Its pseudo-users: count, what they are, what for, their nicks and user modes.
         struct Users<'n> {
@@ -241,6 +245,14 @@ pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
                     format!("{inst}: +R in the modes its pseudo-user burst-joins with"),
                 );
             }
+        }
+        // After the presence's own burst join, so a module's note on `channel.burst` reads as more of it.
+        for scope in m.scopes {
+            let why = match needs.scope_notes.get(scope) {
+                Some(note) => format!("{inst}: {note}"),
+                None => inst.to_owned(),
+            };
+            add(&mut scopes, scope.as_str(), why);
         }
         if let Presence::Pseudo { nick, umodes, .. } = &m.manifest.presence {
             users.push(Users {

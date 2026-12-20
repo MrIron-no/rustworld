@@ -326,3 +326,33 @@ fn a_long_instance_names_its_check_alone() {
     let long = "a".repeat(32);
     assert_eq!(check_name(&long), long);
 }
+
+/// A module's note on `channel.burst` joins its presence's reason, after it, naming the instance once.
+#[test]
+fn a_second_reason_of_one_instance_joins_its_first() {
+    let mut presence = pseudo("E", "+i");
+    if let Presence::Pseudo { channels, .. } = &mut presence {
+        channels.push("#c".to_owned());
+    }
+    let m = manifest(
+        presence,
+        &[Scope::ChannelBurst],
+        NetworkNeeds {
+            scope_notes: BTreeMap::from([(Scope::ChannelBurst, "also #d".to_owned())]),
+            ..NetworkNeeds::default()
+        },
+    );
+    let other = manifest(
+        Presence::None,
+        &[Scope::ChannelBurst],
+        NetworkNeeds::default(),
+    );
+    let g = grant(&[("ds", &m), ("x", &other)]);
+    assert_eq!(
+        g.scopes[0].why,
+        [
+            "ds: its pseudo-user burst-joins its channels opped; also #d",
+            "x"
+        ]
+    );
+}

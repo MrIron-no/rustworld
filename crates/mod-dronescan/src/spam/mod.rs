@@ -20,8 +20,10 @@
 
 pub mod graph;
 pub mod pattern;
+pub mod repeats;
 pub mod report;
 pub mod score;
+pub(crate) mod timers;
 pub(crate) mod wire;
 
 use std::collections::BTreeMap;
@@ -32,8 +34,9 @@ use rustworld_mesh::SessionId;
 
 use self::graph::{BadPattern, Graph, RuleNode, lower};
 use self::pattern::gnu_match;
+use self::repeats::Repeats;
 use self::report::Resolved;
-use self::score::{Actor, Occurrence, Repeats, Scores, repeat_key, scoring_key};
+use self::score::{Actor, Occurrence, Scores, repeat_key, scoring_key};
 use crate::store::SpamTables;
 
 /// GNUWorld's `spam_target` bits (`constants.h` 59-71): the sources an event watches.
@@ -104,6 +107,8 @@ pub struct Outcome {
     pub matches: Vec<&'static str>,
     /// The rules that fired, in order.
     pub fires: Vec<Fire>,
+    /// Whether a cap of the repeat tracking dropped something ([`repeats`]).
+    pub capped: bool,
 }
 
 /// The engine: the graph, the scores and the repeats.
@@ -117,6 +122,8 @@ pub struct Spam {
     pub repeats: Repeats,
     /// The jitter's draws.
     rng: StdRng,
+    /// Whether a repeat cap bit during the text being checked.
+    capped: bool,
 }
 
 impl Spam {
@@ -127,6 +134,7 @@ impl Spam {
             scores: Scores::new(),
             repeats: Repeats::new(),
             rng: StdRng::seed_from_u64(seed),
+            capped: false,
         }
     }
 
@@ -152,6 +160,17 @@ impl Spam {
             });
             !bucket.is_empty()
         });
+    }
+
+    /// The rules (enabled or not) whose threshold is 0 or less, by name with the threshold: they fire on every text in scope
+    /// (`dronescan.cc` 3166, nothing scored is 0), so the module warns of them at load.
+    pub fn non_positive_thresholds(&self) -> Vec<(&str, i32)> {
+        self.graph
+            .rules
+            .values()
+            .filter(|r| r.rule.threshold <= 0)
+            .map(|r| (r.rule.name.as_str(), r.rule.threshold))
+            .collect()
     }
 
     /// GNUWorld's `isSpamExcluded` (`dronescan.cc` 2928-2953): whether an exclusion skips `input`.
@@ -215,6 +234,7 @@ impl Spam {
         for actor in evaluate.values() {
             self.evaluate(actor, input, now, &mut out.fires);
         }
+        out.capped = std::mem::take(&mut self.capped);
         out
     }
 
@@ -272,30 +292,31 @@ impl Spam {
             lower(input.text)
         };
         let key = repeat_key(id, input.channel, &input.actor, crossuser, &folded);
-        let entry = self.repeats.entry(key).or_default();
-        while entry
-            .occurrences
-            .front()
-            .is_some_and(|o| now.saturating_sub(o.ts) >= expiry)
-        {
-            entry.occurrences.pop_front();
-        }
-        entry.occurrences.push_back(Occurrence {
+        let (entry, capped_texts) = self.repeats.entry(&key);
+        entry.evict(now, expiry);
+        let capped_occurrences = entry.push(Occurrence {
             ts: now,
             actor: input.actor.clone(),
         });
-        entry.expires_at = now.saturating_add(expiry);
-        if i64::try_from(entry.occurrences.len()).unwrap_or(i64::MAX) < min {
+        let count = i64::try_from(entry.occurrences.len()).unwrap_or(i64::MAX);
+        // Each participant once, as last seen in the window (GNUWorld's map by numeric).
+        let participants: Vec<(SessionId, Actor)> = if crossuser && count >= min {
+            entry
+                .participants
+                .iter()
+                .map(|(s, (_, a))| (*s, a.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.repeats.set_expiry(&key, now.saturating_add(expiry));
+        self.capped |= capped_texts || capped_occurrences;
+        if count < min {
             return false;
         }
         if !crossuser {
             self.score(id, &input.actor, input.channel, now, input.text);
             return true;
-        }
-        // Each participant once, as last seen in the window (GNUWorld's map by numeric).
-        let mut participants: BTreeMap<SessionId, Actor> = BTreeMap::new();
-        for o in &entry.occurrences {
-            participants.insert(o.actor.session, o.actor.clone());
         }
         for (session, actor) in participants {
             self.score(id, &actor, input.channel, now, input.text);
