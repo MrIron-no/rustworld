@@ -33,8 +33,10 @@
 //!   stops; after its commit they are the successor's. One that cannot be rolled back stops the daemon with an error.
 //! - `SIGTERM` / `SIGINT`: [`CoreHandle::shutdown`] with reason `"Terminated"`, then return.
 //! - The core stopped on its own (a `shutdown` through the API or a module's core control): return.
+//! - The core stopped because its last running module failed (a module's pseudo-user nick taken, say): return the
+//!   error ([`CoreHandle::stop_error`]), so the daemon exits non-zero and its supervisor restarts it or alerts.
 //!
-//! [`run`] returns `Ok(())` in these cases; `main` turns that into exit code 0. A daemon that stops (not one upgraded
+//! [`run`] returns `Ok(())` in the other cases; `main` turns that into exit code 0. A daemon that stops (not one upgraded
 //! away) writes its exit status to `<pidfile>.status` ([`status_file`]).
 //!
 //! A process started by an upgrade (its environment names the control socket, `RUSTWORLD_HANDOVER_FD`) takes over
@@ -383,6 +385,14 @@ enum UpgradeEnd {
 }
 
 impl Daemon {
+    /// How a core that stopped on its own ends the daemon: with its error when its last running module failed.
+    fn core_stop_result(&self) -> anyhow::Result<()> {
+        match self.core.stop_error() {
+            Some(error) => Err(anyhow::anyhow!(error)),
+            None => Ok(()),
+        }
+    }
+
     /// Serves until a signal, the core stopping or a committed upgrade; then stops the API and flushes the audit log.
     /// A daemon that stopped (not one upgraded away) leaves its exit status next to the pidfile ([`status_file`]).
     async fn serve(
@@ -472,7 +482,7 @@ impl Daemon {
                         tracing::warn!(target: TARGET, "core task gone");
                     }
                     tracing::info!(target: TARGET, "core stopped; exiting");
-                    return Ended::Stopped(Ok(()));
+                    return Ended::Stopped(self.core_stop_result());
                 }
                 r = &mut self.server => {
                     let reason = api_ended(r);
@@ -502,7 +512,7 @@ impl Daemon {
                 }
                 UpgradeEnd::Interrupted(Interrupt::CoreStopped) => {
                     tracing::info!(target: TARGET, "core stopped; exiting");
-                    return Ended::Stopped(Ok(()));
+                    return Ended::Stopped(self.core_stop_result());
                 }
                 UpgradeEnd::Interrupted(Interrupt::ApiFailed(reason)) => {
                     let _ = self.core.shutdown(&reason).await;

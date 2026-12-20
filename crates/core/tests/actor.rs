@@ -1328,7 +1328,9 @@ async fn refused_introduce_fails_the_module() {
         scope: "pseudo".into(),
         reason: "not allowed".into(),
     };
-    let (core, fake, _) = start_with(&[pseudo(m, "Svc", &[])], Some(policy));
+    // A second module keeps the core up: with none left running it would stop.
+    let (idle, _) = module("idle", &[], "normal");
+    let (core, fake, _) = start_with(&[pseudo(m, "Svc", &[]), idle], Some(policy));
     fake.link();
     let mut failed = false;
     for _ in 0..300 {
@@ -1909,7 +1911,9 @@ impl RouteRegistrar for Routes {
 async fn panicking_module_has_its_pseudo_quit_and_routes_unmounted() {
     let (mut m, tag) = module("svc", &["pseudo"], "panic");
     m.table.insert("routes".into(), true.into());
-    let (cfg, path) = write_config(&[pseudo(m, "Svc", &[])]);
+    // A second module keeps the core up: with none left running it would stop.
+    let (idle, _) = module("idle", &[], "normal");
+    let (cfg, path) = write_config(&[pseudo(m, "Svc", &[]), idle]);
     let (mesh, fake) = FakeMesh::new("rw.test", ServerId(7));
     let routes = Arc::new(Routes::default());
     let mut svc = services(path);
@@ -2025,4 +2029,71 @@ async fn log_lines_never_wait_for_a_full_mesh_queue() {
         "log lines waited for the mesh queue: {:?}",
         started.elapsed()
     );
+}
+
+/// A module whose pseudo-user nick is taken fails, with no fallback nick; with no module left running, the core stops
+/// with an error, so the daemon exits non-zero.
+#[tokio::test]
+async fn a_taken_pseudo_nick_fails_the_module_and_the_last_failure_stops_the_core() {
+    let (m, _tag) = module("svc", &["pseudo"], "normal");
+    let (core, fake, _) = start(&[pseudo(m, "Svc", &[])]);
+    fake.snapshot(
+        StateBuilder::new()
+            .user(1, "Svc", "x", "h", "10.0.0.1")
+            .build(),
+    );
+    fake.link();
+    let mut stopped = core.subscribe_shutdown();
+    tokio::time::timeout(Duration::from_secs(3), stopped.wait_for(|s| *s))
+        .await
+        .expect("the core stops")
+        .unwrap();
+    let error = core.stop_error().expect("an error");
+    assert!(error.contains("svc"), "{error}");
+    let introduces: Vec<String> = actions(&fake)
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::Introduce(spec) => Some(spec.nick),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !introduces.is_empty() && introduces.iter().all(|n| n == "Svc"),
+        "no fallback nick: {introduces:?}"
+    );
+}
+
+/// A module that fails while another still runs leaves the core running.
+#[tokio::test]
+async fn a_failed_module_with_another_running_leaves_the_core_up() {
+    let (svc, _) = module("svc", &["pseudo"], "normal");
+    let (other, other_tag) = module("other", &[], "normal");
+    let (core, fake, _) = start(&[pseudo(svc, "Svc", &[]), other]);
+    fake.snapshot(
+        StateBuilder::new()
+            .user(1, "Svc", "x", "h", "10.0.0.1")
+            .build(),
+    );
+    fake.link();
+    until("other ready", || ready(&other_tag)).await;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let modules = core.modules().await.unwrap();
+        if modules
+            .iter()
+            .any(|m| m.instance == "svc" && m.state == ModuleState::Failed)
+        {
+            assert!(
+                modules
+                    .iter()
+                    .any(|m| m.instance == "other" && m.state == ModuleState::Running)
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "svc never failed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!*core.subscribe_shutdown().borrow(), "the core runs on");
+    assert_eq!(core.stop_error(), None);
 }

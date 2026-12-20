@@ -649,9 +649,10 @@ async fn the_module_database_is_its_own_pool() {
     env.finish().await;
 }
 
-/// Without a database in its file the instance fails to load; the core and the rest keep running.
+/// Without a database in its file the instance fails to load. It is the only module, so the core stops with an error
+/// (a module that fails while another runs leaves the core up: `rustworld-core`'s actor tests).
 #[tokio::test]
-async fn an_instance_without_its_pool_fails_to_load_without_taking_the_core_down() {
+async fn an_instance_without_its_pool_fails_to_load_and_as_the_only_module_stops_the_core() {
     let Some(url) = pg_url("no_pool") else {
         return;
     };
@@ -673,26 +674,14 @@ async fn an_instance_without_its_pool_fails_to_load_without_taking_the_core_down
         },
     );
     fake.link();
-    for _ in 0..2_000 {
-        let s = core.status().await.unwrap();
-        if s.ready
-            && s.modules
-                .iter()
-                .any(|m| m.instance == INSTANCE && m.state == ModuleState::Failed)
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(3)).await;
-    }
-    let s = core.status().await.unwrap();
-    assert!(s.ready, "the core must come up");
-    let m = s.modules.iter().find(|m| m.instance == INSTANCE);
-    assert!(
-        m.is_none_or(|m| m.state != ModuleState::Running),
-        "the module must not run without its pool: {m:?}"
-    );
+    let mut stopped = core.subscribe_shutdown();
+    tokio::time::timeout(Duration::from_secs(6), stopped.wait_for(|s| *s))
+        .await
+        .expect("the core stops")
+        .unwrap();
+    let error = core.stop_error().expect("the core stopped with an error");
+    assert!(error.contains(INSTANCE), "{error}");
     assert!(fake.pseudo_users().is_empty());
-    let _ = core.shutdown("done").await;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -217,6 +217,8 @@ pub struct CoreHandle {
     pub(crate) log_posts: mpsc::Sender<LogPost>,
     pub(crate) shutdown: mpsc::Sender<ShutdownRequest>,
     pub(crate) stopped: watch::Receiver<bool>,
+    /// Why the core stopped on its own with an error (its last running module failed), set before `stopped`.
+    pub(crate) stop_error: Arc<std::sync::Mutex<Option<String>>>,
     pub(crate) log: Option<LogHandle>,
     pub(crate) config: Arc<RwLock<SharedConfig>>,
     pub(crate) on_rehash: Option<RehashHook>,
@@ -443,6 +445,16 @@ impl CoreHandle {
     /// Reads `true` once the core has stopped (after `MeshCommand::Shutdown` was sent).
     pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
         self.stopped.clone()
+    }
+
+    /// Why the core stopped on its own with an error, once it has: its last running module failed (decision: a
+    /// daemon with no module left running exits, non-zero, so its supervisor restarts it or alerts). `None` for
+    /// every other stop.
+    pub fn stop_error(&self) -> Option<String> {
+        self.stop_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The logger's live control, if installed.

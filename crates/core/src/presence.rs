@@ -60,7 +60,6 @@
 //!
 //! - a changed `nick` in a module's config takes effect on module **reload** (unload quits the pseudo-user, load
 //!   introduces a new one); `reload-config` does not change the nick;
-//! - after a nick-collision retry the live nick is `<nick>_`, which is expected and must not trigger a re-introduce.
 //!
 //! # User modes
 //!
@@ -68,11 +67,12 @@
 //! `+o` for a pseudo-user is granted by the ircu3 service grant (`umodes`); whether ircu3 accepts it is decided by
 //! ircu3 apply. RustWorld only passes it through.
 //!
-//! # Nick-collision contract
+//! # A taken nick fails the module
 //!
-//! An `Introduce` refusal counts as a nick collision when its reason contains the word "nick" (any case). The mesh
-//! adapter (ircu3) must keep "nick" in its collision refusal reasons, or map them to a reason containing it;
-//! otherwise a collision force-fails the module instead of retrying with `<nick>_`.
+//! Any `Introduce` refusal fails the module, which is then unloaded with the reason as its error. A refusal whose
+//! reason contains the word "nick" (any case: the nick is in use, or not granted) says so: `pseudo-user nick <nick>
+//! refused: <reason>`. There is no fallback nick: a module answers to its configured nick or not at all. This covers
+//! a module's own pseudo-user only; the users of a module's pool (spies, clones) have their own collision handling.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -148,7 +148,8 @@ pub struct PseudoState {
     /// Whether the user of `session` was introduced: its `Introduce` was confirmed, or the user is in the state
     /// ([`PresenceRouter::on_state`]; ircu3 does not always confirm an introduce whose user does arrive).
     pub introduced: bool,
-    /// Introduce attempts refused for a nick collision since the last success or `on_ready` (0 or 1).
+    /// Always 0: kept so a handover to or from an older build, which retried a nick collision as `<nick>_`, still
+    /// reads the state.
     #[serde(default)]
     pub collisions: u8,
     /// The configured channels are still to be joined, once `session` is a user in the state.
@@ -484,7 +485,7 @@ impl PresenceRouter {
                 self.sessions.remove(&session);
             }
             // Session-only skip rule: the live nick is deliberately not compared with `spec.nick` (a config nick
-            // change applies on module reload; after a collision retry the live nick is `<nick>_`). See module docs.
+            // change applies on module reload). See module docs.
             if let Some(session) = p.session.filter(|s| state.users.contains_key(s)) {
                 p.introduced = true;
                 p.seen = true;
@@ -524,11 +525,7 @@ impl PresenceRouter {
         p.joins_pending = !p.spec.channels.is_empty();
         self.sessions.insert(session, instance.to_owned());
 
-        let nick = if p.collisions == 0 {
-            p.spec.nick.clone()
-        } else {
-            format!("{}_", p.spec.nick)
-        };
+        let nick = p.spec.nick.clone();
         let mut steps = vec![PresenceStep::Submit {
             instance: instance.to_owned(),
             kind: PresenceAction::Introduce(session),
@@ -551,9 +548,8 @@ impl PresenceRouter {
     /// The outcome of a presence action.
     ///
     /// - `Introduce` confirmed: marks the pseudo-user introduced.
-    /// - `Introduce` refused for a nick collision (reason contains "nick", any case), first time: forgets the
-    ///   session and returns `SetPseudo(None)` then `NeedSession` (the next introduce uses `<nick>_`).
-    /// - Any other `Introduce` refusal: forgets the session and returns `SetPseudo(None)` then `Failed`.
+    /// - `Introduce` refused: forgets the session and returns `SetPseudo(None)` then `Failed`, which unloads the
+    ///   module; a refusal naming the nick (the nick is taken, or not granted) says `pseudo-user nick <nick> refused`.
     /// - `Introduce` timed out, or any `Join` outcome: logged; the state is the truth. A time-out is a WARN only while
     ///   the user has not shown up in the state either.
     ///
@@ -621,21 +617,15 @@ impl PresenceRouter {
                 p.seen = false;
                 p.joins_pending = false;
                 self.sessions.remove(&session);
-                let collision = reason.to_lowercase().contains("nick");
-                let unset = PresenceStep::SetPseudo(instance.to_owned(), None);
-                if collision && p.collisions == 0 {
-                    p.collisions = 1;
-                    tracing::warn!(target: TARGET, instance, %reason, "pseudo-user nick collision; retrying with {}_", p.spec.nick);
-                    vec![unset, PresenceStep::NeedSession(instance.to_owned())]
+                let why = if reason.to_lowercase().contains("nick") {
+                    format!("pseudo-user nick {} refused: {reason}", p.spec.nick)
                 } else {
-                    vec![
-                        unset,
-                        PresenceStep::Failed(
-                            instance.to_owned(),
-                            format!("pseudo-user introduce refused: {reason}"),
-                        ),
-                    ]
-                }
+                    format!("pseudo-user introduce refused: {reason}")
+                };
+                vec![
+                    PresenceStep::SetPseudo(instance.to_owned(), None),
+                    PresenceStep::Failed(instance.to_owned(), why),
+                ]
             }
         }
     }
@@ -659,8 +649,8 @@ impl PresenceRouter {
     ///   now a user in `state` and not yet a member of the channel; the joins are then no longer pending;
     /// - a pseudo-user that was seen and is no longer a user in `state` was killed (a KILL, or a nick collision lost
     ///   to an older user): its session is forgotten and it is introduced again, as ircu2 services do. Returns
-    ///   `SetPseudo(None)` then `NeedSession`; the nick rule is the usual one, so a nick still held by the winner of
-    ///   a collision is refused and retried as `<nick>_`.
+    ///   `SetPseudo(None)` then `NeedSession`; a nick still held by the winner of a collision is refused, which fails
+    ///   the module.
     pub fn on_state(&mut self, state: &State) -> Vec<PresenceStep> {
         // Called after every stored state: skip the walk when nothing is pending or watched. An empty `Vec` does not
         // allocate.
@@ -1167,35 +1157,40 @@ mod tests {
     }
 
     #[test]
-    fn nick_collision_retries_with_underscore_then_fails() {
+    fn a_taken_nick_fails_the_module_without_a_fallback_nick() {
         let mut p = PresenceRouter::new(ME);
         p.register("x", &pseudo("X", "+i", &[])).unwrap();
         let steps = ready(&mut p, &empty(), 1);
         assert_eq!(introduce_nick(&steps), vec![("X".to_owned(), sid(1))]);
 
         let refused = Outcome::Refused("Nick collision".into());
-        let retry = p.on_outcome("x", &PresenceAction::Introduce(sid(1)), &refused);
-        assert_eq!(
-            retry,
-            vec![
-                PresenceStep::SetPseudo("x".into(), None),
-                PresenceStep::NeedSession("x".into()),
-            ]
-        );
-        assert_eq!(p.pseudo_session("x"), None);
-        let steps = p.session_assigned("x", sid(2));
-        assert_eq!(introduce_nick(&steps), vec![("X_".to_owned(), sid(2))]);
-
-        let failed = p.on_outcome("x", &PresenceAction::Introduce(sid(2)), &refused);
+        let failed = p.on_outcome("x", &PresenceAction::Introduce(sid(1)), &refused);
         assert_eq!(
             failed,
             vec![
                 PresenceStep::SetPseudo("x".into(), None),
                 PresenceStep::Failed(
                     "x".into(),
-                    "pseudo-user introduce refused: Nick collision".into()
+                    "pseudo-user nick X refused: Nick collision".into()
                 ),
             ]
+        );
+        assert_eq!(p.pseudo_session("x"), None);
+    }
+
+    #[test]
+    fn any_other_introduce_refusal_fails_the_module() {
+        let mut p = PresenceRouter::new(ME);
+        p.register("x", &pseudo("X", "+i", &[])).unwrap();
+        ready(&mut p, &empty(), 1);
+        let refused = Outcome::Refused("service: user mode not granted".into());
+        let failed = p.on_outcome("x", &PresenceAction::Introduce(sid(1)), &refused);
+        assert_eq!(
+            failed[1],
+            PresenceStep::Failed(
+                "x".into(),
+                "pseudo-user introduce refused: service: user mode not granted".into()
+            )
         );
     }
 
@@ -1554,7 +1549,7 @@ mod tests {
         let mut p = PresenceRouter::new(ME);
         p.register("x", &pseudo("NewNick", "+i", &[])).unwrap();
         p.session_assigned("x", sid(3));
-        // Live nick differs from the config (e.g. "<nick>_" after a collision retry, or an edited config).
+        // Live nick differs from the config (an edited config, or an older build's "<nick>_" retry).
         let state = StateBuilder::new()
             .user(3, "OldNick_", "svc", "h", "0")
             .build();
@@ -1618,27 +1613,6 @@ mod tests {
         p.unregister("e");
         p.register("n", &Presence::None).unwrap();
         p.register("e", &stealth(&[])).unwrap();
-    }
-
-    #[test]
-    fn collision_then_on_ready_resets_count_and_allows_retry() {
-        let mut p = PresenceRouter::new(ME);
-        p.register("x", &pseudo("X", "+i", &[])).unwrap();
-        ready(&mut p, &empty(), 1);
-        let refused = Outcome::Refused("nick in use".into());
-        p.on_outcome("x", &PresenceAction::Introduce(sid(1)), &refused);
-        // A re-Ready arrives before the retry's NeedSession is served.
-        let steps = ready(&mut p, &empty(), 2);
-        assert_eq!(introduce_nick(&steps), vec![("X".to_owned(), sid(2))]);
-        // The count was reset: the next collision retries again instead of failing.
-        let retry = p.on_outcome("x", &PresenceAction::Introduce(sid(2)), &refused);
-        assert_eq!(
-            retry,
-            vec![
-                PresenceStep::SetPseudo("x".into(), None),
-                PresenceStep::NeedSession("x".into()),
-            ]
-        );
     }
 
     #[test]

@@ -104,7 +104,7 @@ pub(crate) fn ready_check(
 ///
 /// - `+o` is `UserModes::pseudo_oper`: every server shows the pseudo-user as an operator, with no operator grant and no
 ///   privilege. ircu3 refuses the introduction unless the grant's `umodes` lists `o`.
-/// - A nick in use is refused here with a reason containing "nick" (the core retries with `<nick>_`): ircu3 does not
+/// - A nick in use is refused here with a reason containing "nick" (the core fails the module with that reason): ircu3 does not
 ///   refuse it, apply would resolve it as an ircu2 nick collision (a kill of one user, or both on the same second).
 /// - Race: the pre-check is best-effort. It sees only the live state, so two introductions of one nick in flight
 ///   at once, or a remote user taking the nick in the same beacon, both pass it and the collision kills one or both.

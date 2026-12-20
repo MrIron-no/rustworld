@@ -98,6 +98,7 @@ impl Actor {
                     }
                 }
                 HostEffect::Unloaded(instance) => {
+                    queue.extend(self.stop_if_none_left(&instance));
                     self.presence.unregister(&instance);
                     self.host.temp_shared().remove_presence(&instance);
                     // Its temporary pseudo-user goes with it; the report is dropped with the load, and the outcomes

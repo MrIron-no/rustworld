@@ -107,11 +107,19 @@ Rules:
   a `+o` pseudo-user is shown as an IRC operator but has no operator privilege.
 - Stealth names are matched case-insensitively (rfc1459 casefold) and each name may belong to only one instance;
   duplicates are a config error.
-- If the nick is taken at introduce time the core retries as `<nick>_`. A pseudo-user killed while the link is up
-  (a KILL, or a nick collision lost to an older user) is introduced again with a new session, as ircu2 services do,
-  with a WARN on `rustworld::presence`: `ctx.my_pseudo()` is `None` until the new one is introduced, and its channels
-  are joined again. A nick still held by the collision's winner gives `<nick>_`. A changed `nick` in config takes
-  effect on module **reload** (unload quits the pseudo-user, load introduces a new one), not on `reload-config`.
+- If the nick is taken (or the introduce is refused for any other reason, such as a nick or user mode the grant does
+  not list), the module **fails** and is unloaded with the reason as its error: `pseudo-user nick <nick> refused:
+  <reason>`. There is no fallback nick. Free the nick, or change `nick` (and the grant), then `rustworld ctl load
+  <instance>`. This is about a module's own pseudo-user only: the users of a module's pool (spies, clones) handle
+  their collisions themselves.
+- A pseudo-user killed while the link is up (a KILL, or a nick collision lost to an older user) is introduced again
+  with a new session, as ircu2 services do, with a WARN on `rustworld::presence`: `ctx.my_pseudo()` is `None` until
+  the new one is introduced, and its channels are joined again. If the collision's winner still holds the nick, the
+  introduce is refused and the module fails, as above. A changed `nick` in config takes effect on module **reload**
+  (unload quits the pseudo-user, load introduces a new one), not on `reload-config`.
+- When a module fails and no module is left running, the daemon stops and exits non-zero (`no module left running:
+  the last one, <instance>, failed`), so systemd or Docker restarts it or alerts. Unloading modules on request never
+  stops the daemon, nor does a failure while another module still runs.
 - The introduction does not wait for `init`: a module's `init` may still be running when its pseudo-user is
   introduced. Messages to the pseudo-user meanwhile queue in the inbox and are handled once `init` returns, and API
   routes that forward requests to the module task are safe for the same reason. Lines logged during `init` with

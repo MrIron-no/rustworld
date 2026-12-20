@@ -692,8 +692,8 @@ pub enum Outcome {
     /// The act was refused, with the reason.
     ///
     /// Contract: an `Introduce` refused for a nick collision must carry a reason containing the word "nick" (any
-    /// case). The core's presence router keys its `<nick>_` retry on it; the ircu3 adapter must keep "nick" in its
-    /// collision refusal reasons, or map them to a reason containing it.
+    /// case). The core fails the module on any refused introduction and names the nick in its error when the reason
+    /// does; the ircu3 adapter must keep "nick" in its collision refusal reasons, or map them to a reason containing it.
     Refused(String),
     /// No confirmation or refusal within 10 s.
     TimedOut,

@@ -287,6 +287,7 @@ impl Core {
         let (shutdown_tx, shutdown_rx) = mpsc::channel(8);
         let (log_post_tx, log_post_rx) = mpsc::channel(LOG_POST_QUEUE);
         let (stopped_tx, stopped_rx) = watch::channel(false);
+        let stop_error = Arc::new(std::sync::Mutex::new(None));
         let shared = Arc::new(RwLock::new(SharedConfig {
             path: services.config_path.clone(),
             base_dir: cfg.base_dir.clone(),
@@ -298,6 +299,7 @@ impl Core {
             log_posts: log_post_tx,
             shutdown: shutdown_tx,
             stopped: stopped_rx,
+            stop_error: Arc::clone(&stop_error),
             log: services.log.clone(),
             config: Arc::clone(&shared),
             on_rehash: services.on_rehash.clone(),
@@ -359,6 +361,7 @@ impl Core {
             handle: handle.clone(),
             stopping: None,
             stopped: stopped_tx,
+            stop_error,
             mesh_busy_until: None,
             send_deadline: Instant::now() + SEND_BUDGET,
             frozen_timers: Vec::new(),
@@ -378,6 +381,8 @@ impl Core {
 /// An ongoing shutdown.
 struct Stopping {
     reason: String,
+    /// Set when the core stops because its last running module failed: the daemon exits with this error.
+    error: Option<String>,
     deadline: Instant,
     replies: Vec<oneshot::Sender<()>>,
 }
@@ -434,6 +439,8 @@ struct Actor {
     handle: CoreHandle,
     stopping: Option<Stopping>,
     stopped: watch::Sender<bool>,
+    /// Shared with [`CoreHandle::stop_error`].
+    stop_error: Arc<std::sync::Mutex<Option<String>>>,
     /// Mesh backpressure cooldown: until then every mesh command is `try_send` only.
     mesh_busy_until: Option<Instant>,
     /// End of the current loop iteration's [`SEND_BUDGET`].

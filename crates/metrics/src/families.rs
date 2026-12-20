@@ -114,7 +114,7 @@ impl CoreMetrics {
         );
         r.register(
             "rustworld_presence_nick_collisions",
-            "Pseudo-user introductions refused because the nick was taken (retried as <nick>_)",
+            "Pseudo-user introductions refused because the nick was taken or not granted (the module fails)",
             m.collisions.clone(),
         );
         r.register(

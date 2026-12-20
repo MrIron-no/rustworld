@@ -91,7 +91,7 @@ Core and mesh:
 | `rustworld_network_servers` | gauge | | Members of the network config |
 | `rustworld_network_servers_linked` | gauge | | Members of the network config linked on our side of the mesh |
 | `rustworld_presence_introduced_total` | counter | | Module pseudo-users introduced (confirmed) |
-| `rustworld_presence_nick_collisions_total` | counter | | Introductions refused for a taken nick (retried as `<nick>_`) |
+| `rustworld_presence_nick_collisions_total` | counter | | Introductions refused for a taken or ungranted nick (the module fails) |
 | `rustworld_upgrades_total` | counter | `result` | `failed`: upgrades that rolled back, in the process that ran on; `succeeded`: the upgrade that started this process |
 | `rustworld_upgrade_last_freeze_seconds` | gauge | | How long the upgrade that started this process kept the core frozen |
 | `rustworld_upgrade_freeze_seconds` | histogram | | The same, as a histogram (5 ms to 10 s buckets) |

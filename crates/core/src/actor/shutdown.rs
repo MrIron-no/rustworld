@@ -23,10 +23,37 @@ impl Actor {
         tracing::info!(target: TARGET, %reason, "core shutting down");
         self.stopping = Some(Stopping {
             reason: reason.clone(),
+            error: None,
             deadline: Instant::now() + SHUTDOWN_WAIT,
             replies: reply.into_iter().collect(),
         });
         self.host.shutdown_all(&reason)
+    }
+
+    /// After `instance` was unloaded: if it failed and no module is left running (or stopping), the core stops with
+    /// an error, so the daemon exits non-zero. A module unloaded on request, or one that failed while another still
+    /// runs, stops nothing; nor does a failure during a shutdown already under way.
+    pub(super) fn stop_if_none_left(&mut self, instance: &str) -> Vec<HostEffect> {
+        if self.stopping.is_some() {
+            return Vec::new();
+        }
+        let status = self.host.status();
+        let failed = status
+            .iter()
+            .any(|s| s.instance == instance && s.state == ModuleState::Failed);
+        let live = status
+            .iter()
+            .any(|s| matches!(s.state, ModuleState::Running | ModuleState::Stopping));
+        if !failed || live {
+            return Vec::new();
+        }
+        let error = format!("no module left running: the last one, {instance}, failed");
+        tracing::error!(target: TARGET, instance, "{error}; stopping");
+        let effects = self.begin_shutdown("No module left running".to_owned(), None);
+        if let Some(stopping) = &mut self.stopping {
+            stopping.error = Some(error);
+        }
+        effects
     }
 
     /// Shutdown may finish: every module has stopped, or [`SHUTDOWN_WAIT`] has passed.
@@ -77,6 +104,12 @@ impl Actor {
             tracing::warn!(target: MESH_TARGET, "mesh shutdown not sent: {e}");
         }
         tracing::info!(target: TARGET, reason = %stopping.reason, "core stopped");
+        if let Some(error) = stopping.error {
+            *self
+                .stop_error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error);
+        }
         let _ = self.stopped.send(true);
         for reply in stopping.replies {
             let _ = reply.send(());
