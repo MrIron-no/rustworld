@@ -37,6 +37,8 @@ use crate::config::Config;
 use crate::drone::Detector;
 use crate::flood::Floods;
 use crate::spam::Spam;
+use crate::spam::wire::Clock;
+use crate::spy::Spies;
 use crate::store::{Store, UserRecord};
 use crate::{Dronescan, RunState};
 
@@ -268,6 +270,10 @@ pub struct CommandCtx<'c> {
     pub floods: &'c mut Floods,
     /// The spam engine.
     pub spam: &'c mut Spam,
+    /// The spy clients.
+    pub spies: &'c mut Spies,
+    /// The module's clock (the spam engine's).
+    pub clock: Clock,
 }
 
 impl CommandCtx<'_> {
@@ -319,6 +325,8 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         drone,
         floods,
         spam,
+        spam_clock,
+        spies,
         ..
     } = module;
     let Some(store) = store.as_mut() else {
@@ -390,6 +398,8 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
         drone,
         floods,
         spam,
+        spies,
+        clock: *spam_clock,
     };
     let lines = (command.handler)(&mut cx).await;
     crate::metrics::command(ctx, command.name, "ok");

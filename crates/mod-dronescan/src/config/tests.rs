@@ -36,6 +36,7 @@ fn defaults_are_gnuworlds_example() {
     assert_eq!(cfg.rand_rejoin_min, Duration::from_secs(10));
     assert_eq!(cfg.rand_rejoin_max, Duration::from_secs(300));
     assert_eq!(cfg.second_spy_join_interval, Duration::from_secs(3600));
+    assert_eq!(cfg.max_spy_clients, 10);
     assert!((cfg.channel_margin - 0.8).abs() < f64::EPSILON);
     assert!((cfg.nick_margin - 0.1).abs() < f64::EPSILON);
     assert_eq!((cfg.channel_cutoff, cfg.vote_cutoff), (10, 30));
@@ -84,6 +85,7 @@ spy_client_quit_max = "2h"
 rand_rejoin_min = "1s"
 rand_rejoin_max = "2s"
 second_spy_join_interval = "0"
+max_spy_clients = 3
 channel_margin = 0.5
 nick_margin = 0.25
 channel_cutoff = 5
@@ -127,6 +129,7 @@ channel_range = 0.5
     assert_eq!(cfg.spy_clients_channel.as_deref(), Some("#spies"));
     assert!(cfg.spy_clients_join_console);
     assert_eq!(cfg.second_spy_join_interval, Duration::ZERO);
+    assert_eq!(cfg.max_spy_clients, 3);
     assert_eq!(cfg.recalibrate_interval, Duration::ZERO);
     assert!(cfg.jc_gline_enable);
     assert_eq!(cfg.jc_gline_reason, "No flooding");
@@ -165,6 +168,8 @@ fn bad_values_are_refused() {
             "above 0",
         ),
         ("spy_clients_channel = \"x\"", "spy_clients_channel"),
+        ("max_spy_clients = 65535", "max_spy_clients"),
+        ("max_spy_clients = -1", "max_spy_clients"),
         ("jc_gline_reason = \" \"", "jc_gline_reason"),
         ("gb_count = 0", "gb_count"),
         ("dc_interval = \"0\"", "dc_interval"),

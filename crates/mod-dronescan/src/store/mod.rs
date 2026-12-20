@@ -43,6 +43,7 @@ mod channels;
 pub mod spam;
 mod spam_links;
 mod spam_write;
+pub mod spies;
 mod users;
 
 use std::collections::BTreeMap;

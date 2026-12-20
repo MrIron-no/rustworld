@@ -1,5 +1,5 @@
 //! HELP SPAM [section], word for word from GNUWorld's `HELPCommand.cc` 75-361 (`helpSpam` and `helpSpamEvent` to
-//! `helpSpamChan`). SPYCLIENT's section is there too, though its commands come with phase 6.
+//! `helpSpamChan`), SPYCLIENT's among them.
 
 /// `helpSpamEvent`.
 pub(in crate::commands) const EVENT: &[&str] = &[

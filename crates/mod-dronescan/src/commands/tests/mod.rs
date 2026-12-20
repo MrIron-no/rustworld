@@ -10,6 +10,7 @@ mod spam_chan;
 mod spam_event;
 mod spam_exclusion;
 mod spam_rule;
+mod spam_spy;
 mod users;
 
 use std::collections::BTreeMap;
@@ -206,10 +207,26 @@ impl Fixture {
         self.module.handle(&self.ctx, d).await.unwrap();
     }
 
+    /// Delivers `event` with the state `snapshot` numbered `seq`, as a network event.
+    pub(crate) async fn deliver_at(&mut self, event: NetEvent, snapshot: &Arc<State>, seq: u64) {
+        let d = Delivery {
+            event,
+            snapshot: Arc::clone(snapshot),
+            seq: Some(rustworld_core::StateSeq(seq)),
+        };
+        self.module.handle(&self.ctx, d).await.unwrap();
+    }
+
     /// Delivers `text` from session `from`; returns the PRIVMSGs the pseudo-user sent back to it. Everything else the
     /// host was sent is kept for [`Fixture::sent`].
     pub(crate) async fn send(&mut self, from: u128, text: &str) -> Vec<String> {
-        self.deliver(NetEvent::Message(msg(from, text))).await;
+        self.send_message(msg(from, text)).await
+    }
+
+    /// Delivers `m`; returns the PRIVMSGs the pseudo-user sent back to its sender, as [`Fixture::send`].
+    pub(crate) async fn send_message(&mut self, m: InboundMessage) -> Vec<String> {
+        let from = m.from.0;
+        self.deliver(NetEvent::Message(m)).await;
         let (actions, _) = self.log.take().await;
         let mut out = Vec::new();
         for action in actions {

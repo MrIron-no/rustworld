@@ -5,8 +5,9 @@ The drone scanner, ported from GNUWorld's `mod.dronescan`. How modules work in g
 
 The port comes in phases (`specs/2026-12-18-mod-dronescan-plan.md`). This page describes what is there now: the
 pseudo-user and its console channel, the database, the commands that manage users and exceptional channels, drone
-detection (report only), join floods with their optional G-lines, and nick floods (report only). The spam engine and
-spy clients come in later phases; their config keys are already read and checked, and their tables already exist.
+detection (report only), join floods with their optional G-lines, and nick floods (report only). The spam engine, its
+SPAM commands and the spy clients are built (phases 4 to 6) and described in full with phase 7; their config keys and
+grant are listed here.
 
 ## Setup
 
@@ -44,7 +45,8 @@ one; reload the instance to apply it.
 | `jc_gline_reason`, `jc_gline_length` | `Flooding is not tolerated on this network`, `1h` | The G-lines' reason and length |
 | `nc_interval`, `nc_cutoff` | `10s`, 10 | [Nick floods](#nick-floods): the nick counter's window and the nick changes in it that are reported |
 | `gb_count`, `gb_interval` | 2, `1s` | [The G-line queue](#the-g-line-queue): G-lines sent per interval; `gb_count` at least 1 |
-| `spy_clients_channel`, `spy_clients_join_console`, `spy_client_quit_min`/`max`, `rand_rejoin_min`/`max`, `second_spy_join_interval` | none, false, `2h`/`8h`, `10s`/`5m`, `1h` | Spy clients (phase 6); each `min` no longer than its `max`; `second_spy_join_interval = "0"` turns the second spy off |
+| `spy_clients_channel`, `spy_clients_join_console`, `spy_client_quit_min`/`max`, `rand_rejoin_min`/`max`, `second_spy_join_interval` | none, false, `2h`/`8h`, `10s`/`5m`, `1h` | Spy clients: the channel they join when introduced, whether they join the console, their personal quit's range, the rejoin cooldown's range, how often a second spy may join; each `min` no longer than its `max`; `second_spy_join_interval = "0"` turns the second spy off |
+| `max_spy_clients` | 10 | How many spy clients the grant makes room for (not a GNUWorld key; see [Network grant](#network-grant)); below 65535 |
 | `[tests]` `real_cutoff`, `max_chans`, `channel_range` | 4, 2, 0.2 | The drone tests' variables (GNUWorld's `realCutoff`, `maxChans`, `channelRange`) |
 
 The margins and `channel_range` are fractions from 0 to 1. Not taken from GNUWorld's file: the SQL keys (the database
@@ -73,24 +75,30 @@ config with mod.dronescan the only module enabled
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
+    "account.set",     # dronescan: spy clients stored with an account are logged in to it
     "channel.burst",   # dronescan: its pseudo-user burst-joins its channels opped, with +ntsim; also the joinasservice monitored channels, opped
     "channel.invite",  # dronescan: INVITE to the console channel
+    "channel.join",    # dronescan: spy clients join forcejoin monitored channels past their bans, +i, +k, +l and +r
     "channel.mode",    # dronescan: +o for IRC operators joining the console channel
     "channel.topic",   # dronescan: the console channel's topic
     "gline",           # dronescan: G-lines from the G-line queue: on join-flooding IPs (with jc_gline_enable) and by spam rules' GLINE actions
-    "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies
+    "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies; its spy clients
     "user.kill",       # dronescan: spam rules' KILL actions
 ]
 nicks = [
+    "*",               # dronescan: its spy clients
     "E",               # dronescan: its pseudo-user
 ]
-max_pseudo_users = 1   # dronescan: 1 pseudo-user
-umodes = "idk"         # dronescan: +idk on its pseudo-user
+max_pseudo_users = 12  # dronescan: 1 pseudo-user + 11 spy clients
+umodes = "idk"         # dronescan: +idk on its pseudo-user, +i on its spy clients
 ```
 
 The `gline` scope serves the join-flood G-lines and the spam rules' GLINE actions. They are set by the member
 (server-sourced), as GNUWorld's `setGline` sets them; with `jc_gline_enable = false` no join-flood G-line is ever sent.
-`user.kill` serves the spam rules' KILL actions, also server-sourced.
+`user.kill` serves the spam rules' KILL actions, also server-sourced. The spy clients are pool users of the
+member: `max_pseudo_users` counts `max_spy_clients` of them plus one, for a spy coming back while the core still counts
+the one it replaces; `channel.join` lets them into `forcejoin` channels past bans and `+i`, `+k`, `+l` and `+r`, and
+`account.set` logs in a spy stored with an account.
 
 ## Access
 

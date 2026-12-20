@@ -255,7 +255,7 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes the monitored channel `id`.
+    /// Deletes the monitored channel `id`, and with it (the database cascades) its dedicated spy clients.
     pub async fn delete_monitored(&mut self, id: i32) -> Result<()> {
         let done = sqlx::query("DELETE FROM dronescan.monitored_channels WHERE id = $1")
             .bind(id)
@@ -265,6 +265,7 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         self.cache.spam.monitored.retain(|c| c.id != id);
+        self.cache.spam.channel_spies.retain(|c| c.channel_id != id);
         Ok(())
     }
 }

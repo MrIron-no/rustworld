@@ -1,14 +1,14 @@
 //! SPAM CHAN: LIST, SHOW, ADD, DEL and SET (`SPAMCommand.cc` 1955-2346, GNUWorld's `handleChan`), keyed by the
 //! channel's name in lower case.
 //!
-//! Spy clients come with phase 6. Until then a channel has no spy: LIST and SHOW show `any` and `-` for its spies,
-//! a channel that is not `joinasservice` gets GNUWorld's "no available spy client" warning when it is added or
-//! enabled, and ENABLE, DISABLE, ADDSPY and REMSPY are answered as an unknown verb. A `joinasservice` channel added
-//! or enabled is joined by the pseudo-user at once, as GNUWorld's bot joins it.
+//! A channel added or enabled is watched at once: a `joinasservice` one is joined by the pseudo-user, as GNUWorld's
+//! bot joins it; any other gets a spy within five minutes, or GNUWorld's "no available spy client" warning. A channel
+//! deleted or disabled is parted by its primary spy and its pending spy joins are cancelled; the pseudo-user stays in
+//! a `joinasservice` one, as GNUWorld's bot does. ENABLE, DISABLE, ADDSPY and REMSPY are in `chan_spy`.
 
 use std::collections::BTreeMap;
 
-use super::{READ, WRITE, denied, log_failure, lower, relink, truthy, upper, yes_no};
+use super::{READ, WRITE, denied, log_failure, lower, relink, spies, truthy, upper, yes_no};
 use crate::cnum::atoi_i32;
 use crate::commands::{CommandCtx, Reply, now_ms};
 use crate::drone::report::duration_string;
@@ -36,7 +36,18 @@ pub(super) async fn handle(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
             Some(r) => r,
             None => set(cx, st).await,
         },
-        // ENABLE (E), DISABLE, ADDSPY (AS) and REMSPY (RS): phase 6, answered as an unknown verb until then.
+        "ENABLE" | "E" | "DISABLE" => match denied(cx, WRITE) {
+            Some(r) => r,
+            None => super::chan_spy::enable(cx, st).await,
+        },
+        "ADDSPY" | "AS" => match denied(cx, WRITE) {
+            Some(r) => r,
+            None => super::chan_spy::add_spy(cx, st).await,
+        },
+        "REMSPY" | "RS" => match denied(cx, WRITE) {
+            Some(r) => r,
+            None => super::chan_spy::rem_spy(cx, st).await,
+        },
         _ => vec![format!(
             "Unknown verb '{}'. Use ADD(A), DEL, LIST(L), SHOW, SET, ENABLE(E), DISABLE, ADDSPY(AS), REMSPY(RS).",
             st[2]
@@ -57,7 +68,7 @@ fn invalid_name() -> Reply {
 
 /// The monitored channels by lower-case name (GNUWorld's `monitoredChannelsMap`), a later row replacing an earlier
 /// one of the same name.
-fn monitored(cx: &CommandCtx<'_>) -> BTreeMap<String, MonitoredChannel> {
+pub(super) fn monitored(cx: &CommandCtx<'_>) -> BTreeMap<String, MonitoredChannel> {
     cx.store
         .spam()
         .monitored
@@ -67,7 +78,7 @@ fn monitored(cx: &CommandCtx<'_>) -> BTreeMap<String, MonitoredChannel> {
 }
 
 /// The monitored channel `name` (any ASCII case).
-fn find(cx: &CommandCtx<'_>, name: &str) -> Option<MonitoredChannel> {
+pub(super) fn find(cx: &CommandCtx<'_>, name: &str) -> Option<MonitoredChannel> {
     monitored(cx).remove(&lower(name))
 }
 
@@ -94,9 +105,19 @@ fn list(cx: &CommandCtx<'_>) -> Reply {
             "ID", "Channel", "ForceJoin", "JoinAsSvc", "Enabled", "SpyClnts", "Live", "LastTrig"
         ),
     ];
-    for c in channels.values() {
+    let tables = cx.store.spam();
+    for (key, c) in &channels {
         let last = last_fired(c).map_or_else(|| "never".to_owned(), ago);
-        // No spy clients before phase 6: any spy may cover it, and none is in it.
+        let dedicated = tables
+            .channel_spies
+            .iter()
+            .filter(|d| d.channel_id == c.id)
+            .count();
+        let spy_summary = if dedicated == 0 {
+            "any".to_owned()
+        } else {
+            dedicated.to_string()
+        };
         out.push(format!(
             "{:<4} {:<32} {:<8} {:<11} {:<7} {:<10} {:<14} {}",
             c.id,
@@ -104,8 +125,8 @@ fn list(cx: &CommandCtx<'_>) -> Reply {
             yes_no(c.forcejoin),
             yes_no(c.joinasservice),
             yes_no(c.enabled),
-            "any",
-            "-",
+            spy_summary,
+            cx.spies.live_status(tables, key),
             last
         ));
     }
@@ -121,14 +142,31 @@ fn show(cx: &CommandCtx<'_>, st: &[String]) -> Reply {
     let Some(c) = find(cx, name) else {
         return vec![format!("Channel '{name}' is not monitored.")];
     };
+    let tables = cx.store.spam();
+    // GNUWorld's spyClientNickListForChannel (SPAMCommand.cc 202-218): a stale id is skipped.
+    let nicks: Vec<&str> = tables
+        .channel_spies
+        .iter()
+        .filter(|d| d.channel_id == c.id)
+        .filter_map(|d| tables.spy_clients.iter().find(|s| s.id == d.spy_client_id))
+        .map(|s| s.nick.as_str())
+        .collect();
+    let spy_list = if nicks.is_empty() {
+        "any".to_owned()
+    } else {
+        nicks.join(", ")
+    };
     let mut out = vec![
         format!("ID          : {}", c.id),
         format!("Channel     : {}", c.name),
         format!("ForceJoin   : {}", yes_no(c.forcejoin)),
         format!("JoinAsService: {}", yes_no(c.joinasservice)),
         format!("Enabled     : {}", yes_no(c.enabled)),
-        "SpyClients  : any".to_owned(),
-        "Live        : -".to_owned(),
+        format!("SpyClients  : {spy_list}"),
+        format!(
+            "Live        : {}",
+            cx.spies.live_status(tables, &lower(&c.name))
+        ),
     ];
     out.push(match last_fired(&c) {
         Some(at) => format!(
@@ -142,13 +180,23 @@ fn show(cx: &CommandCtx<'_>, st: &[String]) -> Reply {
 }
 
 /// What a channel just added or enabled starts with (`SPAMCommand.cc` 2062-2069): the pseudo-user joins a
-/// `joinasservice` one; any other would get a spy client (phase 6), and with none GNUWorld's warning.
-fn start_watching(cx: &CommandCtx<'_>, c: &MonitoredChannel, out: &mut Reply) {
+/// `joinasservice` one; any other gets a spy within five minutes, and with none GNUWorld's warning.
+pub(super) fn start_watching(cx: &mut CommandCtx<'_>, c: &MonitoredChannel, out: &mut Reply) {
     if c.joinasservice {
         crate::spam::wire::join_service_channel(cx.ctx, &c.name);
-    } else {
-        out.push(format!("Warning: no available spy client for {}.", c.name));
+        return;
     }
+    let mut warning = None;
+    spies(cx, |s, w| {
+        warning = s.start_watching(w, &c.name, c.forcejoin)
+    });
+    out.extend(warning);
+}
+
+/// What a channel deleted or disabled ends with (`SPAMCommand.cc` 2094-2100): its primary spy parts and its pending
+/// spy joins are cancelled.
+pub(super) fn stop_watching(cx: &mut CommandCtx<'_>, c: &MonitoredChannel) {
+    spies(cx, |s, w| s.stop_watching(w, &c.name));
 }
 
 /// ADD `<#channel> [forcejoin 0|1] [joinasservice 0|1]` (`SPAMCommand.cc` 2031-2074): the name in lower case.
@@ -195,8 +243,8 @@ async fn add(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     out
 }
 
-/// DEL `<#channel>` (`SPAMCommand.cc` 2076-2109). The pseudo-user stays in a `joinasservice` channel, as GNUWorld's
-/// bot does; a spy in it would part (phase 6).
+/// DEL `<#channel>` (`SPAMCommand.cc` 2076-2109): its spy parts first. The pseudo-user stays in a `joinasservice`
+/// channel, as GNUWorld's bot does.
 async fn del(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     let Some(name) = st.get(3) else {
         return vec!["Usage: SPAM CHAN DEL <#channel>".to_owned()];
@@ -204,6 +252,7 @@ async fn del(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     let Some(c) = find(cx, name) else {
         return vec![format!("Channel '{name}' is not monitored.")];
     };
+    stop_watching(cx, &c);
     if let Err(e) = cx.store.delete_monitored(c.id).await {
         log_failure(cx, "CHAN DEL", &e);
         return vec![format!("Failed to delete monitored channel '{}'.", c.name)];
@@ -257,9 +306,13 @@ async fn set(cx: &mut CommandCtx<'_>, st: &[String]) -> Reply {
     }
     relink(cx);
     let mut out = Vec::new();
-    // Enabled again: watched again (a disabled channel's spy would part: phase 6).
-    if field == "enabled" && !was_enabled && c.enabled {
-        start_watching(cx, &c, &mut out);
+    // SPAMCommand.cc 2213-2231: enabled again, watched again; disabled, its spy parts.
+    if field == "enabled" && was_enabled != c.enabled {
+        if c.enabled {
+            start_watching(cx, &c, &mut out);
+        } else {
+            stop_watching(cx, &c);
+        }
     }
     out.push(format!(
         "Monitored channel '{}': {field} set to '{value}'.",

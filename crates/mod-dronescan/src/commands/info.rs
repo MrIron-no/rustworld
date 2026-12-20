@@ -161,6 +161,16 @@ pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
         }
         let bad = cx.spam.load(cx.store.spam());
         crate::spam::wire::log_load_warnings(cx.ctx, cx.spam, &bad);
+        // GNUWorld's refreshSpamCaches ends with resyncSpyClients (dronescan.cc 2384-2387).
+        crate::spy::wire::SpyCx {
+            ctx: cx.ctx,
+            config: cx.config,
+            tables: cx.store.spam(),
+            monitored: &cx.spam.graph.monitored,
+            spies: cx.spies,
+            clock: cx.clock,
+        }
+        .run(cx.net, |s, w| s.resync(w));
         vec![
             "Reloading all caches from the database...".to_owned(),
             "Done.".to_owned(),

@@ -1,5 +1,5 @@
 //! SPAM CHAN: LIST, SHOW, ADD, DEL and every field of SET, with GNUWorld's texts (`SC` = SPAMCommand.cc); the spy
-//! verbs wait for phase 6.
+//! verbs and columns are in `spam_spy`.
 
 use rustworld_mesh::Action;
 
@@ -20,7 +20,7 @@ fn joins(sent: Vec<Action>) -> Vec<String> {
 }
 
 /// SC 2031-2074: ADD in lower case; a joinasservice channel is joined by the pseudo-user at once, any other gets
-/// GNUWorld's warning while there are no spy clients (phase 6).
+/// GNUWorld's warning while no spy client is on the network.
 #[tokio::test]
 async fn chan_add_watches_the_channel() {
     let Some(mut f) = spam_fixture("chan_add_watches_the_channel").await else {
@@ -72,7 +72,7 @@ async fn chan_add_watches_the_channel() {
     assert!(f.module_mut().spam.graph.monitored("#WATCH").is_some());
 }
 
-/// SC 1965-2029: LIST in name order and SHOW, word for word; no spy before phase 6.
+/// SC 1965-2029: LIST in name order and SHOW, word for word; no spy client on the network.
 #[tokio::test]
 async fn chan_list_and_show_are_gnuworlds() {
     let Some(mut f) = spam_fixture("chan_list_and_show_are_gnuworlds").await else {
@@ -270,60 +270,4 @@ async fn chan_set_changes_every_field() {
     );
     let fresh = f.store().load_all().await.unwrap();
     assert_eq!(&fresh.spam, f.store().spam());
-}
-
-/// ENABLE, DISABLE, ADDSPY and REMSPY come with the spy clients (phase 6): until then GNUWorld's unknown-verb reply
-/// (SC 2339-2345), for any level.
-#[tokio::test]
-async fn chan_spy_verbs_wait_for_phase_6() {
-    let Some(mut f) = spam_fixture("chan_spy_verbs_wait_for_phase_6").await else {
-        return;
-    };
-    run(&mut f, &["SPAM CHAN ADD #a"]).await;
-    for verb in ["ENABLE", "E", "disable", "ADDSPY", "AS", "REMSPY", "RS"] {
-        assert_eq!(
-            f.send(3, &format!("SPAM CHAN {verb} #a x")).await,
-            [format!(
-                "Unknown verb '{verb}'. Use ADD(A), DEL, LIST(L), SHOW, SET, ENABLE(E), DISABLE, ADDSPY(AS), REMSPY(RS)."
-            )],
-            "{verb}"
-        );
-    }
-}
-
-/// A deviation (proposed, ledger P58): CHAN ADD and SET refuse a name that does not start with `#` or holds a space,
-/// a comma or a control character, where GNUWorld takes any word (and a quoted one would reach the protocol).
-#[tokio::test]
-async fn chan_add_and_set_refuse_names_that_are_no_channel() {
-    let Some(mut f) = spam_fixture("chan_add_and_set_refuse_names_that_are_no_channel").await
-    else {
-        return;
-    };
-    for name in [
-        "watch",
-        r##""#a b""##,
-        "#a,#b",
-        "\"#a\u{7}\"",
-        "\"#a\u{7f}\"",
-    ] {
-        for line in [
-            format!("SPAM CHAN ADD {name}"),
-            format!("SPAM CHAN SET {name} enabled 1"),
-        ] {
-            assert_eq!(
-                f.send(1, &line).await,
-                ["Invalid channel name."],
-                "{line:?}"
-            );
-        }
-    }
-    assert!(f.store().spam().monitored.is_empty());
-    assert!(f.sent().is_empty());
-    assert_eq!(
-        f.send(1, "SPAM CHAN ADD #ok").await,
-        [
-            "Warning: no available spy client for #ok.",
-            "Monitored channel '#ok' added with ID 1."
-        ]
-    );
 }

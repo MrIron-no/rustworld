@@ -55,7 +55,10 @@ nc_cutoff = 10                          # nick changes per window that make a ch
 gb_count = 2                            # at least 1
 gb_interval = "1s"
 
-# Spy clients (phase 6).
+# Spy clients: users the module introduces from its spy client table to watch the monitored channels (SPAM
+# SPYCLIENT). The network's grant must make room for them: `max_pseudo_users` counts the pseudo-user, max_spy_clients
+# spies and one more for a spy coming back while the one it replaces is still leaving.
+max_spy_clients = 10                    # spies the grant makes room for (not a GNUWorld key)
 # spy_clients_channel = "#ds.spies"     # the channel spy clients join when introduced (default: none)
 spy_clients_join_console = false        # whether spy clients also join the console channel
 spy_client_quit_min = "2h"              # a spy client quits and comes back after a random time in this range

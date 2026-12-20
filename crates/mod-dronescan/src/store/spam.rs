@@ -1,5 +1,6 @@
 //! The spam tables (`spam_events`, `spam_rules`, `spam_rule_events`, `spam_actions`, `spam_rule_actions`,
-//! `spam_exclusions`, `monitored_channels`, `spam_rule_channels`): typed rows, read together into [`SpamTables`] by
+//! `spam_exclusions`, `monitored_channels`, `spam_rule_channels`, and the spy client tables of [`super::spies`]):
+//! typed rows, read together into [`SpamTables`] by
 //! [`Store::load_all`] in GNUWorld's orders (`dronescan.cc` 2552-2774: every table by id, the links by rule and then
 //! event or binding id, the rule channels by rule and name), and the one write the engine makes,
 //! `monitored_channels.last_triggered_*` (GNUWorld's `sqlMonitoredChannel::commit`, `dronescan.cc` 3172-3175).
@@ -8,6 +9,7 @@ use std::future::Future;
 
 use sqlx::{PgPool, Postgres, Transaction};
 
+use super::spies::{ChannelSpy, SpyClient};
 use super::{Result, Store};
 
 /// A row of `spam_events` (GNUWorld's `sqlSpamEvent`).
@@ -145,7 +147,7 @@ pub struct MonitoredChannel {
     pub id: i32,
     /// The channel, as added.
     pub name: String,
-    /// Spies join it past its modes and bans (phase 6).
+    /// Spies join it past its modes and bans (with the grant's `channel.join`).
     pub forcejoin: bool,
     /// The pseudo-user watches it itself.
     pub joinasservice: bool,
@@ -155,7 +157,7 @@ pub struct MonitoredChannel {
     pub last_triggered_at: Option<i64>,
     /// The rule that last fired in it.
     pub last_triggered_rule: Option<String>,
-    /// Minutes between second-spy joins (phase 6); `None`: the config's.
+    /// Minutes between second-spy joins; `None`: the config's.
     pub second_spy_join_interval_min: Option<i32>,
 }
 
@@ -187,6 +189,10 @@ pub struct SpamTables {
     pub monitored: Vec<MonitoredChannel>,
     /// By rule, then name.
     pub rule_channels: Vec<RuleChannel>,
+    /// The spy clients, by id.
+    pub spy_clients: Vec<SpyClient>,
+    /// The spy clients dedicated to monitored channels, by channel, then spy client.
+    pub channel_spies: Vec<ChannelSpy>,
 }
 
 impl SpamTables {
@@ -240,6 +246,18 @@ impl SpamTables {
         )
         .fetch_all(&mut **tx)
         .await?;
+        let spy_clients = sqlx::query_as(
+            "SELECT id, nick, ident, host, ip, realname, account, account_id, modes, enabled \
+             FROM dronescan.spy_clients ORDER BY id",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        let channel_spies = sqlx::query_as(
+            "SELECT channel_id, spy_client_id FROM dronescan.monitored_channel_spy_clients \
+             ORDER BY channel_id, spy_client_id",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
         Ok(SpamTables {
             events,
             rules,
@@ -249,6 +267,8 @@ impl SpamTables {
             exclusions,
             monitored,
             rule_channels,
+            spy_clients,
+            channel_spies,
         })
     }
 }

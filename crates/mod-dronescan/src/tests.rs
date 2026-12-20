@@ -172,7 +172,9 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
             Scope::ChannelInvite,
             Scope::Gline,
             Scope::UserKill,
-            Scope::ChannelBurst
+            Scope::ChannelBurst,
+            Scope::ChannelJoin,
+            Scope::AccountSet
         ]
         .into_iter()
         .collect()
@@ -194,9 +196,20 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
         EventKind::ServerLinked,
         EventKind::ServerSplit,
         EventKind::Timer,
+        EventKind::PoolLanded,
+        EventKind::PoolRefused,
+        EventKind::PoolGone,
     ] {
         assert!(m.subscription.kinds.contains(&kind), "{kind:?}");
     }
+    // The spy clients: max_spy_clients and one more, any nick (theirs come from the table, with GNUWorld's 1-99
+    // suffix on a collision), GNUWorld's default modes.
+    assert_eq!(m.network.extra_pseudo_users, 11);
+    assert_eq!(m.network.extra_nicks, ["*"]);
+    assert_eq!(m.network.extra_umodes, "+i");
+    assert_eq!(m.network.extra_note, "spy clients");
+    let few = factory(&table("max_spy_clients = 0")).unwrap().manifest();
+    assert_eq!(few.network.extra_pseudo_users, 1);
     assert!(!m.control);
     assert!(m.temp_nicks.is_empty() && m.log_channels.is_empty());
 }

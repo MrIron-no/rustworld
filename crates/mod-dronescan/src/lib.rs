@@ -1,10 +1,10 @@
 //! mod.dronescan: GNUWorld's drone scanner (`mod.dronescan`) ported to RustWorld.
 //!
-//! Phases 1 to 5 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
+//! Phases 1 to 6 of the port (specs/2026-12-18-mod-dronescan-plan.md): the pseudo-user and its console channel, the
 //! config, the database, the commands that manage users and exceptional channels, drone detection ([`drone`], wired to
 //! the network in [`detect`]), join floods, nick floods and the G-line queue ([`flood`]), the spam engine ([`spam`])
-//! on what the pseudo-user sees, and the SPAM commands that manage it ([`commands::spam`]). Spy clients come in a
-//! later phase.
+//! on what the pseudo-user and the spy clients ([`spy`]) see, and the SPAM commands that manage them
+//! ([`commands::spam`]).
 //!
 //! # Presence
 //!
@@ -43,16 +43,18 @@ pub mod flood;
 pub mod grant;
 mod metrics;
 pub mod spam;
+pub mod spy;
 pub mod store;
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rustworld_core::{
     BoxFuture, Ctx, Delivery, EventKind, JoinKind, Manifest, Module, ModuleError, NetEvent,
     Subscription,
 };
 use rustworld_db::migrate;
+use rustworld_mesh::InboundTarget;
 use sqlx::migrate::Migrator;
 
 pub use crate::config::Config;
@@ -60,6 +62,7 @@ use crate::drone::Detector;
 use crate::flood::Floods;
 use crate::spam::Spam;
 use crate::spam::wire::{Clock, History, Pending};
+use crate::spy::Spies;
 use crate::store::Store;
 
 /// Factory kind of this module.
@@ -119,6 +122,10 @@ pub struct Dronescan {
     spam_cap_warned: Option<i64>,
     /// The states of the last two network deliveries (for quits).
     history: History,
+    /// The spy clients.
+    spies: Spies,
+    /// The spy clients' minute sweep timer, once armed (it runs from `init`).
+    spy_sweep_timer: Option<u64>,
 }
 
 impl Dronescan {
@@ -144,6 +151,8 @@ impl Dronescan {
             spam_sweep_wanted: false,
             spam_cap_warned: None,
             history: History::default(),
+            spies: Spies::new(rustworld_util::time::now_unix_ms()),
+            spy_sweep_timer: None,
         }
     }
 }
@@ -179,9 +188,12 @@ fn manifest(config: &Config) -> Manifest {
             EventKind::ServerLinked,
             EventKind::ServerSplit,
             EventKind::Timer,
+            EventKind::PoolLanded,
+            EventKind::PoolRefused,
+            EventKind::PoolGone,
         ]),
         scopes: grant::SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
-        network: grant::network_needs(),
+        network: grant::network_needs(config),
         ..Manifest::default()
     }
 }
@@ -236,6 +248,7 @@ impl Module for Dronescan {
             self.arm_recalibration(ctx);
             self.arm_flood_timers(ctx);
             self.arm_spam_sweep(ctx);
+            self.arm_spy_sweep(ctx);
             Ok(())
         })
     }
@@ -252,7 +265,12 @@ impl Module for Dronescan {
                 NetEvent::Message(msg) => {
                     // GNUWorld checks a text for spam before it is read as a command (dronescan.cc 593, 426).
                     self.spam_message(ctx, &d.snapshot, msg);
-                    commands::dispatch(self, ctx, msg, &d.snapshot).await;
+                    // A spy reads no commands and answers no CTCP (dronescan.cc 452-458, 773-779).
+                    let to_spy =
+                        matches!(msg.target, InboundTarget::Pseudo(s) if self.spies.owns(s));
+                    if !to_spy {
+                        commands::dispatch(self, ctx, msg, &d.snapshot).await;
+                    }
                 }
                 NetEvent::Join {
                     channel,
@@ -273,6 +291,17 @@ impl Module for Dronescan {
                         self.on_flood_join(ctx, net, channel, *session);
                     }
                 }
+                NetEvent::Kick {
+                    channel,
+                    target,
+                    by,
+                    reason,
+                } => self.on_spy_kick(ctx, &d.snapshot, channel, *target, *by, reason),
+                NetEvent::PoolUser(event) => self.on_spy_pool(ctx, &d.snapshot, event),
+                NetEvent::Shutdown { .. } => {
+                    let net = Arc::clone(&d.snapshot);
+                    self.spies_run(ctx, &net, |s, _| s.shutdown());
+                }
                 NetEvent::Part {
                     channel,
                     session,
@@ -284,7 +313,14 @@ impl Module for Dronescan {
                 }
                 NetEvent::ServerLinked { .. } => self.on_server_linked(ctx, &d.snapshot),
                 NetEvent::ServerSplit { .. } => self.mark_split(),
-                NetEvent::Ready => self.on_ready(ctx, &d.snapshot),
+                NetEvent::Ready => {
+                    let linked = self.state == RunState::Run;
+                    self.on_ready(ctx, &d.snapshot);
+                    // GNUWorld's BurstChannels introduces the spies (dronescan.cc 400-420), once per link.
+                    if !linked {
+                        self.spies_run(ctx, &d.snapshot, |s, w| s.ready(w));
+                    }
+                }
                 NetEvent::Resync => self.on_resync(ctx, &d.snapshot),
                 NetEvent::LinkLost { .. } => self.state = RunState::Burst,
                 NetEvent::UserConnected { session, .. } => self.on_connect(&d.snapshot, *session),
@@ -296,8 +332,12 @@ impl Module for Dronescan {
                 } => {
                     self.spam_quit(ctx, *session, reason, *hinted);
                     self.drone.forget(*session);
+                    self.spies.forget(*session);
                 }
-                NetEvent::UserKilled { session, .. } => self.drone.forget(*session),
+                NetEvent::UserKilled { session, .. } => {
+                    self.drone.forget(*session);
+                    self.spies.forget(*session);
+                }
                 NetEvent::NickChange { session, .. } => {
                     self.on_nick_change(ctx, &d.snapshot, *session);
                     self.on_flood_nick(ctx, &d.snapshot, *session);
@@ -319,6 +359,12 @@ impl Module for Dronescan {
                 }
                 NetEvent::Timer { id } if self.spam_pending.contains_key(id) => {
                     self.on_spam_timer(ctx, *id);
+                }
+                NetEvent::Timer { id } if self.spies.timer.is_some_and(|(t, _)| t == *id) => {
+                    self.on_spy_timer(ctx, &d.snapshot);
+                }
+                NetEvent::Timer { id } if self.spy_sweep_timer == Some(*id) => {
+                    self.on_spy_sweep(ctx, &d.snapshot);
                 }
                 _ => {}
             }

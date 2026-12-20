@@ -3,19 +3,29 @@
 //!
 //! Inputs, only while RUNNING (GNUWorld's `currentState == RUN`), from users the state knows:
 //!
-//! - a channel PRIVMSG (`CHAN_PRIV`) or NOTICE (`CHAN_NOT`) the pseudo-user sees; a PRIVMSG starting with `\1` is a
-//!   CTCP (`CTCP_CHAN`), checked as its first `\1`-delimited run (GNUWorld's `msg_P.cc` 229-265); a NOTICE is never a
-//!   CTCP (`msg_O.cc` has no CTCP case);
+//! - a channel PRIVMSG (`CHAN_PRIV`) or NOTICE (`CHAN_NOT`) the pseudo-user or a spy sees; a PRIVMSG starting with
+//!   `\1` is a CTCP (`CTCP_CHAN`), checked as its first `\1`-delimited run (GNUWorld's `msg_P.cc` 229-265); a NOTICE
+//!   is never a CTCP (`msg_O.cc` has no CTCP case). As GNUWorld's `msg_P.cc` 48-115 calls the bot's handler and each
+//!   spy's: it is checked once when the pseudo-user is on the channel (`seen_by`; an empty `seen_by` counts as the
+//!   pseudo-user), and once more for each spy on it that is the channel's primary, or every spy on it when the
+//!   channel has no primary on the network (`isPrimarySpyClient` fails open, `dronescan.cc` 3536-3546);
 //! - a PRIVMSG to the pseudo-user (`PRIVMSG`) from a client that is not an IRC operator (`dronescan.cc` 593), a CTCP
 //!   to it (`CTCP_PRIV`, `dronescan.cc` 426) or a NOTICE to it (`NOTICE`, `dronescan.cc` 836), from anyone;
+//! - a PRIVMSG, CTCP or NOTICE to a spy, from anyone, operators too (`OnFakePrivateMessage`, `OnFakeCTCP`,
+//!   `OnFakePrivateNotice`, `dronescan.cc` 452-458, 773-779, 847-853);
 //! - a part reason that is not empty (`PART`, `dronescan.cc` 577-587);
 //! - the reason of a real quit (`QUIT`; a netsplit, merge or refused kill is no quit, `UserQuit::hinted` false, as
 //!   GNUWorld posts no `EVT_QUIT` for them, msg_S.cc 95), not empty, once for each monitored channel the user was in
-//!   (`dronescan.cc` 521-531). The delivery of a quit carries the state after it, so the user, its channels and its
-//!   operator status are read in the state of the module's previous network delivery ([`History`]). The module
-//!   subscribes to every event that changes those (joins, parts, kicks, operator changes), so that state is the one
-//!   just before the quit's update; only a part or kick in the same update as the quit is not seen (the core reports
-//!   no part for a user who quits). A kill is not checked (GNUWorld's `OnKill` passes no reason).
+//!   (`dronescan.cc` 521-531), unless the user is or was one of the module's spies. The delivery of a quit carries
+//!   the state after it, so the user, its channels and its operator status are read in the state of the module's
+//!   previous network delivery ([`History`]). The module subscribes to every event that changes those (joins, parts,
+//!   kicks, operator changes), so that state is the one just before the quit's update; only a part or kick in the
+//!   same update as the quit is not seen (the core reports no part for a user who quits). A kill is not checked
+//!   (GNUWorld's `OnKill` passes no reason).
+//!
+//! The detector the `[S]` line names (`dronescan.cc` 3365-3375) is the spy that saw the text, else the primary spy of
+//! the text's channel, else the pseudo-user. A rule whose `report_source` is `SPYCLIENT` sends the line as that spy
+//! when it is in the console channel, else as the pseudo-user (`dronescan.cc` 3403-3409).
 //!
 //! A fire ([`Dronescan::spam_fire`]) is reported in the console channel by the pseudo-user as a plain PRIVMSG, not a
 //! console log line (`dronescan.cc` 3376-3412: GNUWorld's `Message`, no prefix and no `console_level`; split at 400
@@ -183,7 +193,9 @@ impl Dronescan {
             .collect()
     }
 
-    /// Checks `text` from `session` (in `net`) for `channel`'s source `bit`, and acts on what fires.
+    /// Checks `text` from `session` (in `net`) for `channel`'s source `bit`, seen by the spy `spy` (or the
+    /// pseudo-user), and acts on what fires.
+    #[allow(clippy::too_many_arguments)]
     fn spam_check(
         &mut self,
         ctx: &Ctx,
@@ -192,6 +204,7 @@ impl Dronescan {
         text: &str,
         bit: i32,
         channel: Option<&str>,
+        spy: Option<SessionId>,
     ) {
         if self.state != RunState::Run {
             return;
@@ -212,7 +225,7 @@ impl Dronescan {
             display_channels,
         };
         let outcome = self.spam.process_text(&input, self.spam_clock.now_secs());
-        self.spam_outcome(ctx, outcome);
+        self.spam_outcome(ctx, outcome, spy);
     }
 
     /// A message the module received: checked as the module documentation says.
@@ -230,8 +243,28 @@ impl Dronescan {
                     (MsgKind::Privmsg, false) => (target::CHAN_PRIV, Some(msg.text.as_str())),
                     (MsgKind::Notice, _) => (target::CHAN_NOT, Some(msg.text.as_str())),
                 };
+                let Some(text) = text else {
+                    return;
+                };
+                let bot_sees = msg.seen_by.is_empty()
+                    || ctx.my_pseudo().is_some_and(|me| msg.seen_by.contains(&me));
+                if bot_sees {
+                    self.spam_check(ctx, net, msg.from, text, bit, Some(&name), None);
+                }
+                for spy in &msg.seen_by {
+                    if self.spies.id_of(*spy).is_some() && self.spies.is_primary(*spy, &name) {
+                        self.spam_check(ctx, net, msg.from, text, bit, Some(&name), Some(*spy));
+                    }
+                }
+            }
+            InboundTarget::Pseudo(spy) if self.spies.owns(*spy) => {
+                let (bit, text) = match (&msg.kind, ctcp) {
+                    (MsgKind::Privmsg, true) => (target::CTCP_PRIV, ctcp_text(&msg.text)),
+                    (MsgKind::Privmsg, false) => (target::PRIVMSG, Some(msg.text.as_str())),
+                    (MsgKind::Notice, _) => (target::NOTICE, Some(msg.text.as_str())),
+                };
                 if let Some(text) = text {
-                    self.spam_check(ctx, net, msg.from, text, bit, Some(&name));
+                    self.spam_check(ctx, net, msg.from, text, bit, None, Some(*spy));
                 }
             }
             InboundTarget::Pseudo(_) => {
@@ -244,7 +277,7 @@ impl Dronescan {
                     (MsgKind::Notice, _) => (target::NOTICE, Some(msg.text.as_str())),
                 };
                 if let Some(text) = text {
-                    self.spam_check(ctx, net, msg.from, text, bit, None);
+                    self.spam_check(ctx, net, msg.from, text, bit, None, None);
                 }
             }
             InboundTarget::Stealth(_) => {}
@@ -268,25 +301,39 @@ impl Dronescan {
             .get(&casefold(channel))
             .map_or(channel, |c| c.name.as_str())
             .to_owned();
-        self.spam_check(ctx, net, session, reason, target::PART, Some(&name));
+        self.spam_check(ctx, net, session, reason, target::PART, Some(&name), None);
     }
 
     /// `session` quit with `reason`: a real quit (`hinted`; a netsplit or a refused kill is none, and GNUWorld posts
-    /// no `EVT_QUIT` for them, msg_S.cc 95) is checked for each monitored channel the user was in just before it.
+    /// no `EVT_QUIT` for them, msg_S.cc 95) is checked for each monitored channel the user was in just before it,
+    /// unless the user is or was a spy (GNUWorld meant to skip a spy's quit, `dronescan.cc` 524, but retires the spy
+    /// first, 516-518, so its check never holds).
     pub(crate) fn spam_quit(&mut self, ctx: &Ctx, session: SessionId, reason: &str, hinted: bool) {
-        if !hinted || reason.is_empty() || self.state != RunState::Run {
+        if !hinted
+            || reason.is_empty()
+            || self.state != RunState::Run
+            || self.spies.was_spy(session)
+        {
             return;
         }
         let Some(before) = self.history.previous().cloned() else {
             return;
         };
         for name in self.monitored_channels_of(&before, session) {
-            self.spam_check(ctx, &before, session, reason, target::QUIT, Some(&name));
+            self.spam_check(
+                ctx,
+                &before,
+                session,
+                reason,
+                target::QUIT,
+                Some(&name),
+                None,
+            );
         }
     }
 
-    /// Counts what `outcome` matched and acts on its fires.
-    fn spam_outcome(&mut self, ctx: &Ctx, outcome: Outcome) {
+    /// Counts what `outcome` matched and acts on its fires, seen by the spy `spy` (or the pseudo-user).
+    fn spam_outcome(&mut self, ctx: &Ctx, outcome: Outcome, spy: Option<SessionId>) {
         if outcome.capped {
             self.spam_cap_bit(ctx);
         }
@@ -294,14 +341,28 @@ impl Dronescan {
             crate::metrics::spam_match(ctx, kind);
         }
         for fire in outcome.fires {
-            self.spam_fire(ctx, fire);
+            self.spam_fire(ctx, fire, spy);
         }
     }
 
-    /// A rule fired: report it, record it in its channel and run its actions (see the module documentation).
-    pub(crate) fn spam_fire(&mut self, ctx: &Ctx, fire: Fire) {
+    /// A rule fired on a text the spy `spy` (or the pseudo-user) saw: report it, record it in its channel and run its
+    /// actions (see the module documentation).
+    pub(crate) fn spam_fire(&mut self, ctx: &Ctx, fire: Fire, spy: Option<SessionId>) {
         crate::metrics::spam_rule_fire(ctx);
-        let detector = self.bot_nick(ctx);
+        let net = ctx.snapshot();
+        let witness = spy.or_else(|| fire.channel.as_deref().and_then(|c| self.spies.primary(c)));
+        let detector = witness
+            .and_then(|s| net.users.get(&s).map(|u| u.nick.clone()))
+            .unwrap_or_else(|| self.bot_nick(ctx));
+        let in_console = |s: SessionId| {
+            net.channels
+                .get(&casefold(&self.config.console_channel))
+                .is_some_and(|c| c.members.contains_key(&s))
+        };
+        let source = match witness {
+            Some(s) if fire.report_spy && in_console(s) => Some(s),
+            _ => ctx.my_pseudo(),
+        };
         if !fire.silent || !fire.actions.is_empty() {
             let fields = ReportFields {
                 rule: &fire.rule,
@@ -323,7 +384,7 @@ impl Dronescan {
                 &fire.actions,
             );
             ctx.log_event(tracing::Level::INFO, Some("event"), &full);
-            if let Some(me) = ctx.my_pseudo() {
+            if let Some(me) = source {
                 // Split as every console line is (rustworld_util::text::split_lines).
                 for line in split_lines(vec![console]) {
                     let to = MsgTarget::Channel(self.config.console_channel.clone());

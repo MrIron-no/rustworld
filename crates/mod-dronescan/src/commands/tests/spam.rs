@@ -54,8 +54,8 @@ pub(super) async fn dave_says(f: &mut Fixture, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// SC 2351-2394: SPAM alone is the usage; an unknown object, and SPYCLIENT until phase 6, GNUWorld's object usage;
-/// each object without a verb its usage.
+/// SC 2351-2394: SPAM alone is the usage; an unknown object GNUWorld's object usage; each object without a verb its
+/// usage.
 #[tokio::test]
 async fn spam_answers_its_usage_and_its_objects_usages() {
     let Some(mut f) = spam_fixture("spam_answers_its_usage_and_its_objects_usages").await else {
@@ -67,12 +67,7 @@ async fn spam_answers_its_usage_and_its_objects_usages() {
     );
     let objects =
         ["Usage: SPAM <EVENT(E)|RULE(R)|ACTION(A)|EXCLUSION(EX)|SPYCLIENT(S)|CHAN(C)> <verb> ..."];
-    for line in [
-        "SPAM bogus LIST",
-        "SPAM SPYCLIENT LIST",
-        "SPAM S L",
-        "SPAM spyclient ADD a b c 1.2.3.4 x",
-    ] {
+    for line in ["SPAM bogus LIST", "SPAM SPYCLIENTS LIST"] {
         assert_eq!(f.send(1, line).await, objects, "{line}");
     }
     for (line, usage) in [
@@ -96,6 +91,10 @@ async fn spam_answers_its_usage_and_its_objects_usages() {
         (
             "SPAM CHAN",
             "Usage: SPAM CHAN <ADD(A)|DEL|LIST(L)|SHOW|SET|ENABLE(E)|DISABLE|ADDSPY(AS)|REMSPY(RS)> ...",
+        ),
+        (
+            "SPAM s",
+            "Usage: SPAM SPYCLIENT <ADD(A)|DEL|LIST(L)|SHOW|SET|ENABLE(E)|DISABLE> ...",
         ),
     ] {
         assert_eq!(f.send(1, line).await, [usage], "{line}");
@@ -176,6 +175,8 @@ async fn reads_need_300_and_writes_750() {
         "SPAM EX L",
         "SPAM C L",
         "SPAM C SHOW #x",
+        "SPAM S L",
+        "SPAM S SHOW x",
     ] {
         assert_eq!(f.send(8, line).await, denied, "{line}");
     }
@@ -207,6 +208,15 @@ async fn reads_need_300_and_writes_750() {
         "SPAM C A",
         "SPAM C DEL",
         "SPAM C SET",
+        "SPAM C E",
+        "SPAM C DISABLE",
+        "SPAM C AS",
+        "SPAM C RS",
+        "SPAM S A",
+        "SPAM S DEL",
+        "SPAM S E",
+        "SPAM S DISABLE",
+        "SPAM S SET",
     ] {
         assert_eq!(f.send(3, line).await, denied, "{line}");
     }

@@ -1,6 +1,8 @@
 //! SPAM `<object> <verb> ...`, ported from GNUWorld's `SPAMCommand.cc`: the spam engine's events, rules, actions,
-//! exclusions and monitored channels, one file per object. Spy clients (`SPAM SPYCLIENT`, and `SPAM CHAN`'s ADDSPY,
-//! REMSPY, ENABLE and DISABLE) come with phase 6 and are answered as GNUWorld answers an unknown object or verb.
+//! exclusions, monitored channels and spy clients, one file per object (`SPAM CHAN`'s ENABLE, DISABLE, ADDSPY and
+//! REMSPY in `chan_spy`). A change to the spy clients or the channels they watch reaches the spies at once: a spy
+//! enabled is introduced, one disabled or deleted quits, a channel enabled gets a spy within five minutes, one
+//! disabled or deleted is parted.
 //!
 //! - **Tokens** ([`tokenize`]): GNUWorld's `StringTokenizer(Message, ' ', true)`. A `"` at the start of a word opens a
 //!   quoted run in which spaces are kept and `\"` is a literal `"`, up to the closing `"`; an empty word is dropped.
@@ -15,16 +17,20 @@
 
 mod action;
 mod chan;
+mod chan_spy;
 mod event;
 mod exclusion;
 pub(super) mod help;
 mod rule;
 mod rule_links;
+mod spyclient;
 
 use rustworld_core::BoxFuture;
 
 use super::{CommandCtx, Reply};
 use crate::spam::target;
+use crate::spy::wire::SpyCx;
+use crate::spy::{Spies, World};
 use crate::store::spam::{SpamAction, SpamEvent, SpamRule};
 use crate::store::{SpamTables, StoreError};
 
@@ -139,6 +145,19 @@ pub(super) fn relink_touching(cx: &mut CommandCtx<'_>, touched: Touched) {
             }
         }
     }
+}
+
+/// Runs `f` on the spy clients' bookkeeping and applies what it left to do (see `crate::spy::wire`).
+pub(super) fn spies(cx: &mut CommandCtx<'_>, f: impl FnOnce(&mut Spies, &World<'_>)) {
+    SpyCx {
+        ctx: cx.ctx,
+        config: cx.config,
+        tables: cx.store.spam(),
+        monitored: &cx.spam.graph.monitored,
+        spies: cx.spies,
+        clock: cx.clock,
+    }
+    .run(cx.net, f);
 }
 
 /// Logs a failed store write of `what`.
@@ -279,7 +298,7 @@ pub(super) fn spam_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Repl
             "ACTION" | "A" => action::handle(cx, &st).await,
             "EXCLUSION" | "EX" => exclusion::handle(cx, &st).await,
             "CHAN" | "C" => chan::handle(cx, &st).await,
-            // SPYCLIENT and S: phase 6, answered as an unknown object until then.
+            "SPYCLIENT" | "S" => spyclient::handle(cx, &st).await,
             _ => vec![
                 "Usage: SPAM <EVENT(E)|RULE(R)|ACTION(A)|EXCLUSION(EX)|SPYCLIENT(S)|CHAN(C)> <verb> ..."
                     .to_owned(),

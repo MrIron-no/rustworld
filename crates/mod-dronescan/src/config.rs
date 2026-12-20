@@ -53,6 +53,8 @@ struct RawConfig {
     rand_rejoin_max: String,
     #[serde(default = "d_second_spy_join_interval")]
     second_spy_join_interval: String,
+    #[serde(default = "d_max_spy_clients")]
+    max_spy_clients: u16,
     #[serde(default = "d_channel_margin")]
     channel_margin: f64,
     #[serde(default = "d_nick_margin")]
@@ -182,6 +184,9 @@ fn d_rand_rejoin_max() -> String {
 fn d_second_spy_join_interval() -> String {
     s("1h")
 }
+fn d_max_spy_clients() -> u16 {
+    10
+}
 fn d_channel_margin() -> f64 {
     0.8
 }
@@ -304,6 +309,9 @@ pub struct Config {
     pub rand_rejoin_max: Duration,
     /// How often a second spy may join a covered channel; zero: never (`secondSpyJoinIntervalMin`).
     pub second_spy_join_interval: Duration,
+    /// How many spy clients the network's grant makes room for (not a GNUWorld key: the grant's
+    /// `max_pseudo_users` must count them, see [`crate::grant`]).
+    pub max_spy_clients: u16,
     /// The share of abnormal users that makes ABNORMALS fail (`channelMargin`).
     pub channel_margin: f64,
     /// The margin around the average score within which a nick is normal (`nickMargin`).
@@ -491,6 +499,12 @@ fn check_channels(raw: &RawConfig) -> Result<(), ModuleError> {
     if raw.gb_count == 0 {
         return Err(invalid("gb_count", "must be at least 1"));
     }
+    if raw.max_spy_clients == u16::MAX {
+        return Err(invalid(
+            "max_spy_clients",
+            format!("must be below {}", u16::MAX),
+        ));
+    }
     Ok(())
 }
 
@@ -587,6 +601,7 @@ impl Config {
             },
             spy_clients_channel: raw.spy_clients_channel,
             spy_clients_join_console: raw.spy_clients_join_console,
+            max_spy_clients: raw.max_spy_clients,
             channel_cutoff: raw.channel_cutoff,
             vote_cutoff: raw.vote_cutoff,
             jc_cutoff: raw.jc_cutoff,
