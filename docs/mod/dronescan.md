@@ -301,7 +301,8 @@ RESET answer `The network has not been calibrated yet.`, where GNUWorld stopped 
 ### SET
 
 `SET <option> <value>` changes a setting in memory, as GNUWorld's hidden SET does. A reload of the instance restores
-the config's values. With fewer than two words it does nothing.
+the config's values; a hot upgrade carries what SET changed ([Across a hot upgrade](#across-a-hot-upgrade)). With
+fewer than two words it does nothing.
 
 | Option | Setting | Read as |
 |---|---|---|
@@ -318,7 +319,7 @@ and `NM`), then does what RESET does: it sets the topic, scores every client aga
 option: `No test accepted the variable <OPTION>`.
 
 `SET GL ON|OFF` turns the [join-flood G-lines](#join-floods) on or off, in GNUWorld's words, until the instance is
-reloaded. It checks no channel and sets no topic:
+reloaded (a hot upgrade carries it). It checks no channel and sets no topic:
 
 | Command | Answer |
 |---|---|
@@ -528,6 +529,12 @@ joined or parted).
 A channel added or enabled gets its spy within 0 to 300 seconds, as GNUWorld schedules it (the minute's retry may
 come first); a channel deleted or disabled is parted at once.
 
+Names and values are limited as GNUWorld's tables limit them (`doc/dronescan.sql`, counted in characters): event,
+rule and action names 100; exclusion values 200; channel names (CHAN ADD, RULE ADDCHAN) 200; a spy client's nick 30,
+user 20, host 100, IP 45, real name 50, account 20 and modes 20. A longer value is refused with GNUWorld's reply for a
+failed write of that object (`Failed to add spam event (duplicate name?).`, `Failed to update spy client <id>.` and
+so on) and nothing changes. Patterns, descriptions and reasons are not limited, as in GNUWorld.
+
 ## Timers
 
 | Timer | Interval | What |
@@ -547,7 +554,7 @@ attach). The spam engine's times are unix seconds, GNUWorld's `time(0)`.
 
 ## Across a hot upgrade
 
-GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`save_state`, format 1,
+GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`save_state`, format 2,
 [modules.md](../modules.md#hot-upgrade-save_state-and-restore_state)):
 
 - **kept**: STATUS's start (the uptime goes on), the active list (the calibration at the first `Ready` does not
@@ -557,24 +564,35 @@ GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`sav
   clients' bookkeeping: which pool user is which spy, the channels each covers as primary or second, cooldowns, kick
   windows and stopped channels, pending joins and personal quits, the joins awaiting the members' confirmation, the
   quits to ask again, and each spy's return backoff;
+- **what SET changed** (user decision 2026-12-20, ledger H7): `CC`, `CM`, `NM` and the test variables come back as
+  SET left them, over the new file's settings (a setting SET did not change takes the new file's value), and `SET GL`
+  (on only while the new file's `jc_gline_enable` is true, as SET GL ON requires);
+- **the join and nick counters and the cross-channel tracker** (ledger H7): the join windows of the current
+  `jc_interval` (with their per-IP tables), the nick counts of the current `nc_interval`, and the per-IP records with
+  their ages (so `jc_joins_per_ip_time` goes on) and pending IPs. The counter timers start again at the upgrade, so
+  the carried windows are reported a full interval later; the grace period after the upgrade's `Ready` applies as
+  after any `Ready`;
 - **the spies stay on the network**: the core carries them and announces them after the first `Ready`; the module
   keeps each (no quit, no new introduce), replaces one that left meanwhile (after its return backoff), introduces
   again one that was still on its way (under its own nick; while a client of it is still on the network, quit by the
   core, it waits 10 seconds for it to leave, and takes a suffix only if the nick is taken still), quits again one
   whose quit was asked before the upgrade, detaches one deleted or disabled meanwhile, and leaves a channel deleted,
   disabled or made `joinasservice` meanwhile (its spies part, its pending joins are cancelled);
-- **not kept**: what SET changed (the file's values come back, as after a reload), the join and nick counters and the
-  cross-channel tracker (the grace period after the `Ready` starts them again), and the calibration, made again at
-  the `Ready`.
+- **not kept**: the calibration and the client scores, made again at the `Ready`.
 
 The spam state saved and restored is bounded so a save stays well within the core's 2 seconds for `save_state`: at
 most 50 000 repeat-tracked texts (those expiring last) and 50 000 scoring buckets (the most recently scored), with at
-most 100 000 occurrences across each (the newest; 10 000 per text, as live). What is beyond is forgotten, as the
-sweep forgets what expires. The gauges (`drone_channels_active`, `gline_queue_length`) show the handed-over state
+most 100 000 occurrences across each (the newest; 10 000 per text, as live). The flood state likewise: at most
+50 000 join windows (those with the most joins) and 50 000 nick counts (the highest), 100 000 sessions across the
+windows' joiners and per-IP lists (the newest), 50 000 per-IP records across the windows (those with the most joins),
+50 000 tracker records (the newest) and 50 000 pending IPs, and 100 000 channels and nicks across the tracker's
+records; SET's words are kept up to 512 bytes each. What is beyond is forgotten, as the sweep forgets what expires. The gauges (`drone_channels_active`, `gline_queue_length`) show the handed-over state
 from the start.
 
-A state this build cannot read (another format) is refused: the instance then starts fresh, and its carried spies,
-unknown to it, are quit when announced.
+A state of format 1 (an older build's) is still read: what it has comes back, and SET's changes and the flood
+counters start from the file and empty, as they did. A state this build cannot read (another format, such as format
+2 handed to an older build) is refused: the instance then starts fresh, and its carried spies, unknown to it, are quit
+when announced.
 
 ## Importing from GNUWorld
 
@@ -697,6 +715,8 @@ What GNUWorld does that may look wrong, kept on purpose:
   forgotten by REHASH, the repeat tracking is; a spam G-line is queued even when the same mask waits already (the
   second is dropped by the 120-second window when it comes up); `report_source` signs as the spy only when it is
   exactly `SPYCLIENT`, and `points_per` scores per IP only when it is exactly `IP`.
+- **Names and values are limited** as GNUWorld's tables limit them ([The SPAM command](#the-spam-command)), with
+  GNUWorld's reply for the failed write (user decision 2026-12-20, ledger P54).
 - **The SPAM commands** keep GNUWorld's texts and its traps: a pseudo-user in a `joinasservice` channel deleted with
   CHAN DEL stays there, as GNUWorld's bot does.
 - **Spies**: a channel stopped after two kicks stays stopped until the instance is loaded again (ENABLE does not
@@ -780,10 +800,10 @@ decision 2026-12-20):
   decision 2026-12-20, ledger Y16, Y44).
 - The spam scores and repeat tracking are carried across a hot upgrade, within the bounds in
   [Across a hot upgrade](#across-a-hot-upgrade) (user decision 2026-12-20, ledger H4).
+- SET's changes, the join and nick counters and the cross-channel tracker are carried across a hot upgrade, within
+  bounds (user decision 2026-12-20, ledger H7).
 
-### Proposed deviations, awaiting the user's decision
-
-These are the closest safe behaviour where GNUWorld's could not be kept, or a fix the user has not confirmed yet
+Agreed by the user on 2026-12-20, where GNUWorld's behaviour could not be kept or a safer one was chosen
 (`specs/dronescan-parity-ledger.md` has each with its GNUWorld lines):
 
 - Cross-user repeat participants are scored in session order, and a private text's `[S]` channels are listed in
@@ -798,25 +818,24 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
 - Long `[S]`, console and reply lines are split at 400 bytes rather than cut at 511 or 512 (S55, P53).
 - SET `case_sensitive` recompiles the TEXT_REPEAT exclusion pattern at once; GNUWorld's kept the old case until REHASH
   (P16).
-- Names and values are not limited to GNUWorld's 100 and 200 characters (P54).
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
 - Padding is by characters, not bytes, so non-ASCII names line up differently (P59).
 - At `Ready` the spies' channels are scheduled once every spy has landed or been refused (GNUWorld's introduce is
   synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15).
-- Port-only handling of what GNUWorld's synchronous acts cannot meet: a refused spy join is dropped and a spy not
-  among a channel's members a minute after it was put there is dropped (the retry joins again); a refused quit is
-  asked again; no room in the grant or an invalid spy is said in the console; a user landed under a tag the module
-  dropped is quit (Y39, Y43, Y45).
+- What GNUWorld's synchronous acts never meet: a refused spy join is dropped and a spy not among a channel's members a
+  minute after it was put there is dropped (the retry joins again); a refused quit is asked again; no room in the
+  grant or an invalid spy is said in the console; a user landed under a tag the module dropped is quit (Y39, Y43,
+  Y45).
 - The minute sweeps do nothing while the link is down (Y19).
 - The grant allows the spies `+i` only; a spy stored with other modes is refused by the network (Y36).
-- Minor ones from phases 1 to 3: the G-line ID counter is not shared with other modules; missing config keys take
-  their defaults instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the
-  users cache always reloads.
-- Across a hot upgrade, what SET changed, the join and nick counters and the cross-channel tracker, and the
-  calibration are not carried (H7).
+- From phases 1 to 3: the G-line ID counter is not shared with other modules; missing config keys take their defaults
+  instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the users cache always
+  reloads.
 - `dronescan-import` skips and lists the source rows RustWorld's schema cannot hold (unknown event, action or
   exclusion types, a target outside 0 to 255, a name that is no channel's, names differing only in case), where
   GNUWorld would load them and ignore them at run time (I5).
+
+No proposed deviation awaits the user's decision.
 
 ## Metrics
 

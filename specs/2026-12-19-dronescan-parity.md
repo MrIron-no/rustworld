@@ -56,6 +56,19 @@ Rules:
     backoff (Y16, Y44); the fixed GNUWorld bugs kept fixed (P13, P15a, P23, P36, P48, P63, Y12); `points_per`
     limited to CLIENT and IP (P26); the spam scores and repeat tracking carried across a hot upgrade (H4). A rule
     threshold of 0 or less stays as GNUWorld's (S21, P25: same, not a deviation).
+  - the user's second round of 2026-12-20 (ledger "User decisions (2026-12-20, second round)"): SPAM names and values
+    limited as GNUWorld's `varchar` columns limit them, a longer one refused with GNUWorld's failed-write reply and
+    nothing changed (P54: same, aligned with GNUWorld; migration 0004); what SET changed, the join and nick counters
+    and windows and the cross-channel tracker carried across a hot upgrade, bounded, in state format 2 with format 1
+    still read (H7: new); agreed: SET case_sensitive applying at once (P16), CHAN ADD and SET refusing non-channel
+    names (P58), the sweeps pausing while the link is down (Y19), the importer skipping and listing rows the schema
+    cannot hold (I5), the phase 1-3 minor ones (the G-line ID counter not shared, missing config keys defaulting,
+    extra config validation, exceptional channels by RFC 1459 casefold, the users cache always reloading), the
+    orders RustWorld cannot reproduce (S15, S27), spent scores dropped (S17), `last_triggered_*` written off the task
+    (S23), sanitising by character (S25), the repeat tracking caps (S46), a lost timer's action dropped (S47), no
+    G-line without an address (S53), 400-byte line splits (S55, P53), padding by characters (P59), the spies'
+    scheduling at `Ready` and their personal-quit return (Y5, Y15), the `+i` grant (Y36) and the port-only handling of
+    refused joins, quits and introduces (Y39, Y43, Y45). No proposed deviation is open.
 - A **mismatch** blocks the phase.
 
 ## 2. Per phase: build, then an independent audit
