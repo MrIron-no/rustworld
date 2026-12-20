@@ -97,6 +97,59 @@ pub(crate) fn ready_check(
     None
 }
 
+/// How long a member may go without any hub link before [`link_check`] warns, and how often it warns again.
+pub(crate) const LINK_WAIT_NS: u64 = 30_000_000_000;
+/// See [`LINK_WAIT_NS`].
+pub(crate) const LINK_REWARN_NS: u64 = 300_000_000_000;
+
+/// State of [`link_check`].
+#[derive(Debug, Default)]
+pub(crate) struct LinkCheck {
+    unlinked_since_ns: Option<u64>,
+    warned_ns: Option<u64>,
+}
+
+/// A service member dials only the hubs the network config links it to (`[[link]]`) that have an address (in the
+/// config, a `[[member.peer]]`, or a seed that verified as that hub); with none it dials nobody, and with failing
+/// dials ircu3 logs only at debug. Either way nothing says the member is not linked. Warns once the member has had no
+/// hub link for [`LINK_WAIT_NS`], then every [`LINK_REWARN_NS`] while it still has none, naming the hubs it dials or
+/// saying that it has none to dial. A link resets it.
+pub(crate) fn link_check(st: &mut LinkCheck, core: &ServiceCore, now: Time) -> Option<String> {
+    if !core.linked_peers().is_empty() {
+        *st = LinkCheck::default();
+        return None;
+    }
+    let since = *st.unlinked_since_ns.get_or_insert(now.mono_ns);
+    if now.mono_ns.saturating_sub(since) < LINK_WAIT_NS {
+        return None;
+    }
+    if st
+        .warned_ns
+        .is_some_and(|w| now.mono_ns.saturating_sub(w) < LINK_REWARN_NS)
+    {
+        return None;
+    }
+    st.warned_ns = Some(now.mono_ns);
+    let secs = now.mono_ns.saturating_sub(since) / 1_000_000_000;
+    let dial = core.dial_peers();
+    Some(if dial.is_empty() {
+        format!(
+            "no hub link for {secs} s, and no hub to dial: the network config links this member (`[[link]]`) to no \
+             hub that has an address there, a [[member.peer]] or a verified seed"
+        )
+    } else {
+        let hubs: Vec<String> = dial
+            .iter()
+            .map(|(m, a)| format!("{} at {a}", m.name))
+            .collect();
+        format!(
+            "no hub link for {secs} s; dialling {}. Log `ircu3_service` at debug to see why the dials fail \
+             (TLS pin, address, firewall)",
+            hubs.join(", ")
+        )
+    })
+}
+
 /// Introduces `spec` with the session the core chose (`MeshCommand::NewSession`) through
 /// `submit(InjectOp::Introduce)`. ircu3's own `introduce` picks the session itself and drops the `RequestId`, so its
 /// outcome could not be correlated. The spec's ip (default `127.0.0.1`, as `introduce` fills it), account and `tls`

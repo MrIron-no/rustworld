@@ -92,7 +92,10 @@ that member.
 | `address` | string | Its mesh address, `host:port` |
 
 A service member dials its hubs and nobody dials it, so every hub the network config lists without an address needs
-a `[[member.peer]]` (or a seed that names it).
+a `[[member.peer]]` (or a seed that names it). It dials only the hubs the network config links it to (`[[link]]`
+between the hub and this member): with no such link it dials nobody. A member with no hub link for 30 s warns on
+`rustworld::mesh` (`no hub link for <n> s; dialling hub1 at …`, or `… and no hub to dial`), and again every 5 minutes
+while it still has none; why a dial fails (TLS pin, address, firewall) is logged by `ircu3_service` at debug.
 
 Validation: the core file checks the schema and that exactly one of the two ways is set, with its keys (the error
 names the key, such as `member.network_cache`). `check-config` also checks the form of `network_admin_key` and of

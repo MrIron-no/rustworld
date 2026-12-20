@@ -28,7 +28,9 @@ use crate::bounded::BoundedMap;
 use crate::dispatch::{Dispatched, Undispatched, dispatch};
 use crate::mapping::{inbound_kind, stealth_name};
 use crate::outbox;
-use crate::workarounds::{LinkChange, ReadyCheck, link_watch, ready_check, sender_identity};
+use crate::workarounds::{
+    LinkChange, LinkCheck, ReadyCheck, link_check, link_watch, ready_check, sender_identity,
+};
 
 mod asked;
 
@@ -108,6 +110,7 @@ pub(crate) struct Adapter {
     /// every tick until their deadline.
     pub(crate) held: VecDeque<Held>,
     ready_check: ReadyCheck,
+    link_check: LinkCheck,
     /// Every directed message the adapter answered `known: false` itself (tests only).
     #[cfg(test)]
     declined: Vec<(OriginId, RequestId)>,
@@ -141,6 +144,7 @@ impl Adapter {
         self.ahead.clear();
         self.flush_scheduled = false;
         self.ready_check = ReadyCheck::default();
+        self.link_check = LinkCheck::default();
     }
 
     /// This adapter belongs to a member restored from a freeze in a new backend (see [`Adapter::resumed`] for the
@@ -182,6 +186,7 @@ impl Adapter {
             asked: asked::Asked::default(),
             held: VecDeque::new(),
             ready_check: ReadyCheck::default(),
+            link_check: LinkCheck::default(),
             #[cfg(test)]
             declined: Vec::new(),
         }
@@ -767,6 +772,9 @@ impl Member {
         ) {
             self.emit(MeshUpdate::Warning(w.to_string()));
         }
+        if let Some(w) = link_check(&mut self.st.link_check, &self.core, now) {
+            self.emit(MeshUpdate::Warning(w));
+        }
     }
 }
 
@@ -783,6 +791,11 @@ mod tests {
     use super::*;
 
     fn member() -> (Member, mpsc::Receiver<MeshUpdate>) {
+        member_with(true)
+    }
+
+    /// The test member, linked to hub `h1` in the network config or (`linked` false) to no hub.
+    fn member_with(linked: bool) -> (Member, mpsc::Receiver<MeshUpdate>) {
         let net = NetworkConfig {
             name: "testnet".into(),
             casemapping: "rfc1459".into(),
@@ -808,10 +821,14 @@ mod tests {
                     client_address: None,
                 },
             ],
-            links: vec![LinkSpec {
-                a: "x".into(),
-                b: "h1".into(),
-            }],
+            links: if linked {
+                vec![LinkSpec {
+                    a: "x".into(),
+                    b: "h1".into(),
+                }]
+            } else {
+                Vec::new()
+            },
         };
         let node = NodeConfig::with_defaults("x", IrcServerId(9), net);
         let now = Time {
@@ -1525,5 +1542,51 @@ mod tests {
             },
         );
         assert!(drain(&mut rx).is_empty());
+    }
+
+    /// A member with no hub link warns after 30 s, naming the hub it dials, and again only every 5 minutes.
+    #[test]
+    fn no_hub_link_warns_naming_the_hubs_dialled() {
+        let (mut m, mut rx) = member();
+        let warnings = |rx: &mut mpsc::Receiver<MeshUpdate>| -> Vec<String> {
+            drain(rx)
+                .into_iter()
+                .filter_map(|u| match u {
+                    MeshUpdate::Warning(w) if w.starts_with("no hub link") => Some(w),
+                    _ => None,
+                })
+                .collect()
+        };
+        m.tick(at_ms(0));
+        m.tick(at_ms(29_999));
+        assert!(warnings(&mut rx).is_empty());
+        m.tick(at_ms(30_000));
+        let w = warnings(&mut rx);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("dialling h1 at h1:7000"), "{w:?}");
+        m.tick(at_ms(60_000));
+        assert!(warnings(&mut rx).is_empty(), "not again within 5 minutes");
+        m.tick(at_ms(330_000));
+        assert_eq!(warnings(&mut rx).len(), 1);
+    }
+
+    /// A member the network config links to no hub says it has none to dial.
+    #[test]
+    fn no_link_in_the_config_says_there_is_no_hub_to_dial() {
+        let (mut m, mut rx) = member_with(false);
+        m.tick(at_ms(0));
+        m.tick(at_ms(30_000));
+        let w: Vec<String> = drain(&mut rx)
+            .into_iter()
+            .filter_map(|u| match u {
+                MeshUpdate::Warning(w) if w.starts_with("no hub link") => Some(w),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].contains("no hub to dial") && w[0].contains("[[link]]"),
+            "{w:?}"
+        );
     }
 }
