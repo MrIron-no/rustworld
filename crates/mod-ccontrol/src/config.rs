@@ -229,9 +229,9 @@ impl Config {
         let raw: RawConfig = table
             .clone()
             .try_into()
-            // The full message names the offending key on a line of its own (`in `key``); keep it on one line.
+            // The key and the expected type, never the value, which may be a secret in the wrong key.
             .map_err(|e: toml::de::Error| {
-                ModuleError::Config(e.to_string().trim_end().replace('\n', " "))
+                ModuleError::Config(rustworld_core::config::toml_error_message(&e))
             })?;
         if !valid_nick(&raw.nick) {
             return Err(invalid("nick", format!("not a valid nick: {:?}", raw.nick)));

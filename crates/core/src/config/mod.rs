@@ -7,12 +7,14 @@
 
 mod member;
 mod module;
+mod redact;
 
 pub use member::{Backend, MemberConfig, PeerConfig, SeedConfig};
 pub use module::{
     DEFAULT_INBOX, DEFAULT_LOG_CHANNEL_LEVEL, ModuleDatabase, ModuleEntry, ModuleLog,
     ModuleSettings, RESERVED_TABLE, irc_sink_via_warnings, load_module, log_sink_warnings,
 };
+pub use redact::toml_error_message;
 
 use module::{INBOX_RANGE, module_path, old_key_warnings};
 
@@ -273,14 +275,14 @@ pub fn load(path: &Path) -> Result<LoadedConfig, ConfigError> {
 
 /// A [`ConfigError::Parse`] built from the toml error's message and position only. The toml error's `Display`
 /// quotes the offending source line, which may hold a secret (a database URL password, a token hash), so it is
-/// never used.
+/// never used; nor is a value the message quotes ([`toml_error_message`]).
 pub fn parse_error(path: &Path, text: &str, e: &toml::de::Error) -> ConfigError {
     let message = match e.span() {
         Some(span) => {
             let (line, column) = line_column(text, span.start);
-            format!("line {line}, column {column}: {}", e.message())
+            format!("line {line}, column {column}: {}", toml_error_message(e))
         }
-        None => e.message().to_string(),
+        None => toml_error_message(e),
     };
     ConfigError::Parse {
         path: path.to_path_buf(),

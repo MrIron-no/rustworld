@@ -123,10 +123,9 @@ fn default_umodes() -> String {
 impl Config {
     /// Parses and validates a config table.
     pub fn parse(table: &toml::Table) -> Result<Config, ModuleError> {
-        let cfg: Config = table
-            .clone()
-            .try_into()
-            .map_err(|e: toml::de::Error| ModuleError::Config(e.message().to_owned()))?;
+        let cfg: Config = table.clone().try_into().map_err(|e: toml::de::Error| {
+            ModuleError::Config(rustworld_core::config::toml_error_message(&e))
+        })?;
         if cfg.presence == PresenceKind::Pseudo && cfg.nick.as_deref().is_none_or(str::is_empty) {
             return Err(ModuleError::Config(
                 "nick: required when presence = \"pseudo\"".to_owned(),

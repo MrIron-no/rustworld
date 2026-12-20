@@ -30,6 +30,9 @@ General rules:
 
 - **Unknown keys are errors** in the core file (every table), in `[logging]`, in the `[core]` table of every module
   file, and in the module files of `mod.debug`, `mod.s3test` and `mod.ccontrol`. The error names the line and column, never the offending text, since that could be a secret.
+- **A value of the wrong type** is an error that names the key and the type expected, never the value: a database URL
+  put in `max_connections` reads `database.main.max_connections: invalid type: a string, expected u32`. The same
+  holds for an unknown choice (``unknown variant, expected `read` or `write` ``), in the core file and in module files.
 - Relative paths: module `config` paths resolve against the directory of `rustworld.toml`. The `[member]` paths
   (`cert`, `key`, `network_config`, `network_cache`) are also resolved against that directory by the ircu3 backend. `[api]` TLS paths
   are used as written (relative to the working directory), so use absolute paths for them; `[upgrade] binary` must be

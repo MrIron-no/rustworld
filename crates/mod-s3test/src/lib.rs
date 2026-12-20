@@ -59,10 +59,9 @@ fn default_stealth_names() -> Vec<String> {
 impl Config {
     /// Parses and validates a config table.
     pub fn parse(table: &toml::Table) -> Result<Config, ModuleError> {
-        table
-            .clone()
-            .try_into()
-            .map_err(|e: toml::de::Error| ModuleError::Config(e.message().to_owned()))
+        table.clone().try_into().map_err(|e: toml::de::Error| {
+            ModuleError::Config(rustworld_core::config::toml_error_message(&e))
+        })
     }
 
     /// The gate built from `permit_user`.

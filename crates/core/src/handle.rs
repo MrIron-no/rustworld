@@ -467,7 +467,7 @@ impl CoreHandle {
 fn parse_log_config(raw: &toml::Table) -> Result<LogConfig, CoreError> {
     toml::Value::Table(raw.clone())
         .try_into()
-        .map_err(|e: toml::de::Error| CoreError::Log(e.message().to_string()))
+        .map_err(|e: toml::de::Error| CoreError::Log(crate::config::toml_error_message(&e)))
 }
 
 /// Awaits a module's `reload_config` result (on the caller's task, never the actor's).

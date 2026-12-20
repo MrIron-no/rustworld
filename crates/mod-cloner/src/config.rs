@@ -199,7 +199,7 @@ impl Config {
         let raw: Raw = table
             .clone()
             .try_into()
-            .map_err(|e: toml::de::Error| err(e.message().to_owned()))?;
+            .map_err(|e: toml::de::Error| err(rustworld_core::config::toml_error_message(&e)))?;
         for (key, value) in [
             ("fakeservername", &raw.fakeservername),
             ("fakeserverdescription", &raw.fakeserverdescription),

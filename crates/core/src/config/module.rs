@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use rustworld_log::config::RateConfig;
 use serde::Deserialize;
 
-use super::{ConfigError, DatabaseConfig, invalid, parse_error, read};
+use super::{ConfigError, DatabaseConfig, invalid, parse_error, read, toml_error_message};
 
 /// The reserved table of a module's file that holds the settings the core handles. It is removed from the table the
 /// module gets.
@@ -214,11 +214,11 @@ fn parse_settings(
     raw: toml::Table,
     shared: &BTreeMap<String, DatabaseConfig>,
 ) -> Result<ModuleSettings, ConfigError> {
-    // The toml error's message only: never its `Display`, which may quote config text.
+    // Never the toml error's `Display` or a value its message quotes: see `toml_error_message`.
     let raw: RawSettings = toml::Value::Table(raw)
         .try_into()
         .map_err(|e: toml::de::Error| {
-            invalid(path, RESERVED_TABLE.to_owned(), e.message().to_owned())
+            invalid(path, RESERVED_TABLE.to_owned(), toml_error_message(&e))
         })?;
     if let Some(inbox) = raw.inbox
         && !INBOX_RANGE.contains(&inbox)
@@ -250,7 +250,7 @@ fn parse_settings(
         }
         Some(value @ toml::Value::Table(_)) => {
             let cfg: DatabaseConfig = value.try_into().map_err(|e: toml::de::Error| {
-                invalid(path, "core.database".to_owned(), e.message().to_owned())
+                invalid(path, "core.database".to_owned(), toml_error_message(&e))
             })?;
             if shared.contains_key(&entry.instance) {
                 return Err(invalid(

@@ -41,10 +41,16 @@ const ALLOW_FAKE_ENV: &str = "RUSTWORLD_ALLOW_FAKE";
 
 /// Parses and validates the raw `[logging]` table.
 pub fn parse_log_config(raw: &toml::Table) -> anyhow::Result<LogConfig> {
-    // The toml error's message only: never its `Display`, which may quote config source text.
-    let cfg: LogConfig = toml::Value::Table(raw.clone())
-        .try_into()
-        .map_err(|e: toml::de::Error| anyhow::anyhow!("[logging]: {}", e.message()))?;
+    // Never the toml error's `Display`, which may quote config source text, nor a value its message quotes.
+    let cfg: LogConfig =
+        toml::Value::Table(raw.clone())
+            .try_into()
+            .map_err(|e: toml::de::Error| {
+                anyhow::anyhow!(
+                    "[logging]: {}",
+                    rustworld_core::config::toml_error_message(&e)
+                )
+            })?;
     cfg.validate().context("[logging]")?;
     Ok(cfg)
 }
