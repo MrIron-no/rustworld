@@ -26,7 +26,7 @@ are errors. Only `permit_user` and `allow_opers` change on `reload-config`; the 
 | `umodes` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
 | `permit_user` | none | Accounts allowed to use the module, compared case-insensitively |
 | `allow_opers` | `true` | Whether IRC operators may use it too |
-| `fakehost` | required | Hosts the clones take, at least one, each a valid hostname or IP address. A host that is an IP address is also the clone's address; with a name the clone gets a random IPv4 address, as in GNUWorld, so the clones of one load do not all count against one address in connection limits. The random addresses are drawn from 198.18.0.0/15, the benchmarking range (RFC 2544), so clones never share a limit group with real users and a G-line on their addresses hits no real range |
+| `fakehost` | required | Hosts the clones take, at least one, each a valid hostname or IP address. A host that is an IP address is also the clone's address; with a name the clone gets a random IPv4 address, as in GNUWorld, so the clones of one load do not all count against one address in connection limits. The random addresses are drawn from 198.18.0.0/15, the benchmarking range (RFC 2544), 131 072 addresses, so clones never share a limit group with real users and a G-line on their addresses hits no real range |
 | `fakeuser` | required | Idents the clones take, at least one |
 | `fakeaccount` | required | Accounts `-r` logs clones in to, at least one, each at most 12 characters ircu3 accepts. None may be in `permit_user` |
 | `clonedescription` | `This is a clone, this is only a clone...` | The clones' real name |
