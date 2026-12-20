@@ -452,7 +452,8 @@ Which texts are checked: channel PRIVMSGs, NOTICEs and CTCPs (CTCP by its `\1` f
 is on (a `joinasservice` monitored channel, which it joins, opped, once it is in its console) or a spy is on, counted
 once for the channel's primary spy; PRIVMSGs, NOTICEs and CTCPs to the pseudo-user from users who are not IRC
 operators, and to a spy from anyone (a spy reads no command and answers no CTCP); PART reasons; QUIT reasons, for
-each monitored channel the user was in. A spy's own quit is not checked. A rule fires only for a text in a monitored
+each monitored channel the user was in. A spy's own quit is not checked (GNUWorld's spy has no channels left by
+then). A rule fires only for a text in a monitored
 channel, or a private one.
 
 Every fire logs one line to the console, as the pseudo-user (or as the spy that saw it, when it is in the console and
@@ -491,7 +492,8 @@ pool, so the spam engine sees the monitored channels the pseudo-user is not on. 
   (`[SpyClient] <spy> was kicked from <channel> by <nick> (<reason>).`); two kicks in 24 hours stop the channel until
   the instance is loaded again;
 - each spy quits with a random reason after a random time in `[spy_client_quit_min, spy_client_quit_max]` and comes
-  back; one killed, G-lined or split off is replaced in its channels and introduced again;
+  back; one killed, G-lined or split off is replaced in its channels and introduced again, after 10 seconds, doubled
+  for each repeat within five minutes up to five minutes;
 - a spy disabled or deleted parts and quits (`Spy client disabled`); REHASH introduces new ones and detaches those
   gone; at shutdown every spy quits with a random reason.
 
@@ -544,7 +546,8 @@ GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`sav
   report its channels again), the G-line queue and the recently G-lined IPs, the spam engine's scores, repeat
   tracking and delayed actions (each runs when it is due, from the first event after the upgrade), and the spy
   clients' bookkeeping: which pool user is which spy, the channels each covers as primary or second, cooldowns, kick
-  windows and stopped channels, pending joins and personal quits;
+  windows and stopped channels, pending joins and personal quits, the joins awaiting the members' confirmation, the
+  quits to ask again, and each spy's return backoff;
 - **the spies stay on the network**: the core carries them and announces them after the first `Ready`; the module
   keeps each (no quit, no new introduce), replaces one that left meanwhile, introduces again one that was still on
   its way, quits again one whose quit was asked before the upgrade, and detaches one deleted or disabled meanwhile;
@@ -668,8 +671,6 @@ GNUWorld bugs that are fixed:
   (GNUWorld changed its object first), and a negative value is held as none in memory as in the database.
 - **A spy join of a channel that does not exist** recorded the spy as its primary in GNUWorld, so the retry never
   came; here nothing is recorded and the retry joins it once it exists.
-- **Spies' quit reasons** were meant to be left unchecked by GNUWorld, but its check ran after the spy was retired, so
-  they were scored; here they are not.
 
 ## Differences from GNUWorld
 
@@ -733,11 +734,17 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
 - Padding is by characters, not bytes, so non-ASCII names line up differently (P59).
 - The fixes above to SPAM DEL, refused writes and negative values (P13, P15a, P23, P36, P48, P63), the spy join of a
-  missing channel (Y12) and spies' quit reasons (Y29, S43).
-- A spy's account ID is not sent at introduce (the core's user spec carries the account name; ircu3 sets the ID), and
-  an unparseable IP introduces it with no address rather than 0.0.0.0 (Y3).
+  missing channel (Y12).
+- A spy's account ID is not sent at introduce (the core's user spec carries the account name; ircu3 sets the ID)
+  (Y3).
 - At `Ready` the spies' channels are scheduled once every spy has landed or been refused (GNUWorld's introduce is
-  synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15).
+  synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15); a spy that left unasked
+  (killed, G-lined) comes back after 10 seconds, doubled for each repeat within five minutes, at most five minutes, so
+  a spy killed on sight does not loop (Y16, Y44).
+- Port-only handling of what GNUWorld's synchronous acts cannot meet: a refused spy join is dropped and a spy not
+  among a channel's members a minute after it was put there is dropped (the retry joins again); a refused quit is
+  asked again; no room in the grant or an invalid spy is said in the console; a user landed under a tag the module
+  dropped is quit (Y39, Y43, Y45).
 - The minute sweeps do nothing while the link is down (Y19).
 - On unload or reload the spies quit with the core's `module unloaded`, not a random reason (Y20).
 - The grant allows the spies `+i` only; a spy stored with other modes is refused by the network (Y36).

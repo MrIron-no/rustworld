@@ -160,6 +160,34 @@ seconds for `WHO rw-milestone-clone r` to find none and fails the check `no clon
 every count after it would be off; this run's `Cloner` cannot remove them (`QUITALL` quits only its own clones). Should
 it fail, wait for the earlier daemon to be gone, or restart the network.
 
+**The mod.dronescan stage.** It runs when `RUSTWORLD_MILESTONE_PG` is set (the module keeps its schema `dronescan`
+there; the test drops that schema before the daemon starts, so use a throwaway database) and the grant has the scopes
+`pseudo`, `channel.burst` and `gline`, a literal `*` among its `nicks` (the spy client's nick), the user modes `dik`,
+and room for 3 more pseudo-users (`rwscan`, one spy client and one for a spy coming back) besides the other modules':
+26 with mod.cloner, 28 with mod.ccontrol as well, so `IRCU3_SERVICE_MAX_PSEUDO_USERS=32` covers it. Otherwise the
+`#@dronescan:begin` to `#@dronescan:end` blocks of `tests/milestone/rustworld.toml` are dropped and the reason is
+printed. `alice` (account ID 1, the module's `bootstrap_user`) opers with `OPER admin admin-secret`, asks STATUS and
+joins the open console channel `#rw-ds-console`; she must be an IRC operator, since the module answers no one else.
+With the mod.cloner stage's 20 clones on `#rw-clones`, RESET must report that channel (`vote_cutoff = 10` in
+`tests/milestone/modules/dronescan.toml`: the clones' shared real name fails COMMONREAL). The stage then adds spam
+rules, a `GATEWAYIP *` exclusion (so a spam G-line is `user@ip` and spares the other test clients on the same address),
+a spy client and a monitored channel `#rwds<run>` that `bob` and a client logged in as `carol` are on: the spy must join
+within 90 seconds (the minute's retry), its `[S]` line must name it when bob says the report-only rule's text, and the
+GLINE rule's text must take the carol client off the network (bob sees its QUIT; the G-line lasts 60 seconds). After
+the hot upgrade bob must have seen no QUIT of the spy, the spy must still report, STATUS's uptime must have gone on,
+and the spy client is then deleted. A grant for every stage:
+
+```sh
+IRCU3_SERVICE=x.testnet \
+IRCU3_SERVICE_SCOPES=pseudo,server.notice,wallops,channel.mode,channel.opmode,channel.clearmode,channel.kick,channel.topic,channel.invite,channel.burst,channel.join,gline,jupe,broadcast,query.answer,user.opmode,user.kill,account.set \
+IRCU3_SERVICE_UMODES=dikowx \
+IRCU3_SERVICE_OPER_CLASS=oper,admin,helper \
+IRCU3_SERVICE_CHECKS=dronecheck \
+IRCU3_SERVICE_MAX_PSEUDO_USERS=32 \
+IRCU3_NETSPLIT_DELAY_MS=0 \
+just irc-up
+```
+
 Channel members see server-sourced modes from the network's hidden server name (`*.testnet`), not `x.testnet`, as
 with IRCu's server name hiding. WALLOPS reaches only operators with `+w`; the test makes `carol` one and prints
 whether it arrived, without failing on it. The daemon's log is left in a temporary directory, printed at the end.
