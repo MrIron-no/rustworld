@@ -494,6 +494,12 @@ What moved in the service API and the replicated state between the two pins, and
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
 
+## Changes from ircu3 `f160a98d` to `2b1e41e1`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| A damped heal hold keeps running while the split side only shrinks, so a short cut no longer restarts the hold and a heal comes at most the hold plus a few seconds after the cut ends. No encoding or rules change | None in the adapter; the servers' builds carry the fix | |
+
 ## Changes from ircu3 `c5f90204` to `f160a98d`
 
 | ircu3 change | Effect on RustWorld | Code |
