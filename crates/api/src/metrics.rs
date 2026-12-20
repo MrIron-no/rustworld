@@ -54,13 +54,19 @@ pub struct MetricsLimits {
     pub cache_ttl: Duration,
     /// Connections open at once; one more is closed as soon as it is accepted.
     pub max_connections: usize,
-    /// How long a connection (HTTP/1.1 or HTTP/2) may go without a request in flight before it is closed.
+    /// Connections open at once from one address; one more is closed as soon as it is accepted.
+    pub max_connections_per_ip: usize,
+    /// How long a connection may go without its first request before it is closed.
+    pub first_request_timeout: Duration,
+    /// How long a connection (HTTP/1.1 or HTTP/2) may go without progress (a request starting or ending, a response
+    /// body frame taken) before it is closed, unless a scrape is being rendered.
     pub idle_timeout: Duration,
 }
 
 impl Default for MetricsLimits {
     /// 8 requests at once, 10 s per request (Prometheus' default scrape timeout), 5 s for the headers, a body reused
-    /// for 1 s, 256 connections open at once, each closed after 30 s without a request.
+    /// for 1 s, 256 connections open at once (32 from one address), each closed after 10 s without a first request or
+    /// 30 s without progress.
     fn default() -> MetricsLimits {
         MetricsLimits {
             max_concurrent: 8,
@@ -68,6 +74,8 @@ impl Default for MetricsLimits {
             header_read_timeout: Duration::from_secs(5),
             cache_ttl: Duration::from_secs(1),
             max_connections: 256,
+            max_connections_per_ip: 32,
+            first_request_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(30),
         }
     }
@@ -169,6 +177,10 @@ impl MetricsServer {
             |stream| std::future::ready(Ok(stream)),
             ServeLimits {
                 max_connections: limits.max_connections,
+                max_connections_per_ip: limits.max_connections_per_ip,
+                // Plain HTTP: no handshake to wait for.
+                handshake_timeout: Duration::from_secs(10),
+                first_request_timeout: limits.first_request_timeout,
                 idle_timeout: limits.idle_timeout,
                 header_read_timeout: Some(limits.header_read_timeout),
                 grace: SHUTDOWN_GRACE,

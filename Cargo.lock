@@ -2343,6 +2343,7 @@ dependencies = [
  "argon2",
  "axum",
  "blake3",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",

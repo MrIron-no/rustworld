@@ -233,9 +233,11 @@ the clear. The TLS files are read at start only.
 
 **TLS versions.** The API accepts TLS 1.3 only, like the mesh links; a TLS 1.2 client fails the handshake.
 
-**HTTPS connections.** Over TLS the API keeps at most 256 connections open (one more is closed at once) and closes a
-connection without a request in flight for 30 s (a handshake must finish within that too). On shutdown it stops
-accepting and gives requests in flight 5 s.
+**HTTPS connections.** Over TLS the API keeps at most 256 connections open, and 32 from one address (one more is
+closed at once). The TLS handshake must finish within 10 s and the first request follow within 10 s. A connection that
+makes no progress for 30 s (no request starting or ending, no part of a response taken), while no request is being
+handled, is asked to close and dropped 5 s later. An HTTP/2 connection has at most 32 streams open. On shutdown the
+API stops accepting and gives requests in flight 5 s.
 
 `[[api.token]]`:
 

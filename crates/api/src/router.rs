@@ -74,10 +74,14 @@ pub struct TlsPaths {
 /// Over TLS, how long in-flight requests may still run after the shutdown signal before their connections are closed.
 pub const TLS_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-/// The TLS listener's connection bounds: 256 connections open at once, each closed after 30 s without a request in
-/// flight (a handshake included), and [`TLS_SHUTDOWN_GRACE`] once shutdown fires.
+/// The TLS listener's connection bounds: 256 connections open at once (32 from one address), 10 s for the
+/// handshake and 10 s more for the first request, each closed after 30 s without progress, and
+/// [`TLS_SHUTDOWN_GRACE`] once shutdown fires or a connection is asked to close.
 const TLS_LIMITS: ServeLimits = ServeLimits {
     max_connections: 256,
+    max_connections_per_ip: 32,
+    handshake_timeout: Duration::from_secs(10),
+    first_request_timeout: Duration::from_secs(10),
     idle_timeout: Duration::from_secs(30),
     header_read_timeout: None,
     grace: TLS_SHUTDOWN_GRACE,
