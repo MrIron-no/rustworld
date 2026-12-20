@@ -1,8 +1,9 @@
 //! The shared audit log: queueing, sanitising, the batched writer and `recent`.
 //!
 //! Tests that need PostgreSQL read `RUSTWORLD_TEST_PG` (for example `postgres://rw:rw@127.0.0.1:55432/rw`) and are
-//! skipped with a printed notice when it is unset. Each runs in a fresh database, because the audit schema name is
-//! fixed.
+//! skipped with a printed notice when it is unset. Each runs in a fresh database of its own ([`TempDb`]), because
+//! the audit schema name is fixed: its name is random, so suites running at once (or a pid an earlier run left a
+//! database under) never collide, and it is dropped when the test ends.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -27,13 +28,43 @@ fn pg_url(test: &str) -> Option<String> {
     }
 }
 
+/// A name no other test, process or earlier run picks: the pid, a counter and 64 random bits.
 fn unique(prefix: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
     static COUNTER: AtomicU32 = AtomicU32::new(0);
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    // `RandomState` is seeded from the OS's randomness.
+    let mut h = std::hash::RandomState::new().build_hasher();
+    h.write_u32(n);
+    format!("{prefix}_{}_{n}_{:016x}", std::process::id(), h.finish())
+}
+
+/// A database of one test, dropped (its connections closed by force) when the test ends, passed or failed.
+struct TempDb {
+    admin_url: String,
+    name: String,
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        let (admin, name) = (self.admin_url.clone(), self.name.clone());
+        // A fresh thread with its own runtime: `drop` may run while the test's runtime is shutting down.
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                use sqlx::Connection;
+                if let Ok(mut conn) = sqlx::PgConnection::connect(&admin).await {
+                    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+                        .execute(&mut conn)
+                        .await;
+                }
+            });
+        })
+        .join();
+    }
 }
 
 fn pool(url: &str) -> (DbRegistry, sqlx::PgPool) {
@@ -52,8 +83,8 @@ fn pool(url: &str) -> (DbRegistry, sqlx::PgPool) {
     (reg, pool)
 }
 
-/// A pool on a fresh, empty database.
-async fn fresh_db(url: &str) -> (DbRegistry, sqlx::PgPool) {
+/// A pool on a fresh, empty database, and the guard that drops it.
+async fn fresh_db(url: &str) -> (TempDb, DbRegistry, sqlx::PgPool) {
     let (_admin_reg, admin) = pool(url);
     let name = unique("rw_audit");
     sqlx::query(&format!("CREATE DATABASE {name}"))
@@ -61,7 +92,12 @@ async fn fresh_db(url: &str) -> (DbRegistry, sqlx::PgPool) {
         .await
         .unwrap();
     let base = url.rsplit_once('/').unwrap().0;
-    pool(&format!("{base}/{name}"))
+    let db = TempDb {
+        admin_url: url.to_owned(),
+        name: name.clone(),
+    };
+    let (reg, pool) = pool(&format!("{base}/{name}"));
+    (db, reg, pool)
 }
 
 fn rec(command: &str, args: &str) -> AuditRecord {
@@ -158,7 +194,7 @@ async fn migrations_are_embedded() {
     let Some(url) = pg_url("migrations_are_embedded") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     let elsewhere = std::env::temp_dir().join(unique("rw-audit-cwd"));
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::env::set_current_dir(&elsewhere).unwrap();
@@ -177,7 +213,7 @@ async fn records_round_trip_newest_first_own_instance_only() {
     let Some(url) = pg_url("records_round_trip_newest_first_own_instance_only") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     let log = AuditLog::new(pool.clone());
     let writer = log.spawn_writer();
@@ -225,7 +261,7 @@ async fn recent_caps_the_limit_at_100() {
     let Some(url) = pg_url("recent_caps_the_limit_at_100") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     let log = AuditLog::new(pool.clone());
     let writer = log.spawn_writer();
@@ -250,7 +286,7 @@ async fn since_lists_the_oldest_records_from_a_time_on() {
     let Some(url) = pg_url("since_lists_the_oldest_records_from_a_time_on") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     let log = AuditLog::new(pool.clone());
     let writer = log.spawn_writer();
@@ -300,7 +336,7 @@ async fn failed_writes_are_retried_keeping_the_newest() {
     let Some(url) = pg_url("failed_writes_are_retried_keeping_the_newest") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     let log = AuditLog::new(pool.clone());
     let writer = log.spawn_writer();
     for i in 0..QUEUE_CAP + 25 {
@@ -345,6 +381,10 @@ async fn migration_is_retried_until_the_database_appears() {
         return;
     };
     let name = unique("rw_audit_late");
+    let _db = TempDb {
+        admin_url: url.clone(),
+        name: name.clone(),
+    };
     let base = url.rsplit_once('/').unwrap().0;
     let (_reg, pool) = pool(&format!("{base}/{name}"));
     let (log, writer) = AuditLog::start(pool.clone());
@@ -377,7 +417,7 @@ async fn permanent_migration_error_disables_writes() {
     let Some(url) = pg_url("permanent_migration_error_disables_writes") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     sqlx::query("UPDATE rustworld_audit._sqlx_migrations SET checksum = '\\x00'")
         .execute(&pool)
@@ -401,7 +441,7 @@ async fn a_poison_batch_is_dropped_after_repeated_errors() {
     let Some(url) = pg_url("a_poison_batch_is_dropped_after_repeated_errors") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     sqlx::query(
         "CREATE FUNCTION rustworld_audit.reject_poison() RETURNS trigger LANGUAGE plpgsql AS $$ \
@@ -441,7 +481,7 @@ async fn dropping_the_writer_handle_flushes_and_ends() {
     let Some(url) = pg_url("dropping_the_writer_handle_flushes_and_ends") else {
         return;
     };
-    let (_reg, pool) = fresh_db(&url).await;
+    let (_db, _reg, pool) = fresh_db(&url).await;
     audit::migrate(&pool).await.unwrap();
     let log = AuditLog::new(pool.clone());
     let writer = log.spawn_writer();
@@ -460,7 +500,7 @@ async fn a_role_with_only_insert_and_select_writes_and_reads_but_cannot_alter() 
     else {
         return;
     };
-    let (_reg, owner) = fresh_db(&url).await;
+    let (_db, _reg, owner) = fresh_db(&url).await;
     audit::migrate(&owner).await.unwrap();
     let role = unique("rw_audit_writer");
     // The statements of docs/audit.md, "A dedicated audit role".
