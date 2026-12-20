@@ -288,7 +288,7 @@ impl Spies {
 
     /// The network no longer has the spy `session` (`PoolEvent::Gone`): a quit the module asked for ends there (a
     /// personal quit's spy comes back); any other leaving (a kill, a G-line, a collision, a split) retires the spy
-    /// and introduces it again after [`Spies::return_delay`] (GNUWorld's `OnKill` and `OnQuit`, `dronescan.cc`
+    /// and introduces it again after a backoff ([`RETURN_FIRST`] seconds, doubled per repeat) (GNUWorld's `OnKill` and `OnQuit`, `dronescan.cc`
     /// 508-518, introduce it on the next tick).
     ///
     /// The core reports a user's quit before its `Gone`, so the quit was seen while the spy was still owned; a spy
