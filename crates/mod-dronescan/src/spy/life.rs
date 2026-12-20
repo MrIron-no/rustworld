@@ -17,6 +17,7 @@
 //!
 //! [`GoneReason`]: rustworld_core::GoneReason
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use rustworld_core::{SpawnError, UserSpec};
@@ -151,7 +152,9 @@ impl Spies {
     /// they have all landed or been refused.
     ///
     /// A spy carried over a hot upgrade that is no longer in the table, or disabled, is detached first, as REHASH's
-    /// resync would (without a carried spy the list is empty).
+    /// resync would, and a carried channel no longer watched by a spy (deleted, disabled or made `joinasservice`
+    /// meanwhile) is left: its spies part and its pending joins are cancelled. Without a handover both lists are
+    /// empty.
     pub fn ready(&mut self, w: &World<'_>) {
         let stale: Vec<i32> = self
             .live
@@ -164,6 +167,24 @@ impl Spies {
             self.console(format!(
                 "[SpyClient] Detached spy client id {id} (removed or disabled in DB)."
             ));
+        }
+        let unwatched: BTreeSet<String> = self
+            .active
+            .keys()
+            .chain(self.second.keys())
+            .chain(self.joins.iter().map(|j| &j.channel))
+            .filter(|k| {
+                !w.monitored
+                    .get(*k)
+                    .is_some_and(|c| c.enabled && !c.joinasservice)
+            })
+            .cloned()
+            .collect();
+        for key in unwatched {
+            if let Some(id) = self.second.get(&key).copied() {
+                self.part(w, id, &key);
+            }
+            self.stop_watching(w, &key);
         }
         self.introduce_all(w);
         self.burst_pending = true;
@@ -261,14 +282,23 @@ impl Spies {
     /// times), anything else is logged.
     ///
     /// A spy still on its way at a hot upgrade comes back refused with the core's [`HOT_UPGRADE`]: it is asked again
-    /// as it was.
+    /// under its own nick. One that had been given a session may still be in the state (the core quits it just before
+    /// the `Ready`): while its nick is taken it waits [`RETURN_FIRST`] seconds for it to leave, then is asked again
+    /// (with a suffix only if the nick is taken still).
     pub fn refused(&mut self, w: &World<'_>, tag: u64, reason: &str) {
         let Some(s) = self.spawning.remove(&tag) else {
             return;
         };
         let spy = w.spy(s.id).cloned();
         match spy {
-            Some(spy) if reason == HOT_UPGRADE => self.introduce(w, &spy, false, s.refusals),
+            Some(spy) if reason == HOT_UPGRADE => {
+                if self.nick_taken(w, &spy.nick) {
+                    let due = w.now_ms.saturating_add(RETURN_FIRST.saturating_mul(1000));
+                    self.returns.insert(spy.id, due);
+                } else {
+                    self.introduce(w, &spy, false, s.refusals);
+                }
+            }
             Some(spy) if reason.contains("nick") && s.refusals < NICK_REFUSALS => {
                 self.introduce(w, &spy, true, s.refusals + 1);
             }

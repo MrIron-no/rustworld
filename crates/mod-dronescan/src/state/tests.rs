@@ -175,3 +175,68 @@ async fn a_due_action_runs_at_the_first_event() {
         .collect();
     assert_eq!(masks, ["*@10.0.0.7"]);
 }
+
+/// The saved spam state is bounded: the texts expiring last and the most recently scored buckets, each with its newest
+/// occurrences, within the save's caps; the repeat participants follow what is kept.
+#[test]
+fn the_saved_spam_state_is_bounded() {
+    let mut entries = Vec::new();
+    for n in 0..15_i64 {
+        let mut entry = RepeatEntry::default();
+        for k in 0..10_000_i64 {
+            entry.push(Occurrence {
+                ts: n * 100_000 + k,
+                actor: actor(u128::try_from(k % 3).unwrap(), "10.0.0.7"),
+            });
+        }
+        entry.expires_at = n;
+        entries.push((format!("text{n}"), entry));
+    }
+    let kept = bound_repeats(entries);
+    let total: usize = kept.iter().map(|(_, e)| e.occurrences.len()).sum();
+    assert_eq!(total, SAVE_MAX_OCCURRENCES);
+    assert_eq!(kept[0].0, "text14", "the texts expiring last first");
+    for (_, e) in &kept {
+        let counted: usize = e.participants.values().map(|(n, _)| n).sum();
+        assert_eq!(counted, e.occurrences.len());
+    }
+    let mut scores = crate::spam::score::Scores::new();
+    for n in 0..(SAVE_MAX_SCORES + 10) {
+        let mut score = Score::default();
+        score
+            .occurrences
+            .extend([i64::try_from(n).unwrap(), i64::try_from(n).unwrap() + 1]);
+        scores
+            .entry(format!("1.#c.{n}"))
+            .or_default()
+            .insert(1, score);
+    }
+    let kept = bound_scores(scores);
+    let buckets: usize = kept.values().map(|r| r.len()).sum();
+    assert_eq!(buckets, SAVE_MAX_SCORES);
+    assert!(!kept.contains_key("1.#c.0"), "the oldest bucket goes");
+    let occurrences: usize = kept
+        .values()
+        .flat_map(|r| r.values())
+        .map(|s| s.occurrences.len())
+        .sum();
+    assert_eq!(occurrences, SAVE_MAX_OCCURRENCES);
+}
+
+/// The gauges show what the handover brought once `init` has registered them.
+#[tokio::test]
+async fn the_gauges_show_the_handed_over_state() {
+    let (mut m, ctx, ..) = module("");
+    busy(&mut m);
+    let after = upgraded(&m, "");
+    after.set_gauges(&ctx);
+    let gauge = |(family, help, labels): crate::metrics::Family| {
+        ctx.metrics()
+            .gauge(family, help, labels)
+            .unwrap()
+            .with(&[])
+            .get()
+    };
+    assert_eq!(gauge(crate::metrics::ACTIVE), 1);
+    assert_eq!(gauge(crate::metrics::QUEUE_LENGTH), 1);
+}

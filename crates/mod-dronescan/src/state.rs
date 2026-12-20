@@ -10,8 +10,10 @@
 //!   check, so they are not reported a second time (the calibration and the client scores are made again at `Ready`,
 //!   as the plan has it);
 //! - **the G-line queue** and **the recently G-lined IPs** (their ages; the 120-second window goes on);
-//! - **the spam engine's scores** and **repeat tracking**, which are in unix seconds, and **the delayed actions**
-//!   (with their due times; each is armed again at the first event after the upgrade, or run if it is due);
+//! - **the spam engine's scores** and **repeat tracking**, which are in unix seconds, within bounds that keep a save
+//!   fast ([`SAVE_MAX_SCORES`], [`SAVE_MAX_TEXTS`], [`SAVE_MAX_OCCURRENCES`]; the newest kept), and **the delayed
+//!   actions** (with their due times; each is armed again at the first event after the upgrade, or run if it is
+//!   due);
 //! - **the spies' bookkeeping** ([`crate::spy::state`]): the core carries the spies themselves, which are kept.
 //!
 //! Not kept: what SET changed (the settings start from the file, as after a reload), the join and nick windows and the
@@ -28,13 +30,70 @@ use tokio::time::Instant;
 use crate::Dronescan;
 use crate::drone::ActiveChannel;
 use crate::flood::gline::{GlineQueue, QueuedGline};
-use crate::spam::repeats::{RepeatEntry, Repeats};
-use crate::spam::score::Scores;
+use crate::spam::repeats::{MAX_ENTRIES, MAX_OCCURRENCES, RepeatEntry, Repeats};
+use crate::spam::score::{Score, Scores};
 use crate::spam::wire::Pending;
 use crate::spy::state::SavedSpies;
 
 /// The format version `save_state` writes and `restore_state` reads.
 pub const STATE_VERSION: u32 = 1;
+
+/// The most repeat-tracked texts saved or restored: the live cap ([`MAX_ENTRIES`]), those expiring last kept.
+pub const SAVE_MAX_TEXTS: usize = MAX_ENTRIES;
+
+/// The most scoring buckets (one rule's score for one key) saved or restored, the most recently scored kept.
+pub const SAVE_MAX_SCORES: usize = 50_000;
+
+/// The most occurrences saved or restored for the repeat tracking, and again for the scores: the newest kept, at most
+/// [`MAX_OCCURRENCES`] per text as live. With these bounds a state is some tens of MB at worst, which encodes well
+/// within the core's 2 s for `save_state`.
+pub const SAVE_MAX_OCCURRENCES: usize = 100_000;
+
+/// `entries` within [`SAVE_MAX_TEXTS`] and [`SAVE_MAX_OCCURRENCES`]: the texts expiring last, each with its newest
+/// occurrences; a text left with none is dropped.
+pub fn bound_repeats(mut entries: Vec<(String, RepeatEntry)>) -> Vec<(String, RepeatEntry)> {
+    entries.sort_by_key(|(_, e)| std::cmp::Reverse(e.expires_at));
+    entries.truncate(SAVE_MAX_TEXTS);
+    let mut budget = SAVE_MAX_OCCURRENCES;
+    let mut out = Vec::with_capacity(entries.len());
+    for (key, mut entry) in entries {
+        let keep = budget.min(MAX_OCCURRENCES);
+        entry.keep_newest(keep);
+        if entry.occurrences.is_empty() {
+            continue;
+        }
+        budget -= entry.occurrences.len();
+        out.push((key, entry));
+    }
+    out
+}
+
+/// `scores` within [`SAVE_MAX_SCORES`] and [`SAVE_MAX_OCCURRENCES`]: the most recently scored buckets, each with its
+/// newest occurrences.
+pub fn bound_scores(scores: Scores) -> Scores {
+    let mut buckets: Vec<(String, i32, Score)> = scores
+        .into_iter()
+        .flat_map(|(key, rules)| {
+            rules
+                .into_iter()
+                .map(move |(rule, s)| (key.clone(), rule, s))
+        })
+        .collect();
+    buckets.sort_by_key(|(_, _, s)| {
+        std::cmp::Reverse(s.occurrences.back().copied().unwrap_or(s.last_text_ts))
+    });
+    buckets.truncate(SAVE_MAX_SCORES);
+    let mut budget = SAVE_MAX_OCCURRENCES;
+    let mut out = Scores::new();
+    for (key, rule, mut score) in buckets {
+        while score.occurrences.len() > budget {
+            score.occurrences.pop_front();
+        }
+        budget -= score.occurrences.len();
+        out.entry(key).or_default().insert(rule, score);
+    }
+    out
+}
 
 /// What a hot upgrade carries (see the module documentation).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,13 +160,14 @@ impl Dronescan {
                 .recent()
                 .map(|(ip, at)| (*ip, age_ms(now, *at)))
                 .collect(),
-            spam_scores: self.spam.scores.clone(),
-            spam_repeats: self
-                .spam
-                .repeats
-                .iter()
-                .map(|(k, e)| (k.clone(), e.clone()))
-                .collect(),
+            spam_scores: bound_scores(self.spam.scores.clone()),
+            spam_repeats: bound_repeats(
+                self.spam
+                    .repeats
+                    .iter()
+                    .map(|(k, e)| (k.clone(), e.clone()))
+                    .collect(),
+            ),
             spam_pending: self
                 .spam_pending
                 .values()
@@ -124,6 +184,13 @@ impl Dronescan {
     pub fn restore(&mut self, version: u32, bytes: &[u8]) -> Result<(), ModuleError> {
         self.restored = Some(decode(version, bytes)?);
         Ok(())
+    }
+
+    /// Sets the gauges of what a handover may have brought (the active list, the G-line queue): run by `init` once the
+    /// families are registered.
+    pub(crate) fn set_gauges(&self, ctx: &rustworld_core::Ctx) {
+        crate::metrics::active(ctx, self.drone.active().count());
+        crate::metrics::queue_length(ctx, self.floods.queue.len());
     }
 
     /// Applies the state `restore` kept, once the tables are loaded (`init`); nothing without one.
@@ -143,8 +210,8 @@ impl Dronescan {
             .map(|(ip, age)| (ip, instant_ago(now, age)))
             .collect();
         self.floods.queue = GlineQueue::restored(saved.gline_queue, recent);
-        self.spam.scores = saved.spam_scores;
-        self.spam.repeats = Repeats::restored(saved.spam_repeats);
+        self.spam.scores = bound_scores(saved.spam_scores);
+        self.spam.repeats = Repeats::restored(bound_repeats(saved.spam_repeats));
         self.spam_unarmed.extend(saved.spam_pending);
         self.spam_cap_warned = saved.spam_cap_warned;
         self.spies.restore(saved.spies);

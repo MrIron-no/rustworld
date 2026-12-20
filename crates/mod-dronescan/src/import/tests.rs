@@ -93,8 +93,9 @@ INSERT INTO spam_events (id, name, description, event_type, param, target, case_
  (2, 'buy', 'selling', 'TEXT', '(?i)buy now', 5, true, 5, 60, -1, NULL, true, false, 2, NULL, 1),
  (4, 'flood', NULL, 'TEXT_REPEAT', NULL, 1, false, 1, 30, 10, 2, true, true, 3, '^hi$', NULL),
  (6, 'legacy', NULL, 'TEXT_OLD', 'x', 1, true, 1, 60, NULL, NULL, true, false, 2, NULL, NULL),
- (7, 'wide', NULL, 'TEXT', 'x', 300, true, 1, 60, NULL, NULL, true, false, 2, NULL, NULL);
-SELECT setval('spam_events_id_seq', 7);
+ (7, 'wide', NULL, 'TEXT', 'x', 300, true, 1, 60, NULL, NULL, true, false, 2, NULL, NULL),
+ (8, 'needs', NULL, 'TEXT', 'x', 1, true, 1, 60, NULL, 6, true, false, 2, NULL, NULL);
+SELECT setval('spam_events_id_seq', 8);
 INSERT INTO spam_rules (id, name, threshold, wait_on_rule_id, allchans, points_per, score_globally, enabled, silent,
  report_source) VALUES
  (1, 'spam', 10, NULL, true, 'IP', false, true, false, 'SPYCLIENT'),
@@ -118,9 +119,10 @@ SELECT setval('spam_exclusions_id_seq', 3);
 INSERT INTO monitored_channels (id, name, forcejoin, joinasservice, enabled, last_triggered_ts, last_triggered_rule,
  second_spy_join_interval_min) VALUES
  (2, '#spam', true, false, true, 1700000100, 'spam', -1), (4, '#Help', false, true, true, NULL, NULL, 15),
- (5, 'nochan', false, false, true, NULL, NULL, NULL);
+ (5, 'nochan', false, false, true, NULL, NULL, NULL), (6, '#help', false, false, true, NULL, NULL, NULL);
+SELECT setval('monitored_channels_id_seq', 6);
 SELECT setval('monitored_channels_id_seq', 5);
-INSERT INTO spam_rule_channels (rule_id, channel_name) VALUES (3, '#spam'), (3, '#later');
+INSERT INTO spam_rule_channels (rule_id, channel_name) VALUES (3, '#spam'), (3, '#LATER');
 INSERT INTO monitored_channel_spyclients (channel_id, spyclient_id) VALUES (2, 3), (5, 3);
 ";
 
@@ -168,7 +170,14 @@ async fn a_gnuworld_database_is_imported() {
     let Some(db) = dbs("a_gnuworld_database_is_imported").await else {
         return;
     };
-    let report = run(&db.source, &db.target, &opts()).await.unwrap();
+    // An ID for an account no GNUWorld user has, and bob's given twice with different IDs: both listed.
+    let mut given = opts();
+    given.account_ids.extend([
+        ("nobody".to_owned(), 5),
+        ("bob".to_owned(), 1),
+        ("bob".to_owned(), 2),
+    ]);
+    let report = run(&db.source, &db.target, &given).await.unwrap();
     let counts: Vec<(&str, usize)> = report.counts.clone();
     assert_eq!(
         counts,
@@ -176,7 +185,7 @@ async fn a_gnuworld_database_is_imported() {
             ("users", 1),
             ("exceptional_channels", 2),
             ("spy_clients", 2),
-            ("spam_events", 2),
+            ("spam_events", 3),
             ("spam_rules", 2),
             ("spam_rule_events", 3),
             ("spam_actions", 2),
@@ -195,7 +204,31 @@ async fn a_gnuworld_database_is_imported() {
         "{report}"
     );
     assert!(skipped(&report, "users", "bad name!").is_some());
-    assert!(skipped(&report, "users", "carol").is_some());
+    assert!(
+        skipped(&report, "users", "carol")
+            .unwrap()
+            .contains("access level 0")
+    );
+    assert!(
+        skipped(&report, "--account-id", "nobody")
+            .unwrap()
+            .contains("no GNUWorld user")
+    );
+    assert!(
+        skipped(&report, "--account-id", "bob")
+            .unwrap()
+            .contains("different IDs (1, 2)")
+    );
+    assert!(
+        skipped(&report, "spam_events", "needs requires_event_id 6")
+            .unwrap()
+            .contains("written as none")
+    );
+    assert!(
+        skipped(&report, "monitored_channels", "#help (id 6)")
+            .unwrap()
+            .contains("another case")
+    );
     assert!(skipped(&report, "exceptionalChannels", "#quiet").is_some());
     assert!(
         skipped(&report, "spam_events", "legacy")
@@ -243,7 +276,11 @@ async fn a_gnuworld_database_is_imported() {
         .collect();
     assert_eq!(
         events,
-        [(2, "buy", None, None), (4, "flood", Some(10), Some(2))]
+        [
+            (2, "buy", None, None),
+            (4, "flood", Some(10), Some(2)),
+            (8, "needs", None, None)
+        ]
     );
     assert_eq!(t.events[1].repeat_exclusion_regex.as_deref(), Some("^hi$"));
     let rules: Vec<(i32, &str, &str, &str, Option<i32>)> = t
@@ -319,10 +356,15 @@ async fn a_gnuworld_database_is_imported() {
     );
     assert_eq!(t.monitored[0].last_triggered_rule.as_deref(), Some("spam"));
     assert_eq!(t.channel_spies.len(), 1);
-    assert_eq!(t.rule_channels.len(), 2);
+    let rule_channels: Vec<&str> = t
+        .rule_channels
+        .iter()
+        .map(|c| c.channel_name.as_str())
+        .collect();
+    assert_eq!(rule_channels, ["#later", "#spam"]);
     let text = report.to_string();
     assert!(text.starts_with("Import committed.\nRows imported:\n"));
-    assert!(text.contains("Skipped rows (12):"), "{text}");
+    assert!(text.contains("Skipped rows (16):"), "{text}");
     assert!(text.ends_with(&format!("{NOT_IMPORTED}\n")));
 }
 
@@ -336,7 +378,7 @@ async fn a_dry_run_writes_nothing() {
         ..opts()
     };
     let report = run(&db.source, &db.target, &dry).await.unwrap();
-    assert_eq!(report.count("spam_events"), 2);
+    assert_eq!(report.count("spam_events"), 3);
     assert!(report.to_string().starts_with("Dry run:"));
     let store = Store::open(db.target.clone()).await.unwrap();
     assert_eq!(store.users().count(), 0);
@@ -399,7 +441,7 @@ async fn ids_the_target_uses_are_left_to_it() {
     let id_of = |name: &str| t.events.iter().find(|e| e.name == name).unwrap().id;
     assert_eq!(id_of("mine"), 2);
     let buy = id_of("buy");
-    assert!(buy > 7, "a fresh id past both sides': {buy}");
+    assert!(buy > 8, "a fresh id past both sides': {buy}");
     assert_eq!(id_of("flood"), 4);
     assert_eq!(
         t.events
@@ -420,4 +462,84 @@ async fn ids_the_target_uses_are_left_to_it() {
             .iter()
             .any(|l| l.rule_id == 9 && l.event_id == buy)
     );
+}
+
+/// Every timestamp the import writes, table by table, as text.
+async fn timestamps(db: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT 'users ' || account || ' ' || updated_at::text || ' ' || coalesce(last_seen::text, '-') \
+         FROM dronescan.users \
+         UNION ALL SELECT 'spy ' || nick || ' ' || modified_at::text FROM dronescan.spy_clients \
+         UNION ALL SELECT 'event ' || name || ' ' || modified_at::text FROM dronescan.spam_events \
+         UNION ALL SELECT 'rule ' || name || ' ' || modified_at::text FROM dronescan.spam_rules \
+         UNION ALL SELECT 'action ' || name || ' ' || modified_at::text FROM dronescan.spam_actions \
+         UNION ALL SELECT 'exclusion ' || value || ' ' || modified_at::text FROM dronescan.spam_exclusions \
+         UNION ALL SELECT 'channel ' || name || ' ' || modified_at::text FROM dronescan.monitored_channels \
+         ORDER BY 1",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// A forced run keeps the target's timestamps where GNUWorld's are 0 (never set), so two forced runs change none.
+#[tokio::test]
+async fn forced_runs_keep_the_timestamps() {
+    let Some(db) = dbs("forced_runs_keep_the_timestamps").await else {
+        return;
+    };
+    run(&db.source, &db.target, &opts()).await.unwrap();
+    let first = timestamps(&db.target).await;
+    assert!(first.len() > 10, "{first:?}");
+    let forced = Options {
+        force: true,
+        ..opts()
+    };
+    for _ in 0..2 {
+        // now() moves on between the runs.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        run(&db.source, &db.target, &forced).await.unwrap();
+        assert_eq!(timestamps(&db.target).await, first);
+    }
+}
+
+/// The value the next `nextval` of `table`'s id sequence gives, without taking it (`last_value`, `is_called`).
+async fn sequence(db: &PgPool, table: &str) -> (i64, bool) {
+    sqlx::query_as(&format!(
+        "SELECT last_value, is_called FROM dronescan.{table}_id_seq"
+    ))
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// A dry run touches no sequence; a real one moves each past the ids it wrote, and leaves an empty table's alone.
+#[tokio::test]
+async fn sequences_move_only_on_a_commit() {
+    let Some(db) = dbs("sequences_move_only_on_a_commit").await else {
+        return;
+    };
+    let dry = Options {
+        dry_run: true,
+        ..opts()
+    };
+    run(&db.source, &db.target, &dry).await.unwrap();
+    for table in [
+        "spam_events",
+        "spam_rules",
+        "spy_clients",
+        "monitored_channels",
+    ] {
+        assert_eq!(sequence(&db.target, table).await, (1, false), "{table}");
+    }
+    sqlx::raw_sql("DELETE FROM spam_rule_actions; DELETE FROM spam_actions;")
+        .execute(&db.source)
+        .await
+        .unwrap();
+    run(&db.source, &db.target, &opts()).await.unwrap();
+    assert_eq!(sequence(&db.target, "spam_events").await, (8, true));
+    assert_eq!(sequence(&db.target, "spam_rules").await, (3, true));
+    assert_eq!(sequence(&db.target, "monitored_channels").await, (4, true));
+    // No action imported: the empty table's sequence still gives 1 first.
+    assert_eq!(sequence(&db.target, "spam_actions").await, (1, false));
 }

@@ -1,8 +1,9 @@
 //! The spam and spy tables of the import (see the parent module for the mapping).
 //!
-//! Rows with an id keep GNUWorld's where the target has no row with it: the table's sequence is first moved past
-//! both sides' ids, so a row that cannot keep its id takes a fresh one that collides with nothing. A row whose natural
-//! key is already in the target is updated and keeps the target's id.
+//! Rows with an id keep GNUWorld's where the target has no row with it; a row that cannot keep its id takes one past
+//! both sides' highest, so it collides with nothing. A row whose natural key is already in the target is updated and
+//! keeps the target's id, and its `modified_at` unless GNUWorld has one. No sequence is touched until the commit
+//! ([`settle_sequences`]), so a dry run leaves them as they were.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,15 +20,17 @@ use crate::spam::graph::lower;
 pub(super) type Ids = BTreeMap<i32, i32>;
 
 /// The id of a new row of `dronescan.<table>` for the source id bound as `$1`: that id when the target does not use
-/// it, else the next of the table's sequence.
+/// it, else one past the target's highest id and the source's highest (bound as `$<max>`).
 macro_rules! free_id {
-    ($table:literal) => {
+    ($table:literal, $max:literal) => {
         concat!(
             "(SELECT CASE WHEN EXISTS (SELECT 1 FROM dronescan.",
             $table,
-            " WHERE id = $1) THEN nextval(pg_get_serial_sequence('dronescan.",
+            " WHERE id = $1) THEN (SELECT GREATEST(coalesce(max(id), 0), $",
+            $max,
+            ") + 1 FROM dronescan.",
             $table,
-            "', 'id'))::int ELSE $1 END)"
+            ") ELSE $1 END)"
         )
     };
 }
@@ -50,23 +53,31 @@ const ACTION_TYPES: [&str; 2] = ["GLINE", "KILL"];
 /// The exclusion types.
 const EXCLUSION_TYPES: [&str; 5] = ["CHAN", "NICK", "IP", "OPER", "GATEWAYIP"];
 
-/// Moves `dronescan.<table>`'s sequence past its own ids and the source's (`src_max`), so a fresh id taken from it
-/// never meets a source id kept as it is.
-async fn bump_sequence(
-    conn: &mut PgConnection,
-    table: &'static str,
-    src_max: Option<i32>,
-) -> Result<(), ImportError> {
-    // The table name is a constant of this module, never input.
-    let sql = format!(
-        "SELECT setval(pg_get_serial_sequence('dronescan.{table}', 'id'), \
-         GREATEST((SELECT coalesce(max(id), 0) FROM dronescan.{table}), $1, 1))"
-    );
-    sqlx::query(&sql)
-        .bind(src_max.unwrap_or(0))
-        .execute(&mut *conn)
-        .await
-        .context(|| format!("moving the sequence of dronescan.{table}"))?;
+/// The tables whose rows the import may give ids of its own.
+const ID_TABLES: [&str; 7] = [
+    "spy_clients",
+    "spam_events",
+    "spam_rules",
+    "spam_actions",
+    "spam_rule_actions",
+    "spam_exclusions",
+    "monitored_channels",
+];
+
+/// Moves each table's sequence to its highest id, so the next row a command adds takes the next one; a table with no
+/// row is left as it is. Run only before a commit: `setval` is not undone by a rollback.
+pub(super) async fn settle_sequences(conn: &mut PgConnection) -> Result<(), ImportError> {
+    for table in ID_TABLES {
+        // The table name is a constant of this module, never input.
+        let sql = format!(
+            "SELECT setval(pg_get_serial_sequence('dronescan.{table}', 'id'), max(id), true) \
+             FROM dronescan.{table} HAVING max(id) > 0"
+        );
+        sqlx::query(&sql)
+            .execute(&mut *conn)
+            .await
+            .context(|| format!("moving the sequence of dronescan.{table}"))?;
+    }
     Ok(())
 }
 
@@ -82,7 +93,7 @@ pub(super) async fn import_spies(
     report: &mut Report,
 ) -> Result<Ids, ImportError> {
     report.table("spy_clients");
-    bump_sequence(conn, "spy_clients", spies.iter().map(|s| s.id).max()).await?;
+    let src_max = spies.iter().map(|s| s.id).max().unwrap_or(0);
     let mut ids = Ids::new();
     let mut seen = BTreeSet::new();
     for s in spies {
@@ -96,9 +107,9 @@ pub(super) async fn import_spies(
             continue;
         }
         let id: i32 = sqlx::query_scalar(concat!(
-            "INSERT INTO dronescan.spy_clients (id, nick, ident, host, ip, realname, account, account_id, modes, ",
+            "INSERT INTO dronescan.spy_clients AS t (id, nick, ident, host, ip, realname, account, account_id, modes, ",
             "enabled, created_by, created_at, modified_at, modified_by) VALUES (",
-            free_id!("spy_clients"),
+            free_id!("spy_clients", "15"),
             ", $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, ",
             super::secs_or_now!(12),
             ", ",
@@ -106,7 +117,7 @@ pub(super) async fn import_spies(
             ", $14) ON CONFLICT ((lower(nick))) DO UPDATE SET nick = EXCLUDED.nick, ident = EXCLUDED.ident, ",
             "host = EXCLUDED.host, ip = EXCLUDED.ip, realname = EXCLUDED.realname, account = EXCLUDED.account, ",
             "account_id = EXCLUDED.account_id, modes = EXCLUDED.modes, enabled = EXCLUDED.enabled, ",
-            "modified_at = EXCLUDED.modified_at, modified_by = EXCLUDED.modified_by RETURNING id"
+            "modified_at = ", super::secs_or_keep!(13, "modified_at"), ", modified_by = EXCLUDED.modified_by RETURNING id"
         ))
         .bind(s.id)
         .bind(&s.nickname)
@@ -122,6 +133,7 @@ pub(super) async fn import_spies(
         .bind(s.created_ts)
         .bind(s.modified_ts)
         .bind(account_of(accounts, s.modified_by))
+        .bind(src_max)
         .fetch_one(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spy_clients for {row}"))?;
@@ -138,7 +150,7 @@ pub(super) async fn import_events(
     report: &mut Report,
 ) -> Result<Ids, ImportError> {
     report.table("spam_events");
-    bump_sequence(conn, "spam_events", events.iter().map(|e| e.id).max()).await?;
+    let src_max = events.iter().map(|e| e.id).max().unwrap_or(0);
     let mut ids = Ids::new();
     let mut requires = Vec::new();
     let mut seen = BTreeSet::new();
@@ -169,10 +181,10 @@ pub(super) async fn import_events(
             continue;
         }
         let id: i32 = sqlx::query_scalar(concat!(
-            "INSERT INTO dronescan.spam_events (id, name, description, event_type, param, target, case_sensitive, ",
+            "INSERT INTO dronescan.spam_events AS t (id, name, description, event_type, param, target, case_sensitive, ",
             "points, point_expiry, max_occurrence, enabled, repeat_crossuser, repeat_min_count, ",
             "repeat_exclusion_regex, created_at, modified_at, modified_by) VALUES (",
-            free_id!("spam_events"),
+            free_id!("spam_events", "18"),
             ", $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, ",
             super::secs_or_now!(15),
             ", ",
@@ -183,7 +195,7 @@ pub(super) async fn import_events(
             "point_expiry = EXCLUDED.point_expiry, max_occurrence = EXCLUDED.max_occurrence, ",
             "enabled = EXCLUDED.enabled, repeat_crossuser = EXCLUDED.repeat_crossuser, ",
             "repeat_min_count = EXCLUDED.repeat_min_count, repeat_exclusion_regex = EXCLUDED.repeat_exclusion_regex, ",
-            "modified_at = EXCLUDED.modified_at, modified_by = EXCLUDED.modified_by RETURNING id"
+            "modified_at = ", super::secs_or_keep!(16, "modified_at"), ", modified_by = EXCLUDED.modified_by RETURNING id"
         ))
         .bind(e.id)
         .bind(&e.name)
@@ -202,16 +214,25 @@ pub(super) async fn import_events(
         .bind(e.created_ts)
         .bind(e.modified_ts)
         .bind(account_of(accounts, e.modified_by))
+        .bind(src_max)
         .fetch_one(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_events for {row}"))?;
         ids.insert(e.id, id);
-        requires.push((id, e.requires_event_id));
+        requires.push((id, e.name.clone(), e.requires_event_id));
         report.add("spam_events");
     }
-    // Stored and inert, as in GNUWorld: an event that was not imported is none.
-    for (id, req) in requires {
-        let req = req.and_then(|r| ids.get(&r).copied());
+    // Stored and inert, as in GNUWorld: an event that was not imported is none, and listed.
+    for (id, name, req) in requires {
+        let mapped = req.and_then(|r| ids.get(&r).copied());
+        if let (Some(r), None) = (req, mapped) {
+            report.skip(
+                "spam_events",
+                format!("{name} requires_event_id {r}"),
+                "that event was not imported: written as none",
+            );
+        }
+        let req = mapped;
         sqlx::query("UPDATE dronescan.spam_events SET requires_event_id = $2 WHERE id = $1")
             .bind(id)
             .bind(req)
@@ -229,7 +250,7 @@ pub(super) async fn import_rules(
     report: &mut Report,
 ) -> Result<Ids, ImportError> {
     report.table("spam_rules");
-    bump_sequence(conn, "spam_rules", rules.iter().map(|r| r.id).max()).await?;
+    let src_max = rules.iter().map(|r| r.id).max().unwrap_or(0);
     let mut ids = Ids::new();
     let mut waits = Vec::new();
     let mut seen = BTreeSet::new();
@@ -252,9 +273,9 @@ pub(super) async fn import_rules(
             "BOT"
         };
         let id: i32 = sqlx::query_scalar(concat!(
-            "INSERT INTO dronescan.spam_rules (id, name, description, threshold, allchans, points_per, ",
+            "INSERT INTO dronescan.spam_rules AS t (id, name, description, threshold, allchans, points_per, ",
             "score_globally, enabled, silent, report_source, created_at, modified_at, modified_by) VALUES (",
-            free_id!("spam_rules"),
+            free_id!("spam_rules", "14"),
             ", $2, $3, $4, $5, $6, $7, $8, $9, $10, ",
             super::secs_or_now!(11),
             ", ",
@@ -262,7 +283,7 @@ pub(super) async fn import_rules(
             ", $13) ON CONFLICT ((lower(name))) DO UPDATE SET name = EXCLUDED.name, ",
             "description = EXCLUDED.description, threshold = EXCLUDED.threshold, allchans = EXCLUDED.allchans, ",
             "points_per = EXCLUDED.points_per, score_globally = EXCLUDED.score_globally, enabled = EXCLUDED.enabled, ",
-            "silent = EXCLUDED.silent, report_source = EXCLUDED.report_source, modified_at = EXCLUDED.modified_at, ",
+            "silent = EXCLUDED.silent, report_source = EXCLUDED.report_source, modified_at = ", super::secs_or_keep!(12, "modified_at"), ", ",
             "modified_by = EXCLUDED.modified_by RETURNING id"
         ))
         .bind(r.id)
@@ -278,15 +299,24 @@ pub(super) async fn import_rules(
         .bind(r.created_ts)
         .bind(r.modified_ts)
         .bind(account_of(accounts, r.modified_by))
+        .bind(src_max)
         .fetch_one(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_rules for {row}"))?;
         ids.insert(r.id, id);
-        waits.push((id, r.wait_on_rule_id));
+        waits.push((id, r.name.clone(), r.wait_on_rule_id));
         report.add("spam_rules");
     }
-    for (id, wait) in waits {
-        let wait = wait.and_then(|w| ids.get(&w).copied());
+    for (id, name, wait) in waits {
+        let mapped = wait.and_then(|w| ids.get(&w).copied());
+        if let (Some(w), None) = (wait, mapped) {
+            report.skip(
+                "spam_rules",
+                format!("{name} wait_on_rule_id {w}"),
+                "that rule was not imported: written as none",
+            );
+        }
+        let wait = mapped;
         sqlx::query("UPDATE dronescan.spam_rules SET wait_on_rule_id = $2 WHERE id = $1")
             .bind(id)
             .bind(wait)
@@ -337,7 +367,7 @@ pub(super) async fn import_actions(
     report: &mut Report,
 ) -> Result<Ids, ImportError> {
     report.table("spam_actions");
-    bump_sequence(conn, "spam_actions", actions.iter().map(|a| a.id).max()).await?;
+    let src_max = actions.iter().map(|a| a.id).max().unwrap_or(0);
     let mut ids = Ids::new();
     let mut seen = BTreeSet::new();
     for a in actions {
@@ -359,9 +389,9 @@ pub(super) async fn import_actions(
             continue;
         }
         let id: i32 = sqlx::query_scalar(concat!(
-            "INSERT INTO dronescan.spam_actions (id, name, action_type, duration, reason, delay, rand_min, rand_max, ",
+            "INSERT INTO dronescan.spam_actions AS t (id, name, action_type, duration, reason, delay, rand_min, rand_max, ",
             "enabled, prefix_auto, created_at, modified_at, modified_by) VALUES (",
-            free_id!("spam_actions"),
+            free_id!("spam_actions", "14"),
             ", $2, $3, $4, $5, $6, $7, $8, $9, $10, ",
             super::secs_or_now!(11),
             ", ",
@@ -369,7 +399,7 @@ pub(super) async fn import_actions(
             ", $13) ON CONFLICT ((lower(name))) DO UPDATE SET name = EXCLUDED.name, ",
             "action_type = EXCLUDED.action_type, duration = EXCLUDED.duration, reason = EXCLUDED.reason, ",
             "delay = EXCLUDED.delay, rand_min = EXCLUDED.rand_min, rand_max = EXCLUDED.rand_max, ",
-            "enabled = EXCLUDED.enabled, prefix_auto = EXCLUDED.prefix_auto, modified_at = EXCLUDED.modified_at, ",
+            "enabled = EXCLUDED.enabled, prefix_auto = EXCLUDED.prefix_auto, modified_at = ", super::secs_or_keep!(12, "modified_at"), ", ",
             "modified_by = EXCLUDED.modified_by RETURNING id"
         ))
         .bind(a.id)
@@ -385,6 +415,7 @@ pub(super) async fn import_actions(
         .bind(a.created_ts)
         .bind(a.modified_ts)
         .bind(account_of(accounts, a.modified_by))
+        .bind(src_max)
         .fetch_one(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_actions for {row}"))?;
@@ -402,7 +433,7 @@ pub(super) async fn import_rule_actions(
     report: &mut Report,
 ) -> Result<(), ImportError> {
     report.table("spam_rule_actions");
-    bump_sequence(conn, "spam_rule_actions", links.iter().map(|l| l.id).max()).await?;
+    let src_max = links.iter().map(|l| l.id).max().unwrap_or(0);
     for l in links {
         let row = format!("{} (rule {} action {})", l.id, l.rule_id, l.action_id);
         let (Some(rule), Some(action)) = (rules.get(&l.rule_id), actions.get(&l.action_id)) else {
@@ -422,9 +453,9 @@ pub(super) async fn import_rule_actions(
             continue;
         }
         sqlx::query(concat!(
-            "INSERT INTO dronescan.spam_rule_actions (id, rule_id, action_id, action_type, action_duration_override, ",
+            "INSERT INTO dronescan.spam_rule_actions AS t (id, rule_id, action_id, action_type, action_duration_override, ",
             "action_reason_override, delay_override) VALUES (",
-            free_id!("spam_rule_actions"),
+            free_id!("spam_rule_actions", "8"),
             ", $2, $3, $4, $5, $6, $7) ON CONFLICT (rule_id, action_id) DO UPDATE SET ",
             "action_type = EXCLUDED.action_type, action_duration_override = EXCLUDED.action_duration_override, ",
             "action_reason_override = EXCLUDED.action_reason_override, delay_override = EXCLUDED.delay_override"
@@ -436,6 +467,7 @@ pub(super) async fn import_rule_actions(
         .bind(none_if_negative(l.action_duration_override))
         .bind(l.action_reason_override)
         .bind(none_if_negative(l.delay_override))
+        .bind(src_max)
         .execute(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_rule_actions for {row}"))?;
@@ -451,12 +483,7 @@ pub(super) async fn import_exclusions(
     report: &mut Report,
 ) -> Result<(), ImportError> {
     report.table("spam_exclusions");
-    bump_sequence(
-        conn,
-        "spam_exclusions",
-        exclusions.iter().map(|x| x.id).max(),
-    )
-    .await?;
+    let src_max = exclusions.iter().map(|x| x.id).max().unwrap_or(0);
     for x in exclusions {
         let row = format!("{} {} (id {})", x.exclusion_type, x.value, x.id);
         if !EXCLUSION_TYPES.contains(&x.exclusion_type.as_str()) {
@@ -468,14 +495,14 @@ pub(super) async fn import_exclusions(
             continue;
         }
         sqlx::query(concat!(
-            "INSERT INTO dronescan.spam_exclusions (id, exclusion_type, value, created_at, modified_at, modified_by) ",
+            "INSERT INTO dronescan.spam_exclusions AS t (id, exclusion_type, value, created_at, modified_at, modified_by) ",
             "VALUES (",
-            free_id!("spam_exclusions"),
+            free_id!("spam_exclusions", "7"),
             ", $2, $3, ",
             super::secs_or_now!(4),
             ", ",
             super::secs_or_now!(5),
-            ", $6) ON CONFLICT (exclusion_type, value) DO UPDATE SET modified_at = EXCLUDED.modified_at, ",
+            ", $6) ON CONFLICT (exclusion_type, value) DO UPDATE SET modified_at = ", super::secs_or_keep!(5, "modified_at"), ", ",
             "modified_by = EXCLUDED.modified_by"
         ))
         .bind(x.id)
@@ -484,6 +511,7 @@ pub(super) async fn import_exclusions(
         .bind(x.created_ts)
         .bind(x.modified_ts)
         .bind(account_of(accounts, x.modified_by))
+        .bind(src_max)
         .execute(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_exclusions for {row}"))?;
@@ -499,13 +527,9 @@ pub(super) async fn import_monitored(
     report: &mut Report,
 ) -> Result<Ids, ImportError> {
     report.table("monitored_channels");
-    bump_sequence(
-        conn,
-        "monitored_channels",
-        channels.iter().map(|c| c.id).max(),
-    )
-    .await?;
+    let src_max = channels.iter().map(|c| c.id).max().unwrap_or(0);
     let mut ids = Ids::new();
+    let mut seen = BTreeSet::new();
     for c in channels {
         let row = format!("{} (id {})", c.name, c.id);
         if !channel_name(&c.name) {
@@ -514,11 +538,19 @@ pub(super) async fn import_monitored(
         }
         // In lower case, as SPAM CHAN ADD stores it (GNUWorld's does too).
         let name = lower(&c.name);
+        if !seen.insert(name.clone()) {
+            report.skip(
+                "monitored_channels",
+                row,
+                "the same channel was imported under another case",
+            );
+            continue;
+        }
         let id: i32 = sqlx::query_scalar(concat!(
-            "INSERT INTO dronescan.monitored_channels (id, name, forcejoin, joinasservice, enabled, ",
+            "INSERT INTO dronescan.monitored_channels AS t (id, name, forcejoin, joinasservice, enabled, ",
             "last_triggered_at, last_triggered_rule, second_spy_join_interval_min, created_at, modified_at, ",
             "modified_by) VALUES (",
-            free_id!("monitored_channels"),
+            free_id!("monitored_channels", "12"),
             ", $2, $3, $4, $5, to_timestamp($6::int8), $7, $8, ",
             super::secs_or_now!(9),
             ", ",
@@ -527,7 +559,7 @@ pub(super) async fn import_monitored(
             "joinasservice = EXCLUDED.joinasservice, enabled = EXCLUDED.enabled, ",
             "last_triggered_at = EXCLUDED.last_triggered_at, last_triggered_rule = EXCLUDED.last_triggered_rule, ",
             "second_spy_join_interval_min = EXCLUDED.second_spy_join_interval_min, ",
-            "modified_at = EXCLUDED.modified_at, modified_by = EXCLUDED.modified_by RETURNING id"
+            "modified_at = ", super::secs_or_keep!(10, "modified_at"), ", modified_by = EXCLUDED.modified_by RETURNING id"
         ))
         .bind(c.id)
         .bind(&name)
@@ -540,6 +572,7 @@ pub(super) async fn import_monitored(
         .bind(c.created_ts)
         .bind(c.modified_ts)
         .bind(account_of(accounts, c.modified_by))
+        .bind(src_max)
         .fetch_one(&mut *conn)
         .await
         .context(|| format!("writing dronescan.monitored_channels for {row}"))?;
@@ -562,12 +595,13 @@ pub(super) async fn import_rule_channels(
             report.skip("spam_rule_channels", row, "its rule was not imported");
             continue;
         };
+        // GNUWorld's ADDCHAN lower-cases the name (SPAMCommand.cc 1309) and REMCHAN compares it exactly.
         let added = sqlx::query(
             "INSERT INTO dronescan.spam_rule_channels (rule_id, channel_name) VALUES ($1, $2) \
              ON CONFLICT (rule_id, channel_name) DO NOTHING",
         )
         .bind(rule)
-        .bind(&l.channel_name)
+        .bind(lower(&l.channel_name))
         .execute(&mut *conn)
         .await
         .context(|| format!("writing dronescan.spam_rule_channels for {row}"))?

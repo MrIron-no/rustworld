@@ -34,11 +34,11 @@ const REPORTS: Family = (
     "Drone channels reported, by trigger (calibration, recalibration, recheck, join, nick)",
     &["trigger"],
 );
-const ACTIVE: Family = ("drone_channels_active", "Channels on the active list", &[]);
+pub(crate) const ACTIVE: Family = ("drone_channels_active", "Channels on the active list", &[]);
 const JOIN_FLOODS: Family = ("join_floods", "Channels found join flooded", &[]);
 const GLINES_QUEUED: Family = ("glines_queued", "G-lines added to the G-line queue", &[]);
 const GLINES_SENT: Family = ("glines_sent", "G-lines sent from the G-line queue", &[]);
-const QUEUE_LENGTH: Family = (
+pub(crate) const QUEUE_LENGTH: Family = (
     "gline_queue_length",
     "G-lines waiting in the G-line queue",
     &[],

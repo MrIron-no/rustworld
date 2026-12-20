@@ -182,3 +182,58 @@ fn a_carried_spy_no_longer_enabled_is_detached_at_ready() {
     );
     assert!(!t.s.live.contains_key(&2));
 }
+
+/// A carried channel deleted or disabled while the module was being upgraded is left at the `Ready`: its primary and
+/// second spies part (they are in it on the network) and its pending joins are cancelled.
+#[test]
+fn a_carried_channel_no_longer_watched_is_left_at_ready() {
+    let mut t = busy();
+    upgraded(&mut t);
+    t.tables.monitored.retain(|c| c.name != "#watch");
+    t.tables.monitored[0].enabled = false;
+    let e = t.run(|s, w| s.ready(w));
+    let mut parted: Vec<(SessionId, String)> = e
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Part { session, channel } => Some((*session, channel.clone())),
+            _ => None,
+        })
+        .collect();
+    parted.sort();
+    assert_eq!(
+        parted,
+        [
+            (session(1), "#watch".to_owned()),
+            (session(2), "#watch".to_owned())
+        ]
+    );
+    assert!(t.s.active.is_empty() && t.s.second.is_empty());
+    assert!(
+        t.s.joins.iter().all(|j| j.channel != "#other"),
+        "{:?}",
+        t.s.joins
+    );
+}
+
+/// The real order for a spy that had a session at the freeze: the core quits that client just before the `Ready` and
+/// refuses the spy right after it, while the old client may still be in the state. The spy waits for its nick, then
+/// comes back under it.
+#[test]
+fn a_pending_spy_waits_for_its_old_client_to_leave() {
+    let mut t = T::new();
+    t.tables.spy_clients.truncate(1);
+    let e = t.run(|s, w| s.introduce_all(w));
+    let tag = spawns(&e)[0].tag;
+    upgraded(&mut t);
+    // The old client, quit by the core, is still in the state.
+    add_user(&mut t.net, SessionId(1500), "spyone");
+    let e = t.run(|s, w| s.refused(w, tag, "hot upgrade"));
+    assert!(spawns(&e).is_empty(), "{e:?}");
+    let due = t.s.returns[&1];
+    t.net.users.remove(&SessionId(1500));
+    t.now_ms = due;
+    let e = t.run(|s, w| s.tick(w));
+    let again = spawns(&e);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].nick, "spyone");
+}

@@ -254,6 +254,7 @@ impl Module for Dronescan {
                 "dronescan database ready"
             );
             metrics::register(ctx);
+            self.set_gauges(ctx);
             self.store = Some(store);
             self.arm_expiry(ctx);
             self.arm_recalibration(ctx);

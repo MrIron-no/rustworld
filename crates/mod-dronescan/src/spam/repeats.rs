@@ -53,6 +53,13 @@ impl RepeatEntry {
         }
     }
 
+    /// Drops the oldest occurrences until at most `keep` are left, the participants following.
+    pub fn keep_newest(&mut self, keep: usize) {
+        while self.occurrences.len() > keep {
+            self.pop_front();
+        }
+    }
+
     /// Adds an occurrence; whether the cap dropped the oldest.
     pub fn push(&mut self, occurrence: Occurrence) -> bool {
         let entry = self

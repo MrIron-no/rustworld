@@ -17,7 +17,6 @@
 
 #![warn(missing_docs)]
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -55,7 +54,7 @@ struct Args {
     #[arg(long)]
     force: bool,
     /// The account ID (ircu2's acc_id, X's user ID) of a GNUWorld user's account, which GNUWorld does not store; a
-    /// user is imported only with one. Repeat for each user.
+    /// user is imported only with one. Repeat for each user; an account given with different IDs is not imported.
     #[arg(long = "account-id", value_name = "ACCOUNT=ID", value_parser = account_id)]
     account_ids: Vec<(String, i64)>,
 }
@@ -104,7 +103,7 @@ async fn main() -> ExitCode {
     let opts = Options {
         dry_run: args.dry_run,
         force: args.force,
-        account_ids: args.account_ids.into_iter().collect::<BTreeMap<_, _>>(),
+        account_ids: args.account_ids,
     };
     match import::run(&source, &target, &opts).await {
         Ok(report) => {
