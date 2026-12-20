@@ -343,3 +343,34 @@ fn help_check_and_set() {
         assert!(one(name).len() >= 3, "{name} has a description");
     }
 }
+
+/// What SET changes is kept for a hot upgrade (ledger H7, user decision 2026-12-20): only what was taken, as the
+/// words given; SET GL's last change too.
+#[tokio::test]
+async fn set_keeps_what_it_changed_for_a_hot_upgrade() {
+    let Some(mut f) = running("set_keeps_what_it_changed_for_a_hot_upgrade").await else {
+        return;
+    };
+    for text in [
+        "SET CC 12",
+        "SET CM 2",
+        "SET NM 0.3",
+        "SET maxchans 4",
+        "SET bogus 1",
+        "SET GL ON",
+    ] {
+        f.send(2, text).await;
+    }
+    let changed = f.module_mut().drone.settings.changed.clone();
+    assert_eq!(changed.cc.as_deref(), Some("12"));
+    assert_eq!(changed.cm, None, "out of range: not taken");
+    assert_eq!(changed.nm.as_deref(), Some("0.3"));
+    assert_eq!(
+        changed.tests.into_iter().collect::<Vec<_>>(),
+        [("MAXCHANS".to_owned(), "4".to_owned())]
+    );
+    assert_eq!(changed.gl, None, "GL ON refused without the config");
+    let (_, bytes) = rustworld_core::Module::save_state(f.module_mut()).unwrap();
+    let saved = crate::state::decode(crate::state::STATE_VERSION, &bytes).unwrap();
+    assert_eq!(saved.set_changes.cc.as_deref(), Some("12"));
+}

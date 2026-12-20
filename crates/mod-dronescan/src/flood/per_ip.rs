@@ -77,6 +77,21 @@ impl IpTracker {
         }
     }
 
+    /// A tracker with `floods` and the pending list `pending` (a hot upgrade's, `super::saved`).
+    pub fn restored(floods: BTreeMap<IpAddr, IpFlood>, pending: Vec<IpAddr>) -> IpTracker {
+        IpTracker { floods, pending }
+    }
+
+    /// Every record, by IP.
+    pub fn records(&self) -> impl Iterator<Item = (&IpAddr, &IpFlood)> {
+        self.floods.iter()
+    }
+
+    /// The pending list, with repeats, oldest first.
+    pub fn pending(&self) -> &[IpAddr] {
+        &self.pending
+    }
+
     /// The record of `ip`.
     pub fn get(&self, ip: IpAddr) -> Option<&IpFlood> {
         self.floods.get(&ip)

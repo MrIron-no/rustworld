@@ -7,7 +7,8 @@
 //! - `SET <option> <value>`: `CC` (`channel_cutoff`, `atoi`), `CM` (`channel_margin`) or `NM` (`nick_margin`), both
 //!   `atof` and ignored outside 0 to 1, or a test variable (`REALCUTOFF`, `MAXCHANS`, `CHANNELRANGE`, logged at INFO);
 //!   then GNUWorld's `resetAndCheck` (the console topic, every client scored again, every channel checked). Nothing is
-//!   answered but `No test accepted the variable <OPTION>`. The change lasts until the instance is reloaded.
+//!   answered but `No test accepted the variable <OPTION>`. The change lasts until the instance is reloaded, and is
+//!   carried across a hot upgrade.
 //!   `SET GL ON|OFF` turns join-flood G-lines on (only when `jc_gline_enable` is set in the config) or off, in
 //!   GNUWorld's words, without the check.
 //! - `INFO <nick>`: whether a user is normal; silent without a nick or for an unknown one.
@@ -22,7 +23,6 @@ use rustworld_mesh::{State, User};
 use rustworld_util::irc::{casefold, nick_user_host};
 
 use super::{CommandCtx, Reply};
-use crate::cnum::{atof, atoi_u32};
 use crate::console::{self, ConsoleLevel};
 use crate::detect;
 use crate::drone::channel_tests::score_range;
@@ -167,29 +167,23 @@ enum SetOutcome {
 }
 
 /// Applies `SET <option> <value>` as GNUWorld does (`dronescan.cc` 729-763): `CC` with `atoi`, `CM` and `NM` with
-/// `atof` (silently ignored outside 0 to 1), any other option offered to the tests.
-#[allow(clippy::manual_range_contains)]
+/// `atof` (silently ignored outside 0 to 1), any other option offered to the tests. What it changed is kept for a hot
+/// upgrade (`crate::drone::changes`).
 fn apply_set(cx: &mut CommandCtx<'_>, option: &str, value: &str) -> SetOutcome {
     let settings = &mut cx.drone.settings;
     match option {
         "CC" => {
-            settings.channel_cutoff = atoi_u32(value);
+            settings.set_cc(value);
             SetOutcome::Silent
         }
         "CM" | "NM" => {
-            let v = atof(value);
-            // Not `contains`: GNUWorld's comparisons let a NaN through.
-            if v < 0.0 || v > 1.0 {
-                return SetOutcome::Ignored;
-            }
-            if option == "CM" {
-                settings.channel_margin = v;
+            if settings.set_margin(option, value) {
+                SetOutcome::Silent
             } else {
-                settings.nick_margin = v;
+                SetOutcome::Ignored
             }
-            SetOutcome::Silent
         }
-        _ => match settings.set_test_variable(option, value) {
+        _ => match settings.set_variable(option, value) {
             Some(test) => {
                 let nick = cx
                     .net
@@ -216,6 +210,7 @@ fn set_gl(cx: &mut CommandCtx<'_>, value: &str) -> String {
         "ON" if floods.gline_enable => ("I am already setting glines - no change", None),
         "ON" if cx.config.jc_gline_enable => {
             floods.gline_enable = true;
+            cx.drone.settings.changed.gl = Some(true);
             (
                 "Glines activated",
                 Some(format!("{nick} is activating auto-glines")),
@@ -225,6 +220,7 @@ fn set_gl(cx: &mut CommandCtx<'_>, value: &str) -> String {
         "OFF" if !floods.gline_enable => ("I'm not setting glines - no change", None),
         "OFF" => {
             floods.gline_enable = false;
+            cx.drone.settings.changed.gl = Some(false);
             (
                 "Glines deactivated",
                 Some(format!("{nick} is deactivating auto-glines")),

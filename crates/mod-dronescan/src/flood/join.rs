@@ -106,7 +106,7 @@ impl JoinRecord {
 }
 
 /// What a join-flooded channel saw from one IP (GNUWorld's `jfClientData`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IpJoins {
     /// The IP, for its G-line.
     pub ip: IpAddr,
@@ -123,7 +123,7 @@ pub struct IpJoins {
 }
 
 /// A channel's join window (GNUWorld's `jfChannel`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JoinWindow {
     /// The channel's name as the network showed it.
     pub name: String,

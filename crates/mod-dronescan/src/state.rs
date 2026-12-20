@@ -14,11 +14,15 @@
 //!   fast ([`SAVE_MAX_SCORES`], [`SAVE_MAX_TEXTS`], [`SAVE_MAX_OCCURRENCES`]; the newest kept), and **the delayed
 //!   actions** (with their due times; each is armed again at the first event after the upgrade, or run if it is
 //!   due);
-//! - **the spies' bookkeeping** ([`crate::spy::state`]): the core carries the spies themselves, which are kept.
+//! - **the spies' bookkeeping** ([`crate::spy::state`]): the core carries the spies themselves, which are kept;
+//! - **what SET changed** ([`crate::drone::changes`]; format 2): the test variables, CC, CM and NM replayed over the
+//!   new file's settings, and SET GL (on only while the new file enables G-lines);
+//! - **the join and nick counters and the cross-channel tracker** ([`crate::flood::saved`]; format 2), bounded.
 //!
-//! Not kept: what SET changed (the settings start from the file, as after a reload), the join and nick windows and the
-//! cross-channel tracker (the grace period after the `Ready` starts them again), and the periodic timers, which `init`
+//! Not kept: the calibration and the client scores (made again at the `Ready`), and the periodic timers, which `init`
 //! arms afresh; a timer handed over from the old process is ignored when it fires.
+//!
+//! Format 1 (before SET's changes and the flood counters were carried) is still read: those start empty, as they did.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -29,14 +33,19 @@ use tokio::time::Instant;
 
 use crate::Dronescan;
 use crate::drone::ActiveChannel;
+use crate::drone::changes::SetChanges;
 use crate::flood::gline::{GlineQueue, QueuedGline};
+use crate::flood::saved::SavedFloods;
 use crate::spam::repeats::{MAX_ENTRIES, MAX_OCCURRENCES, RepeatEntry, Repeats};
 use crate::spam::score::{Score, Scores};
 use crate::spam::wire::Pending;
 use crate::spy::state::SavedSpies;
 
-/// The format version `save_state` writes and `restore_state` reads.
-pub const STATE_VERSION: u32 = 1;
+/// The format version `save_state` writes; `restore_state` reads it and [`STATE_VERSION_V1`].
+pub const STATE_VERSION: u32 = 2;
+
+/// The older format `restore_state` still reads: without SET's changes and the flood counters.
+pub const STATE_VERSION_V1: u32 = 1;
 
 /// The most repeat-tracked texts saved or restored: the live cap ([`MAX_ENTRIES`]), those expiring last kept.
 pub const SAVE_MAX_TEXTS: usize = MAX_ENTRIES;
@@ -116,6 +125,12 @@ pub struct SavedState {
     pub spam_cap_warned: Option<i64>,
     /// The spies' bookkeeping.
     pub spies: SavedSpies,
+    /// What SET changed (format 2).
+    #[serde(default)]
+    pub set_changes: SetChanges,
+    /// The join and nick counters and the cross-channel tracker (format 2).
+    #[serde(default)]
+    pub floods: SavedFloods,
 }
 
 /// `state` as `save_state`'s bytes.
@@ -126,13 +141,19 @@ pub fn encode(state: &SavedState) -> Result<Vec<u8>, ModuleError> {
 
 /// `restore_state`'s bytes of format `version` read back.
 pub fn decode(version: u32, bytes: &[u8]) -> Result<SavedState, ModuleError> {
-    if version != STATE_VERSION {
+    if version != STATE_VERSION && version != STATE_VERSION_V1 {
         return Err(ModuleError::State(format!(
-            "dronescan state format {version} is not known to this build (it reads {STATE_VERSION})"
+            "dronescan state format {version} is not known to this build (it reads {STATE_VERSION_V1} and \
+             {STATE_VERSION})"
         )));
     }
-    rmp_serde::from_slice(bytes)
-        .map_err(|e| ModuleError::State(format!("decoding the dronescan state: {e}")))
+    let mut state: SavedState = rmp_serde::from_slice(bytes)
+        .map_err(|e| ModuleError::State(format!("decoding the dronescan state: {e}")))?;
+    if version == STATE_VERSION_V1 {
+        state.set_changes = SetChanges::default();
+        state.floods = SavedFloods::default();
+    }
+    Ok(state)
 }
 
 /// How long ago `at` was at `now`, in ms.
@@ -176,6 +197,8 @@ impl Dronescan {
                 .collect(),
             spam_cap_warned: self.spam_cap_warned,
             spies: self.spies.save(),
+            set_changes: self.drone.settings.changed.clone().bounded(),
+            floods: self.floods.save(now),
         }
     }
 
@@ -215,6 +238,11 @@ impl Dronescan {
         self.spam_unarmed.extend(saved.spam_pending);
         self.spam_cap_warned = saved.spam_cap_warned;
         self.spies.restore(saved.spies);
+        if let Some(on) = saved.set_changes.gl {
+            self.floods.gline_enable = on && self.config.jc_gline_enable;
+        }
+        self.drone.settings.replay(saved.set_changes);
+        self.floods.restore(saved.floods, now);
     }
 }
 

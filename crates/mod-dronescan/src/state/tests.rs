@@ -128,7 +128,7 @@ async fn bytes_this_build_cannot_read_change_nothing() {
     assert_eq!(version, STATE_VERSION);
     let mut fresh = Dronescan::new(Config::parse(&toml::Table::new()).unwrap());
     let err = fresh.restore_state(version + 1, &bytes).unwrap_err();
-    assert!(err.to_string().contains("format 2 is not known"), "{err}");
+    assert!(err.to_string().contains("format 3 is not known"), "{err}");
     assert!(fresh.restore_state(version, b"\xc1garbage").is_err());
     assert!(fresh.restored.is_none());
 }
@@ -240,3 +240,5 @@ async fn the_gauges_show_the_handed_over_state() {
     assert_eq!(gauge(crate::metrics::ACTIVE), 1);
     assert_eq!(gauge(crate::metrics::QUEUE_LENGTH), 1);
 }
+
+mod carried;

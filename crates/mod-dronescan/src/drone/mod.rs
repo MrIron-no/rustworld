@@ -17,6 +17,7 @@
 //!
 //! Nothing here acts on the network: drone channels are reported only.
 
+pub mod changes;
 pub mod channel_tests;
 pub mod report;
 pub mod score;
@@ -31,7 +32,8 @@ use self::channel_tests::{ChannelTest, SetVariable, TestCx, battery};
 use self::score::{Calibration, CalibrationTimes, ClientScore, Scores, client_state};
 use crate::config::Config;
 
-/// The settings SET may change at run time; they start from the config and are lost on reload.
+/// The settings SET may change at run time; they start from the config, are lost on reload and carried across a hot
+/// upgrade ([`changes`]).
 #[derive(Debug)]
 pub struct Settings {
     /// ABNORMALS' threshold (`channelMargin`, SET CM).
@@ -44,6 +46,8 @@ pub struct Settings {
     pub vote_cutoff: u32,
     /// The tests, in order, with their variables.
     pub tests: Vec<Box<dyn ChannelTest>>,
+    /// What SET changed, for a hot upgrade to carry ([`changes`]).
+    pub changed: changes::SetChanges,
 }
 
 impl Settings {
@@ -55,6 +59,7 @@ impl Settings {
             channel_cutoff: config.channel_cutoff,
             vote_cutoff: config.vote_cutoff,
             tests: battery(&config.tests),
+            changed: changes::SetChanges::default(),
         }
     }
 

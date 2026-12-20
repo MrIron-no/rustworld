@@ -90,6 +90,8 @@ async fn set_gl_turns_glines_off_and_on() {
     );
     assert_eq!(f.send(2, "SET GL Off").await, ["Glines deactivated"]);
     assert!(!f.module_mut().floods.gline_enable);
+    // Kept for a hot upgrade (ledger H7).
+    assert_eq!(f.module_mut().drone.settings.changed.gl, Some(false));
     assert_eq!(f.console().await, ["[I] bob is deactivating auto-glines"]);
     assert_eq!(
         f.send(2, "SET GL OFF").await,
@@ -97,6 +99,7 @@ async fn set_gl_turns_glines_off_and_on() {
     );
     assert_eq!(f.send(2, "SET gl on").await, ["Glines activated"]);
     assert!(f.module_mut().floods.gline_enable);
+    assert_eq!(f.module_mut().drone.settings.changed.gl, Some(true));
     assert_eq!(f.console().await, ["[I] bob is activating auto-glines"]);
     assert_eq!(f.send(2, "SET GL maybe").await, ["Syntax: set GL <ON|OFF>"]);
     // dronescan.cc 691-692: fewer than three words, nothing.
