@@ -33,6 +33,7 @@ use crate::auth::{
     Access, Authenticator, AuthorizedModules, TokenSpec, instance_of, require_token,
 };
 use crate::core_routes::{ApiError, CoreApi, core_router};
+use crate::serve::{self, ServeLimits};
 
 /// API settings (mirrors the core's `[api]` config; the binary converts).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,15 @@ pub struct TlsPaths {
 
 /// Over TLS, how long in-flight requests may still run after the shutdown signal before their connections are closed.
 pub const TLS_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+
+/// The TLS listener's connection bounds: 256 connections open at once, each closed after 30 s without a request in
+/// flight (a handshake included), and [`TLS_SHUTDOWN_GRACE`] once shutdown fires.
+const TLS_LIMITS: ServeLimits = ServeLimits {
+    max_connections: 256,
+    idle_timeout: Duration::from_secs(30),
+    header_read_timeout: None,
+    grace: TLS_SHUTDOWN_GRACE,
+};
 
 /// Errors starting the server.
 #[derive(Debug, thiserror::Error)]
@@ -233,22 +243,16 @@ impl ApiServer {
                 }))
             }
             Some(ApiTls(config)) => {
-                let config = axum_server::tls_rustls::RustlsConfig::from_config(config);
+                let listener = tokio::net::TcpListener::from_std(listener).map_err(listen_err)?;
+                let acceptor = tokio_rustls::TlsAcceptor::from(config);
                 tracing::info!(target: "rustworld::api", addr = %addr, "API listening (https)");
-                let handle = axum_server::Handle::new();
-                let trigger = handle.clone();
-                let watcher = tokio::spawn(async move {
-                    shutdown.await;
-                    trigger.graceful_shutdown(Some(TLS_SHUTDOWN_GRACE));
-                });
-                Ok(tokio::spawn(async move {
-                    let result = axum_server::from_tcp_rustls(listener, config)
-                        .handle(handle)
-                        .serve(app.into_make_service())
-                        .await;
-                    watcher.abort();
-                    result
-                }))
+                Ok(serve::spawn(
+                    listener,
+                    app,
+                    move |stream| acceptor.accept(stream),
+                    TLS_LIMITS,
+                    shutdown,
+                ))
             }
         }
     }

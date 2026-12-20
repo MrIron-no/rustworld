@@ -16,14 +16,15 @@ tower.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-axum-server.workspace = true
+hyper.workspace = true
 hyper-util.workspace = true
+http-body-util.workspace = true
+tokio-rustls.workspace = true
 rustls.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true
 reqwest.workspace = true
-http-body-util.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

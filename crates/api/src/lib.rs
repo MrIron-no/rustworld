@@ -21,6 +21,7 @@ pub mod auth;
 pub mod core_routes;
 pub mod metrics;
 pub mod router;
+mod serve;
 
 pub use auth::{
     Access, Authenticator, CACHE_TTL, MAX_CONCURRENT_VERIFICATIONS, TokenSpec, VerifyError,

@@ -57,8 +57,9 @@ clap = { version = "4", features = ["derive", "env"] }
 tower = "0.5"
 http-body-util = "0.1"
 blake3 = "1.8.9"
-hyper-util = { version = "0.1", features = ["tokio"] }
-axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service", "http1", "http2"] }
+tokio-rustls = { version = "0.26", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 rcgen = "0.14.12"
 prometheus-client = "0.26"

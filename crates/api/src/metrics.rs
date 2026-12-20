@@ -5,8 +5,10 @@
 //! scrape needs `Authorization: Bearer <token>` and gets 401 otherwise. Successful verifications are cached as in the
 //! API ([`crate::CACHE_TTL`]). Every other path is 404, every other method on `/metrics` 405.
 //!
-//! Scrapes are bounded ([`MetricsLimits`]): a client must send its request headers within a time limit, only so many
-//! requests run at once (the others get 503 at once), and each must be answered within a time limit (503 otherwise).
+//! Scrapes are bounded ([`MetricsLimits`]): only so many connections are open at once (one more is closed at once), a
+//! connection without a request in flight is closed after a while, a client must send its request headers within a
+//! time limit, only so many requests run at once (the others get 503 at once), and each must be answered within a
+//! time limit (503 otherwise).
 //! A rendered body is reused for a short while, and concurrent scrapes wait for a single render, so a burst of scrapes
 //! costs one render (one query to the core); the token is still checked on every request.
 
@@ -28,6 +30,7 @@ use tokio::time::Instant;
 use crate::auth::{Access, Authenticator, TokenSpec, VerifyError, bearer, error, unauthorized};
 use crate::core_routes::BoxFuture;
 use crate::router::ServeError;
+use crate::serve::{self, ServeLimits};
 
 /// Renders the scrape body (OpenMetrics text, ending with `# EOF`).
 pub type Render = Arc<dyn Fn() -> BoxFuture<'static, String> + Send + Sync>;
@@ -49,17 +52,23 @@ pub struct MetricsLimits {
     pub header_read_timeout: Duration,
     /// How long a rendered body is reused for later scrapes.
     pub cache_ttl: Duration,
+    /// Connections open at once; one more is closed as soon as it is accepted.
+    pub max_connections: usize,
+    /// How long a connection (HTTP/1.1 or HTTP/2) may go without a request in flight before it is closed.
+    pub idle_timeout: Duration,
 }
 
 impl Default for MetricsLimits {
     /// 8 requests at once, 10 s per request (Prometheus' default scrape timeout), 5 s for the headers, a body reused
-    /// for 1 s.
+    /// for 1 s, 256 connections open at once, each closed after 30 s without a request.
     fn default() -> MetricsLimits {
         MetricsLimits {
             max_concurrent: 8,
             request_timeout: Duration::from_secs(10),
             header_read_timeout: Duration::from_secs(5),
             cache_ttl: Duration::from_secs(1),
+            max_connections: 256,
+            idle_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -151,24 +160,21 @@ impl MetricsServer {
             source,
         };
         listener.set_nonblocking(true).map_err(listen_err)?;
-        let mut server = axum_server::from_tcp(listener);
-        server
-            .http_builder()
-            .http1()
-            .timer(hyper_util::rt::TokioTimer::new())
-            .header_read_timeout(self.shared.limits.header_read_timeout);
-        let handle = axum_server::Handle::new();
-        let trigger = handle.clone();
-        let watcher = tokio::spawn(async move {
-            shutdown.await;
-            trigger.graceful_shutdown(Some(SHUTDOWN_GRACE));
-        });
+        let listener = tokio::net::TcpListener::from_std(listener).map_err(listen_err)?;
+        let limits = self.shared.limits;
         tracing::info!(target: "rustworld::api", addr = %addr, "metrics listening (http)");
-        Ok(tokio::spawn(async move {
-            let result = server.handle(handle).serve(app.into_make_service()).await;
-            watcher.abort();
-            result
-        }))
+        Ok(serve::spawn(
+            listener,
+            app,
+            |stream| std::future::ready(Ok(stream)),
+            ServeLimits {
+                max_connections: limits.max_connections,
+                idle_timeout: limits.idle_timeout,
+                header_read_timeout: Some(limits.header_read_timeout),
+                grace: SHUTDOWN_GRACE,
+            },
+            shutdown,
+        ))
     }
 }
 

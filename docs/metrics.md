@@ -61,9 +61,10 @@ a scrape during the freeze waits the full 1 s and comes without those families.
 
 A rendered body is reused for 1 s, and scrapes that arrive while one is being rendered wait for it, so any number of
 scrapers (an HA Prometheus pair, say) cost the core one query a second at most; the token is still checked on every
-request. The listener also bounds its clients: request headers must arrive within 5 s (the connection is closed
-otherwise), at most 8 requests are served at once (one more gets 503 at once), and each must be answered within 10 s
-(503 otherwise). These limits are fixed, not settings.
+request. The listener also bounds its clients: at most 256 connections are open at once (one more is closed at once),
+a connection without a request in flight for 30 s is closed (HTTP/1.1 and cleartext HTTP/2 alike), request headers
+must arrive within 5 s (the connection is closed otherwise), at most 8 requests are served at once (one more gets 503
+at once), and each must be answered within 10 s (503 otherwise). These limits are fixed, not settings.
 
 ## Labels
 
