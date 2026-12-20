@@ -731,6 +731,8 @@ decision 2026-12-20):
 
 - Access is by account and account ID only: no HELLO, no `fakeOperLevel` record for IRC operators without an account,
   and the first user comes from `bootstrap_user`.
+- A spy is introduced logged in to its stored account name with no account ID (ID 0); GNUWorld's UserLogin carried
+  the ID too (user's decision, 2026-12-20; Y3).
 - QUOTE, RELOAD, FAKE and ANALYSE are gone; LIST FAKECLIENTS with the fake clients (it now says nothing, like any
   unknown word, while LIST's syntax and HELP LIST still name it, in GNUWorld's words).
 - LASTCOM reads the shared audit log, so it lists what the audit log recorded (the command and its arguments, by
@@ -799,8 +801,6 @@ These are the closest safe behaviour where GNUWorld's could not be kept, or a fi
 - Names and values are not limited to GNUWorld's 100 and 200 characters (P54).
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
 - Padding is by characters, not bytes, so non-ASCII names line up differently (P59).
-- A spy's account ID is not sent at introduce (the core's user spec carries the account name; ircu3 sets the ID)
-  (Y3).
 - At `Ready` the spies' channels are scheduled once every spy has landed or been refused (GNUWorld's introduce is
   synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15).
 - Port-only handling of what GNUWorld's synchronous acts cannot meet: a refused spy join is dropped and a spy not
