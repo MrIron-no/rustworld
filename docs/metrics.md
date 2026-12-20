@@ -163,9 +163,12 @@ Modules (`instance` and `kind` from the config; counts read from the host are si
 | `rustworld_module_dronescan_drone_reports_total` | counter | `instance`, `trigger` | Drone channels reported, by what checked them: `calibration`, `recalibration`, `recheck` (SET, RESET), `join`, `nick` |
 | `rustworld_module_dronescan_drone_channels_active` | gauge | `instance` | Channels on the drone scanner's active list |
 | `rustworld_module_dronescan_join_floods_total` | counter | `instance` | Channels found join flooded (each time one reaches `jc_cutoff` joins in a window) |
-| `rustworld_module_dronescan_glines_queued_total` | counter | `instance` | G-lines added to the G-line queue (join floods and joins across channels) |
+| `rustworld_module_dronescan_glines_queued_total` | counter | `instance` | G-lines added to the G-line queue (join floods, joins across channels and spam rules' GLINE actions) |
 | `rustworld_module_dronescan_glines_sent_total` | counter | `instance` | G-lines sent from the G-line queue |
 | `rustworld_module_dronescan_gline_queue_length` | gauge | `instance` | G-lines waiting in the G-line queue |
+| `rustworld_module_dronescan_spam_matches_total` | counter | `instance`, `event_type` | Spam events that matched a text: `text` (a TEXT pattern matched), `text_repeat` (a TEXT_REPEAT text reached its count) |
+| `rustworld_module_dronescan_spam_rule_fires_total` | counter | `instance` | Spam rules that reached their threshold |
+| `rustworld_module_dronescan_spam_actions_total` | counter | `instance`, `action`, `outcome` | Spam actions run, by `action` (`gline`, `kill`): `done` (G-line queued, kill sent), `skipped` (no address to G-line; the user gone or a channel service), `failed` (the kill not submitted) |
 
 API, database, audit log and logging:
 

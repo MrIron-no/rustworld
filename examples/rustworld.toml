@@ -114,8 +114,9 @@ kind = "cloner"
 config = "modules/cloner.toml"
 enabled = false
 
-# mod.dronescan, GNUWorld's drone scanner (docs/mod/dronescan.md). Being ported: so far its console channel, its users
-# and its exceptional channels. It needs a database: set one in the [core] table of modules/dronescan.toml.
+# mod.dronescan, GNUWorld's drone scanner (docs/mod/dronescan.md): drone channels, join and nick floods, the spam
+# engine and its spy clients. It needs a database: set one in the [core] table of modules/dronescan.toml
+# (`dronescan-import` copies a GNUWorld one). The network grant needs room for its spy clients (max_spy_clients).
 [[module]]
 instance = "dronescan"
 kind = "dronescan"

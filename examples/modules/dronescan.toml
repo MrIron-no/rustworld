@@ -2,6 +2,8 @@
 # keys under snake_case names; every value below is the default, GNUWorld's example. Unknown keys are errors. No
 # setting is applied live: a changed file needs a reload of the instance.
 # Durations are strings: "90" (seconds), "5m", "1h30m", "2d"; each must be longer than zero (except where noted).
+# The spam engine has no keys here: its events, rules, actions, exclusions, monitored channels and spy clients are
+# rows of the database, managed with the SPAM command (HELP SPAM) and copied from GNUWorld by `dronescan-import`.
 
 # The pseudo-user. The network's grant must give the member the `pseudo` scope and allow this nick.
 nick = "E"                              # nickname

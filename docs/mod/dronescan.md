@@ -3,11 +3,15 @@
 The drone scanner, ported from GNUWorld's `mod.dronescan`. How modules work in general is in
 [modules.md](../modules.md).
 
-The port comes in phases (`specs/2026-12-18-mod-dronescan-plan.md`). This page describes what is there now: the
-pseudo-user and its console channel, the database, the commands that manage users and exceptional channels, drone
-detection (report only), join floods with their optional G-lines, and nick floods (report only). The spam engine, its
-SPAM commands and the spy clients are built (phases 4 to 6) and described in full with phase 7; their config keys and
-grant are listed here.
+It does four jobs, as GNUWorld's does: it finds **drone channels** and reports them to its console channel
+([Drone detection](#drone-detection)); it reports **join floods** and can G-line the flooding addresses, and reports
+**nick floods** ([Join floods](#join-floods), [Nick floods](#nick-floods)); its **spam engine** scores what users say
+against rules kept in the database and G-lines or kills at a rule's threshold ([The spam engine](#the-spam-engine));
+and its **spy clients** sit in the channels it watches so the engine sees what is said there
+([Spy clients](#spy-clients)). An oper interface by private message manages it ([Commands](#commands),
+[SPAM](#the-spam-command)). The port's plan is `specs/2026-12-18-mod-dronescan-plan.md`; every behaviour is traced to
+GNUWorld's source in `specs/dronescan-parity-ledger.md`, and where RustWorld differs is listed under
+[Differences from GNUWorld](#differences-from-gnuworld).
 
 ## Setup
 
@@ -59,7 +63,11 @@ The module needs a database: its `[core.database]` pool, or a shared pool named 
 Its tables live in the schema `dronescan`, created and migrated on load; without a database, or when the migration
 fails, the instance does not load. The schema follows GNUWorld's (`doc/dronescan.sql`) with clean names: the users, the
 exceptional channels, the spam events, rules, actions, exclusions, monitored channels and spy clients. GNUWorld's
-`fakeclients` and `comlog` tables are gone: LASTCOM reads the shared audit log.
+`fakeclients` and `comlog` tables are gone: LASTCOM reads the shared audit log. Coming from GNUWorld, `dronescan-import`
+copies its database ([Importing from GNUWorld](#importing-from-gnuworld)).
+
+The spam engine has no config keys: its events, rules, actions, exclusions, monitored channels and spy clients are
+rows of these tables, managed with [SPAM](#the-spam-command) and read again by REHASH.
 
 ## Network grant
 
@@ -110,8 +118,8 @@ logged (`Oper <nick> is not authenticated for using command <word>`). There is n
 access for IRC operators without an account.
 
 Levels are GNUWorld's: 300 for ACCESS, LASTCOM and STATUS, 750 for ADDUSER, MODUSER, REMUSER,
-ADD/REMEXCEPTIONALCHANNEL and REHASH, 1000 for admins. As in GNUWorld, HELP, CHECK, LIST, INFO, INVITE, RESET, SET
-and STATS check no level: any user may run them.
+ADD/REMEXCEPTIONALCHANNEL and REHASH, 1000 for admins; SPAM checks 300 for its LIST and SHOW verbs and 750 for the
+others. As in GNUWorld, HELP, CHECK, LIST, INFO, INVITE, RESET, SET and STATS check no level: any user may run them.
 
 **The first user.** Users are added by users, so a fresh install needs one: set
 `bootstrap_user = { account = "<your services account>", id = <its account ID> }`. The ID is the account's ircu2
@@ -147,12 +155,13 @@ GNUWorld's `OnCTCP`: `DCC …` gets the request back with ` REJECT` added, `PING
 | `LIST ACTIVE\|JOINFLOOD\|USERS\|EXCEPTIONALCHANNELS` | any | The [active list](#drone-detection) (`  [<users>] (<last join, unix seconds>) <channel>`), the channels join flooded in the current window (`  #channel (<joins>)`), the users with their levels, or the exceptional channels. Without a word, GNUWorld's syntax (`SYNTAX: LIST (active\|fakeclients\|joinflood\|users)`); an unknown word, FAKECLIENTS included, gets nothing |
 | `LASTCOM [count] [days]` | 300 | The instance's latest audited commands, newest first: `count` of them (20 by default, at most 100 from the audit log), within the last `days` days (at most 365) when given. Needs the `[audit]` log |
 | `STATUS` | 300 | Uptime (since the process started), the drone tests with their variables (` RANGE     : channelRange: 0.2`), the G-lines waiting in the queue (`GLINEQUEUE : 2`) and the state (`BURSTING` until the network is seen whole, then `RUNNING`) |
-| `REHASH` | 750 | Reloads the users and exceptional channels from the database; answers `Reloading all caches from the database...` and `Done.` whatever the reload did, as GNUWorld (a failure is logged and keeps the caches) |
+| `REHASH` | 750 | Reloads the users, the exceptional channels and the spam tables from the database (the spam graph is rebuilt, the repeat tracking forgotten and the scores kept, as in GNUWorld; the spy clients are resynced); answers `Reloading all caches from the database...` and `Done.` whatever the reload did, as GNUWorld (a failure is logged and keeps the caches) |
 | `RESET` | any | GNUWorld's `resetAndCheck`: sets the console topic, scores every client again against the current calibration and checks every channel. No reply |
 | `SET <option> <value>` | any | Changes a drone detection setting until the instance is reloaded, then does what RESET does; `SET GL ON\|OFF` turns join-flood G-lines on or off ([below](#set)) |
 | `INVITE` | any | Invites you to the console channel, from the pseudo-user (no reply, ever) |
 | `STATS` | any | `Allocated custom data: <scored clients>`, `CM/NM/CC: 0.80/0.10/10`, `jcI/jcC : 10/10`, `ncI/ncC : 10/10` |
-| `HELP [command]` | any | Every command with its syntax, or one command's help |
+| `SPAM <EVENT\|RULE\|ACTION\|EXCLUSION\|SPYCLIENT\|CHAN> <verb> ...` | 300 / 750 | The spam engine's tables and the spy clients ([below](#the-spam-command)): LIST and SHOW at 300, every other verb at 750 (`Access denied.` below) |
+| `HELP [command]` | any | Every command with its syntax, or one command's help; `HELP SPAM [section]` the SPAM overview or a section (EVENT, RULE, ACTION, EXCLUSION, SPYCLIENT, CHAN), word for word GNUWorld's |
 
 Levels are compared as GNUWorld does: ADDUSER and MODUSER want a level from 1 to below yours, REMUSER a target below
 you. MODUSER also wants a target below you, where GNUWorld let a user with 750 lower a 1000. MODUSER changes the level
@@ -410,6 +419,183 @@ not exceptional. A channel that reaches `nc_cutoff` nick changes logs `[W] <chan
 that still exists, then starts again (`[D] Clearing <n> records from the nick counter.`). Nick floods are only
 reported.
 
+## The spam engine
+
+GNUWorld's model, EVENT → RULE → ACTION, from the tables managed with [SPAM](#the-spam-command):
+
+- An **event** says what to look for in which texts. Its `target` is GNUWorld's bitmask of sources: 1 channel
+  PRIVMSG, 2 PRIVMSG to the pseudo-user or a spy, 4 channel NOTICE, 8 PART reason, 16 QUIT reason, 32 NOTICE to the
+  pseudo-user or a spy, 64 CTCP to them, 128 channel CTCP. Two types are evaluated, as in GNUWorld:
+  - `TEXT`: its `param` is a regular expression matched against the text (with case unless the pattern starts with
+    `(?i)`);
+  - `TEXT_REPEAT`: the same text seen `repeat_min_count` times within the event's `point_expiry`, from one user, or
+    with `repeat_crossuser` from anyone (then every participant scores); text matching `repeat_exclusion_regex` is not
+    tracked, and `case_sensitive` says whether repeats compare with case.
+
+  The other types (`ENTROPY_TEXT`, `ENTROPY_NICK`, `JOIN_CHANNEL`, `USERMODE`, `KICK_MSG`, `KICK_COUNT`) and
+  `requires_event_id` are stored and inert, as in GNUWorld.
+- An event that matches scores its points (or the rule's `points_override`) to the sender, at most `max_occurrence`
+  times within `point_expiry` seconds.
+- A **rule** sums the points of its events within their windows, per client or per IP (`points_per`), per channel or
+  over all of them (`score_globally`), and fires at its `threshold`. It applies to every monitored channel but its
+  channel list (`allchans`), or only to its list. `wait_on_rule_id` is stored and inert. A fire resets the rule's
+  score.
+- A fire runs the rule's enabled **actions** in binding order: `GLINE` (on `*@<ip>`, or `<user>@<ip>` for a
+  `GATEWAYIP` address; through the [G-line queue](#the-g-line-queue), reason `AUTO [<users>] <reason> - ID: E…`, `AUTO `
+  only with `prefix_auto`) or `KILL` (by the server; skipped when the user has gone or is a channel service), each
+  after its delay (the binding's, else the action's) plus a random jitter in `[rand_min, rand_max]`.
+- **Exclusions**: a text from a sender matching a `NICK` or `IP` (glob or CIDR) exclusion, an `OPER` exclusion while
+  the sender is an IRC operator, or in a `CHAN` channel, is not checked at all. `GATEWAYIP` checks as usual and only
+  changes the G-line mask.
+
+Which texts are checked: channel PRIVMSGs, NOTICEs and CTCPs (CTCP by its `\1` framing) in a channel the pseudo-user
+is on (a `joinasservice` monitored channel, which it joins, opped, once it is in its console) or a spy is on, counted
+once for the channel's primary spy; PRIVMSGs, NOTICEs and CTCPs to the pseudo-user from users who are not IRC
+operators, and to a spy from anyone (a spy reads no command and answers no CTCP); PART reasons; QUIT reasons, for
+each monitored channel the user was in. A spy's own quit is not checked. A rule fires only for a text in a monitored
+channel, or a private one.
+
+Every fire logs one line to the console, as the pseudo-user (or as the spy that saw it, when it is in the console and
+the rule's `report_source` is `SPYCLIENT`):
+
+```
+[S] <rule>: <nick>!<user>@<host> <ip> in <channels> by <detector> -> <actions> - "<text>"
+```
+
+`<actions>` lists each action (`GLINE 3600s (now)`, `KILL (in 30s)`), or says `report only`; a `silent` rule with no
+enabled action logs nothing. `<detector>` is the spy that saw the text, the channel's primary spy, or the
+pseudo-user. The text has its control characters blanked and is cut at 200 bytes with `...`. A fire in a monitored
+channel also records the rule and time in the channel's row (`last_triggered_*`, shown by SPAM CHAN SHOW).
+
+Patterns compile with `fancy-regex` in GNUWorld's byte semantics (ASCII classes, `.` one byte), with a backtrack limit
+of 100 000 steps per match: a pattern that hits it matches nothing. A pattern that does not compile is refused by
+SPAM EVENT ADD and SET; one already in the database (from an import) is named in a warning at load and REHASH and
+matches nothing.
+
+## Spy clients
+
+Spy clients are users the member introduces from the `spy_clients` table (SPAM SPYCLIENT), through the core's user
+pool, so the spam engine sees the monitored channels the pseudo-user is not on. As in GNUWorld:
+
+- every enabled spy is introduced when the network is ready (a taken nick takes a suffix from 1 to 99), logged in to
+  its account if it has one; it joins `spy_clients_channel` and, with `spy_clients_join_console`, the console;
+- each enabled monitored channel that is not `joinasservice` gets a **primary** spy within ten seconds: from the
+  channel's dedicated spies (SPAM CHAN ADDSPY) when it has some, else from the others; an idle one first, then the
+  least loaded; one cooling down, or one the channel would refuse (`+i`, `+k`, a full `+l`, `+r` without an account, a
+  ban) is passed over unless the channel is `forcejoin`;
+- every minute a channel without a primary is tried again (at most every five minutes), and a channel with a primary
+  may get a temporary **second** spy once per `second_spy_join_interval` (or the channel's
+  `second_spy_join_interval_min`; 0 never);
+- a spy that leaves a channel cools down for a random time in `[rand_rejoin_min, rand_rejoin_max]`; a primary that
+  leaves is replaced (or its second promoted). A spy kicked is reported
+  (`[SpyClient] <spy> was kicked from <channel> by <nick> (<reason>).`); two kicks in 24 hours stop the channel until
+  the instance is loaded again;
+- each spy quits with a random reason after a random time in `[spy_client_quit_min, spy_client_quit_max]` and comes
+  back; one killed, G-lined or split off is replaced in its channels and introduced again;
+- a spy disabled or deleted parts and quits (`Spy client disabled`); REHASH introduces new ones and detaches those
+  gone; at shutdown every spy quits with a random reason.
+
+The grant must make room for them (see [Network grant](#network-grant)): `max_pseudo_users` counts
+`max_spy_clients` + 1 of them, and `channel.join` lets them into `forcejoin` channels.
+
+## The SPAM command
+
+`SPAM <object> <verb> ...` manages the spam engine and the spy clients, with GNUWorld's verbs, abbreviations, fields
+and replies (HELP SPAM `<object>` prints GNUWorld's help for each, with examples). Arguments with spaces are quoted
+(`"..."`, `\"` inside). LIST and SHOW need level 300, every other verb 750; below that the answer is `Access denied.`.
+Each change is written to the database first and takes effect at once (patterns recompiled, the graph relinked, spies
+joined or parted).
+
+| Object | Verbs | |
+|---|---|---|
+| `EVENT` (`E`) | `ADD(A) <name> <type> <target> <param> <points> <expiry> [max_occ] [-rule <rule>] [-repeat_count <n>]`, `DEL(D)`, `LIST(L)`, `SHOW`, `SET(S) <name> <field> <value>` | Fields: name, description, param, target, case_sensitive, points, point_expiry, max_occurrence, requires_event_id, enabled, repeat_crossuser, repeat_min_count, repeat_exclusion_regex |
+| `RULE` (`R`) | `ADD(A) <name> <threshold> [-action <action>]`, `DEL(D)`, `LIST(L)`, `SHOW`, `SET(S)`, `ADDEVENT(AE) <rule> <event> [points]`, `REMEVENT(RE)`, `ADDACTION(AA) <rule> <action> [duration] [reason] [delay]`, `REMACTION(RA)`, `ADDCHAN <rule> <#channel>`, `REMCHAN` | Fields: name, description, threshold, wait_on_rule_id, enabled, points_per, score_globally, allchans, silent, report_source |
+| `ACTION` (`A`) | `ADD(A) <name> <GLINE\|KILL> [duration] [reason] [delay] [prefix_auto]`, `DEL(D)`, `LIST(L)`, `SET(S)` | Fields: name, action_type, duration, reason, delay, rand_min, rand_max, enabled, prefix_auto |
+| `EXCLUSION` (`EX`) | `ADD(A) <CHAN\|NICK\|IP\|OPER\|GATEWAYIP> <value>`, `DEL(D) <id>`, `LIST(L)`, `SET(S) <id> <field> <value>` | Fields: exclusion_type, value |
+| `SPYCLIENT` (`S`) | `ADD(A) <nick> <user> <host> <ip> <realname> [account] [modes]`, `DEL`, `LIST(L)`, `SHOW`, `SET`, `ENABLE(E)`, `DISABLE` | Fields: nick, user, host, ip, realname, account, modes, enabled |
+| `CHAN` (`C`) | `ADD(A) <#channel> [forcejoin 0\|1] [joinasservice 0\|1]`, `DEL`, `LIST(L)`, `SHOW`, `SET`, `ENABLE(E)`, `DISABLE`, `ADDSPY(AS) <#channel> <nick>`, `REMSPY(RS)` | Fields: forcejoin, joinasservice, enabled, secondspyintervalmin |
+
+A channel added or enabled gets its spy within 0 to 300 seconds, as GNUWorld schedules it (the minute's retry may
+come first); a channel deleted or disabled is parted at once.
+
+## Timers
+
+| Timer | Interval | What |
+|---|---|---|
+| Active list | `dc_interval` | Drops the drone channels nobody joined for that long |
+| Calibration | `recalibrate_interval` | Calibrates again and checks every channel not on the active list (not a GNUWorld timer) |
+| Join counter | `jc_interval` | Reports the join floods of the window, queues their G-lines, starts again |
+| Nick counter | `nc_interval` | Reports the nick floods of the window, starts again |
+| G-line queue | `gb_interval` | Sends up to `gb_count` queued G-lines |
+| Spam sweep | 60 s | Drops expired repeat tracking and spent scores; gives up a delayed action whose timer has not fired an hour after it was due |
+| Spam actions | each action's delay | Runs a delayed GLINE or KILL |
+| Spy sweep | 60 s | Second spies, and channels without a primary (each at most every 300 s) |
+| Spy timer | the earliest due | Scheduled spy joins and personal quits |
+
+Every timer starts when the instance loads (the G-line queue's and the sweeps' from `init`, as GNUWorld's run from
+attach). The spam engine's times are unix seconds, GNUWorld's `time(0)`.
+
+## Across a hot upgrade
+
+GNUWorld has no hot upgrade; RustWorld keeps the module's state across one (`save_state`, format 1,
+[modules.md](../modules.md#hot-upgrade-save_state-and-restore_state)):
+
+- **kept**: STATUS's start (the uptime goes on), the active list (the calibration at the first `Ready` does not
+  report its channels again), the G-line queue and the recently G-lined IPs, the spam engine's scores, repeat
+  tracking and delayed actions (each runs when it is due, from the first event after the upgrade), and the spy
+  clients' bookkeeping: which pool user is which spy, the channels each covers as primary or second, cooldowns, kick
+  windows and stopped channels, pending joins and personal quits;
+- **the spies stay on the network**: the core carries them and announces them after the first `Ready`; the module
+  keeps each (no quit, no new introduce), replaces one that left meanwhile, introduces again one that was still on
+  its way, quits again one whose quit was asked before the upgrade, and detaches one deleted or disabled meanwhile;
+- **not kept**: what SET changed (the file's values come back, as after a reload), the join and nick counters and the
+  cross-channel tracker (the grace period after the `Ready` starts them again), and the calibration, made again at
+  the `Ready`.
+
+A state this build cannot read (another format) is refused: the instance then starts fresh, and its carried spies,
+unknown to it, are quit when announced.
+
+## Importing from GNUWorld
+
+`dronescan-import` (built from `crates/mod-dronescan`) copies a GNUWorld dronescan database into the module's schema:
+
+```
+export DRONESCAN_IMPORT_FROM=postgres://gnuworld:secret@oldhost/dronescan
+export DRONESCAN_IMPORT_TO=postgres://rustworld:secret@localhost/dronescan
+cargo run --release -p rustworld-mod-dronescan --bin dronescan-import -- --dry-run --account-id alice=1234
+```
+
+- `DRONESCAN_IMPORT_FROM` is the GNUWorld database (only read, in one read-only, repeatable-read transaction);
+  `DRONESCAN_IMPORT_TO` the database the instance's pool points at. `--from` and `--to` work too, but arguments show
+  in the process list and these URLs usually carry passwords. Error messages never print the URLs.
+- The module's migrations are applied to the target first (they stay applied after a dry run), then everything is
+  written in **one transaction**. `--dry-run` rolls it back and prints what would be imported.
+- A target with rows in any table the import writes is refused. `--force` imports anyway: a row with the same key (an
+  account, a channel, a name or nick without case, an exclusion's type and value, a rule's event or action) is updated,
+  so running it again changes nothing. Nothing is deleted.
+- **Users need their account ID.** GNUWorld's dronescan stores none, and RustWorld's users are identified by account
+  and account ID only: give each with `--account-id <account>=<id>` (ircu2's `acc_id`, X's user ID). A user without
+  one is skipped and listed; add it later with ADDUSER while it is logged in.
+- The output lists the rows written per table and **every source row left out, with the reason**.
+
+| GNUWorld | RustWorld | Notes |
+|---|---|---|
+| `users` | `users` | By `user_name` (lowercased) with `access`, `last_seen`, `created`, `last_updated(_by)`; only with an account ID; a level of 0 or less, or a name that is no account's, is skipped |
+| `exceptionalChannels` | `exceptional_channels` | By casefolded name |
+| `spyclients` | `spy_clients` | By nick without case; an empty account is none |
+| `spam_events` | `spam_events` | By name without case; an event type GNUWorld's HEAD does not have, or a target outside 0 to 255, is skipped; `requires_event_id` follows the imported ids |
+| `spam_rules` | `spam_rules` | By name without case; `points_per` other than `IP` is `CLIENT` and `report_source` other than `SPYCLIENT` is `BOT`, as GNUWorld reads them; `wait_on_rule_id` follows the imported ids |
+| `spam_actions` | `spam_actions` | By name without case; an action type other than GLINE or KILL (GNUWorld's removed REPORT) is skipped |
+| `spam_rule_events`, `spam_rule_actions`, `spam_rule_channels`, `monitored_channel_spyclients` | the same | By the imported rows; a link to a row left out is skipped |
+| `spam_exclusions` | `spam_exclusions` | By type and value; a type GNUWorld does not have is skipped |
+| `monitored_channels` | `monitored_channels` | By name, in lower case; a name that is no channel's is skipped |
+
+GNUWorld's ids are kept where the target does not use them, so the ids the SPAM commands show stay the same on a
+fresh target. A negative number GNUWorld reads as "none" (`max_occurrence`, `duration`, `rand_min`, `rand_max`, the
+overrides, `second_spy_join_interval_min`) is written as NULL, as the SPAM commands write it. `created_by` and
+`modified_by` name the GNUWorld user's account. Not imported: `fakeclients` (gone), `comlog` (LASTCOM reads the audit
+log) and the users' `flags`.
+
 ## Parity decisions
 
 What GNUWorld does that may look wrong, kept on purpose:
@@ -448,6 +634,17 @@ What GNUWorld does that may look wrong, kept on purpose:
   wrongly (`1:0:2:0:3:0:0:4` as `1:0:2:0::4`); the per-IP lists use that text and its order.
 - **Orders** are GNUWorld's maps': the active list by exact channel name, the join windows and nick counts by name in
   ASCII case, the per-IP lists by the IP text.
+- **The spam engine's quirks**: `case_sensitive` does not affect `TEXT` (use `(?i)`); a rule's threshold of 0 or
+  less fires on every text in its scope (each such rule is named in a warning at load and REHASH); scores are never
+  forgotten by REHASH, the repeat tracking is; a spam G-line is queued even when the same mask waits already (the
+  second is dropped by the 120-second window when it comes up); `report_source` signs as the spy only when it is
+  exactly `SPYCLIENT`, and `points_per` scores per IP only when it is exactly `IP`.
+- **The SPAM commands** keep GNUWorld's texts and its traps: `SET <name> name` with no value writes an empty name that
+  no later command can reach (whether to refuse it is for the user); a pseudo-user in a `joinasservice` channel
+  deleted with CHAN DEL stays there, as GNUWorld's bot does.
+- **Spies**: a channel stopped after two kicks stays stopped until the instance is loaded again (ENABLE does not
+  restart it); a message counts for the channel's primary spy only, and with no primary on the network for every spy
+  on the channel; the pseudo-user on a channel counts apart from the spies.
 
 GNUWorld bugs that are fixed:
 
@@ -466,6 +663,13 @@ GNUWorld bugs that are fixed:
 - **Console lines** ended in CR LF in GNUWorld's G-line code (`\r\n`); here they do not.
 - **A G-line on an IP** names the IP as the state has it (`*@::2`), not GNUWorld's printed text, so an IPv6 address
   `ircd_ntoa` prints wrongly is G-lined as itself.
+- **SPAM EVENT, RULE, ACTION and CHAN DEL** left links and pointers to the deleted row in GNUWorld's memory until
+  REHASH (the database cascades); here memory and database agree at once. A refused write leaves memory unchanged too
+  (GNUWorld changed its object first), and a negative value is held as none in memory as in the database.
+- **A spy join of a channel that does not exist** recorded the spy as its primary in GNUWorld, so the retry never
+  came; here nothing is recorded and the retry joins it once it exists.
+- **Spies' quit reasons** were meant to be left unchecked by GNUWorld, but its check ran after the spy was retired, so
+  they were scored; here they are not.
 
 ## Differences from GNUWorld
 
@@ -498,6 +702,50 @@ GNUWorld bugs that are fixed:
   [modules.md](../modules.md)); a channel emptied and joined again within one mesh update counts the rejoin as live.
 - The G-line queue's timer: a G-line the core does not take (its queue is full) goes back to the front and waits for
   the next run. The `ENABLE_LOG4CPLUS` logs (`JF_GLINED`, `JF_CSERVICE`) are not ported.
+- The spam engine's patterns are `fancy-regex`, not PCRE2 (agreed): GNUWorld's byte semantics are kept, but PCRE2-only
+  syntax (recursion `(?R)`, `\K`, backtracking verbs, callouts) does not compile; such a pattern is refused by SPAM
+  EVENT ADD and SET (`Regex compile failed: <error>`, where GNUWorld kept it matching nothing) and warned of at load. A
+  match that runs past 100 000 backtracking steps is no match.
+- SPAM's changes are logged in the audit log, not `comlog`, and `modified_by` names the account that made them
+  (GNUWorld wrote NULL).
+- Hot upgrades keep the state and the spies ([Across a hot upgrade](#across-a-hot-upgrade)); GNUWorld has none.
+- `dronescan-import` imports a user only with its account ID given (`--account-id`), since GNUWorld stores none.
+
+### Proposed deviations, awaiting the user's decision
+
+These are the closest safe behaviour where GNUWorld's could not be kept, or a fix the user has not confirmed yet
+(`specs/dronescan-parity-ledger.md` has each with its GNUWorld lines):
+
+- Cross-user repeat participants are scored in session order, and a private text's `[S]` channels are listed in
+  casefolded-name order: RustWorld has no P10 numerics, and the state keeps channels as a set (S15, S27).
+- Spent spam scores are dropped by the 60-second sweep; GNUWorld's score map grows without bound (S17).
+- `last_triggered_*` is written off the module's task, the latest fire winning; GNUWorld commits synchronously (S23).
+- `[S]` text is sanitised by character, the text being UTF-8 (S25).
+- The repeat tracking is capped at 10 000 occurrences of one text and 50 000 texts, the oldest dropped, with a
+  warning at most once a minute (S46).
+- A delayed action whose timer never fired is dropped an hour after it was due; a refused timer is retried (S47).
+- No G-line for an actor without a parseable address (S53).
+- Long `[S]`, console and reply lines are split at 400 bytes rather than cut at 511 or 512 (S55, P53).
+- SET `case_sensitive` recompiles the TEXT_REPEAT exclusion pattern at once; GNUWorld's kept the old case until REHASH
+  (P16).
+- `points_per` other than CLIENT or IP is refused by the schema (GNUWorld stores any word, read as CLIENT) (P26).
+- Names and values are not limited to GNUWorld's 100 and 200 characters (P54).
+- CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
+- Padding is by characters, not bytes, so non-ASCII names line up differently (P59).
+- The fixes above to SPAM DEL, refused writes and negative values (P13, P15a, P23, P36, P48, P63), the spy join of a
+  missing channel (Y12) and spies' quit reasons (Y29, S43).
+- A spy's account ID is not sent at introduce (the core's user spec carries the account name; ircu3 sets the ID), and
+  an unparseable IP introduces it with no address rather than 0.0.0.0 (Y3).
+- At `Ready` the spies' channels are scheduled once every spy has landed or been refused (GNUWorld's introduce is
+  synchronous) (Y5); a spy's personal quit returns once the network reports it gone (Y15).
+- The minute sweeps do nothing while the link is down (Y19).
+- On unload or reload the spies quit with the core's `module unloaded`, not a random reason (Y20).
+- The grant allows the spies `+i` only; a spy stored with other modes is refused by the network (Y36).
+- Minor ones from phases 1 to 3: the G-line ID counter is not shared with other modules; missing config keys take
+  their defaults instead of failing; extra config validation; exceptional channels keyed by RFC 1459 casefold; the
+  users cache always reloads.
+- Not built, for the user to decide: disabling rules of threshold 0 or less (S21, P25), refusing `SET <name> name`
+  with no value (P57).
 
 ## Metrics
 
@@ -509,7 +757,11 @@ GNUWorld bugs that are fixed:
 - `rustworld_module_dronescan_drone_channels_active` is the size of the active list.
 - `rustworld_module_dronescan_join_floods_total` counts the channels found join flooded.
 - `rustworld_module_dronescan_glines_queued_total` and `rustworld_module_dronescan_glines_sent_total` count the
-  G-lines added to the G-line queue and sent from it; `rustworld_module_dronescan_gline_queue_length` is the number
-  waiting.
+  G-lines added to the G-line queue and sent from it (join floods and spam actions);
+  `rustworld_module_dronescan_gline_queue_length` is the number waiting.
+- `rustworld_module_dronescan_spam_matches_total` (label `event_type`: `text`, `text_repeat`) counts the spam events
+  that matched a text; `rustworld_module_dronescan_spam_rule_fires_total` the rules that reached their threshold.
+- `rustworld_module_dronescan_spam_actions_total` (labels `action`: `gline`, `kill`; `outcome`: `done`, `skipped`,
+  `failed`) counts the spam actions run.
 
 No family is labelled by channel, nick or IP. See [metrics.md](../metrics.md).

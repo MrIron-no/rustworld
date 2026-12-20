@@ -29,7 +29,7 @@ are ported from GNUWorld, the services framework Undernet runs today, with the s
   moves on. RustWorld does not modify ircu3. How RustWorld maps onto ircu3 is in
   [docs/ircu3-interface-contract.md](docs/ircu3-interface-contract.md).
 - **GNUWorld**: the ported modules keep GNUWorld's commands and replies (see [docs/mod/ccontrol.md](docs/mod/ccontrol.md),
-  which also lists where they differ), and `ccontrol-import` copies a GNUWorld ccontrol database. RustWorld is not
+  which also lists where they differ), and `ccontrol-import` and `dronescan-import` copy GNUWorld ccontrol and dronescan databases. RustWorld is not
   a drop-in replacement: it speaks ircu3's mesh protocol, not P10. New modules are written against the Rust module
   API ([docs/modules.md](docs/modules.md)).
 
@@ -66,6 +66,7 @@ To build a container image, see [docs/deployment.md](docs/deployment.md).
 | Prometheus metrics (`[metrics]`) | Working: a separate listener serving `GET /metrics` only (optional bearer token), handed over by a hot upgrade; core, module, mod.ccontrol, API, database and logging families, and a metrics API on `Ctx` for modules. Tested with the fake backend, unit and process tests |
 | `mod.debug` | Working, tested on a real ircu3 network |
 | `mod.ccontrol` | Working, tested on a real ircu3 network (43 of 43 milestone checks). Needs PostgreSQL, and a grant with its scopes and user modes |
+| `mod.dronescan` | Ported from GNUWorld: drone channels, join and nick floods, the spam engine with its SPAM commands, and spy clients; keeps its state and spies across a hot upgrade. Covered by the test suite and an optional stage of `just milestone` (not yet run on a real network). Needs PostgreSQL, and a grant with room for its spy clients |
 | `mod.cloner` | A test module (never for production): loads clones through the core's user pool. Tested in an optional stage of `just milestone`; needs a grant with room for the clones |
 | Hot upgrade by process handover | Working (`rustworld ctl upgrade`, `SIGUSR2`): the old process hands its frozen core, ircu3 member and API (and metrics) listener to the new binary and exits; pseudo-users stay and modules keep their state. The member's links redial within ircu3's 2 s reachability window. Rolls back on any failure before the commit. Tested across processes with the fake backend and in-process with ircu3; `just milestone` covers it on a real network |
 | Real-network test | `just milestone` runs RustWorld as a service member of an ircu3 network in Docker (see [docs/testing.md](docs/testing.md)) |
@@ -110,7 +111,7 @@ just db-up     # PostgreSQL for the database tests (see docs/testing.md)
 | [docs/metrics.md](docs/metrics.md) | The Prometheus listener and every metric family |
 | [docs/hot-upgrade.md](docs/hot-upgrade.md) | Replacing the running daemon without the network seeing it |
 | [docs/testing.md](docs/testing.md) | The real ircu3 mesh test (`just milestone`) and the database tests |
-| [docs/mod/debug.md](docs/mod/debug.md), [docs/mod/s3test.md](docs/mod/s3test.md), [docs/mod/ccontrol.md](docs/mod/ccontrol.md), [docs/mod/cloner.md](docs/mod/cloner.md) | The ported modules: setup, commands, differences from GNUWorld |
+| [docs/mod/debug.md](docs/mod/debug.md), [docs/mod/s3test.md](docs/mod/s3test.md), [docs/mod/ccontrol.md](docs/mod/ccontrol.md), [docs/mod/cloner.md](docs/mod/cloner.md), [docs/mod/dronescan.md](docs/mod/dronescan.md) | The ported modules: setup, commands, differences from GNUWorld |
 | [docs/deployment.md](docs/deployment.md) | Building the container image and running it as a service member |
 | [docs/ircu3-interface-contract.md](docs/ircu3-interface-contract.md) | How the ircu3 adapter maps onto `ircu3-service` |
 
@@ -128,6 +129,7 @@ just db-up     # PostgreSQL for the database tests (see docs/testing.md)
 | `crates/metrics` | `rustworld-metrics` | The Prometheus registry, the core's metric families, the scrape-time view, module families |
 | `crates/util` | `rustworld-util` | Helpers shared by modules: time, masks, IP blocks, IRC names, text and command parsing |
 | `crates/mod-ccontrol` | `rustworld-mod-ccontrol` | `mod.ccontrol`, the oper service ported from GNUWorld, and the `ccontrol-import` tool |
+| `crates/mod-dronescan` | `rustworld-mod-dronescan` | `mod.dronescan`, the drone scanner and spam engine ported from GNUWorld, and the `dronescan-import` tool |
 | `crates/mod-cloner` | `rustworld-mod-cloner` | `mod.cloner`, the clone loader ported from GNUWorld, for load and behaviour tests only |
 | `crates/mod-debug` | `rustworld-mod-debug` | `mod.debug`, the diagnostics module ported from GNUWorld |
 | `crates/mod-s3test` | `rustworld-mod-s3test` | `mod.s3test`, a test-only module for server-sourced actions |
