@@ -1,7 +1,9 @@
 //! The spy bookkeeping as pure code: selection ([`select`]), the channels ([`channels`]), the life of a spy
 //! ([`life`]), and the wiring through `handle` ([`wire`]). `dc` = dronescan.cc, `SC` = SPAMCommand.cc.
 
+mod apply;
 mod channels;
+mod events;
 mod life;
 mod select;
 mod wire;

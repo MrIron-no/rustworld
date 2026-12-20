@@ -9,12 +9,12 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MessageId, MsgKind, SessionI
 use crate::commands::tests::{Fixture, ME, net};
 use crate::spy::Live;
 
-const SPY: SessionId = SessionId(1001);
-const SECOND: SessionId = SessionId(1002);
+pub(super) const SPY: SessionId = SessionId(1001);
+pub(super) const SECOND: SessionId = SessionId(1002);
 
 /// [`net`] with the spies `spyone` (1001, also in the console channel) and `spytwo` (1002), dave (4) and both spies
 /// in `#spam`.
-fn spy_net() -> rustworld_mesh::State {
+pub(super) fn spy_net() -> rustworld_mesh::State {
     let mut state = net();
     let extra = StateBuilder::new()
         .user(1001, "spyone", "spy", "spy.example", "10.9.0.1")
@@ -35,7 +35,7 @@ fn spy_net() -> rustworld_mesh::State {
 
 /// A RUNNING module with a rule `r` (5 points for `buy` in channel PRIVMSGs, threshold 5), `#spam` monitored, spies
 /// 1 `spyone` and 2 `spytwo` on the network, spyone `#spam`'s primary and spytwo its second.
-async fn fixture(test: &str, config: &str) -> Option<Fixture> {
+pub(super) async fn fixture(test: &str, config: &str) -> Option<Fixture> {
     let mut f = Fixture::new_on(test, config, spy_net()).await?;
     f.deliver(NetEvent::Ready).await;
     for line in [
@@ -206,12 +206,15 @@ async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
     let chan = || InboundTarget::Channel("#spam".to_owned());
     f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SPY]))
         .await;
-    // The test host refuses a line from a session that is no pool user of its own: the spy was asked to send it.
-    let (_, log) = f.take_logs();
-    assert!(
-        log.iter().any(|l| l.starts_with("spam report not sent")),
-        "{log:?}"
-    );
+    let from_spy: Vec<rustworld_mesh::Action> = f
+        .actions()
+        .await
+        .into_iter()
+        .filter(|a| {
+            matches!(a, rustworld_mesh::Action::Message { source: rustworld_mesh::Source::Pseudo(s), .. } if *s == SPY)
+        })
+        .collect();
+    assert_eq!(from_spy.len(), 1, "{from_spy:?}");
     // spytwo (not in the console) as the primary: the pseudo-user sends it.
     f.module_mut().spies.active.insert("#spam".to_owned(), 2);
     f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SECOND]))

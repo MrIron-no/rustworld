@@ -347,11 +347,18 @@ async fn chan_enable_and_disable_act_at_once() {
     );
     assert!(!f.store().spam().monitored[0].enabled);
     assert!(f.module_mut().spies.joins.is_empty() && f.module_mut().spies.active.is_empty());
-    // The part is asked; the test host's core refuses it, the session being no pool user of its own.
-    let (_, log) = f.take_logs();
-    assert!(
-        log.iter().any(|l| l.starts_with("spy part of #a failed")),
-        "{log:?}"
+    let parts: Vec<Action> = f
+        .sent()
+        .into_iter()
+        .filter(|a| matches!(a, Action::Part { .. }))
+        .collect();
+    assert_eq!(
+        parts,
+        [Action::Part {
+            session: SessionId(1001),
+            channel: "#a".to_owned(),
+            reason: String::new()
+        }]
     );
     // A joinasservice channel enabled: the pseudo-user joins.
     assert_eq!(

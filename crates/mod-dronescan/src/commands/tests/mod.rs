@@ -165,13 +165,22 @@ impl Fixture {
         let config = Config::parse(&toml::from_str(config).unwrap()).unwrap();
         let mut module = Dronescan::new(config);
         module.store = Some(Store::open(pool.clone()).await.unwrap());
+        // Sessions from 1000 on are the module's pool users (its spies), landed, with the pool linked; the network has
+        // no service grant, so an introduce is refused (`NotAllowed`).
+        let spies: Vec<SessionId> = net.users.keys().copied().filter(|s| s.0 >= 1000).collect();
         let net = Arc::new(net);
-        let (ctx, log) = Ctx::new_for_test_answering(
+        let (ctx, log) = Ctx::new_for_test_answering_with(
             "dronescan",
             module.manifest().scopes,
             Some(ME),
             Arc::clone(&net),
             |_: &Action| Outcome::Confirmed,
+            |parts| {
+                parts.pool.set_linked(true);
+                for s in spies {
+                    parts.pool.land_for_test("dronescan", s);
+                }
+            },
         );
         Some(Fixture {
             module,
@@ -183,6 +192,11 @@ impl Fixture {
             pool,
             _db: db,
         })
+    }
+
+    /// The module's context.
+    pub(crate) fn ctx(&self) -> &Ctx {
+        &self.ctx
     }
 
     /// The module's store.
@@ -271,6 +285,14 @@ impl Fixture {
             _ => true,
         });
         out
+    }
+
+    /// Every action the host was sent since the last call, console lines included, apart from the replies
+    /// [`Fixture::send`] returned.
+    pub(crate) async fn actions(&mut self) -> Vec<Action> {
+        let (actions, _) = self.log.take().await;
+        self.others.extend(actions);
+        std::mem::take(&mut self.others)
     }
 
     /// The actions the host was sent other than replies, since the last call.
