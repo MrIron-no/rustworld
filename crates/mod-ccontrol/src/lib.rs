@@ -63,6 +63,11 @@
 //! An oper with `auto_op` on is made an IRC operator, of the class `[oper_classes]` names for its level, when one of
 //! its clients is recognised, and deopered when it no longer qualifies: see `auto_op`.
 //!
+//! # Single sign-on
+//!
+//! A client logged in to an oper's account that is an IRC operator is told `Authentication successful as <account>! `
+//! and the msgchan gets GNUWorld's `AUTHENTICATED` line: see `auth`.
+//!
 //! # Log copies
 //!
 //! The module subscribes to its own log records: every line it logs to its main target (the msgchan) at INFO or above
@@ -77,6 +82,7 @@
 #![warn(missing_docs)]
 
 pub mod access;
+pub(crate) mod auth;
 pub(crate) mod auto_op;
 pub mod checks;
 mod cmd_changline;
@@ -177,6 +183,8 @@ pub struct CControl {
     auto_glines: gline_ops::RecentMasks,
     /// The remote opers this instance gave.
     auto_op: auto_op::AutoOp,
+    /// The clients authenticated as opers (GNUWorld's single sign-on).
+    auth: auth::Auth,
     /// Whether the next `Ready` follows a link (the load, or a `LinkLost`): the stored G-lines are then sent again, as
     /// GNUWorld's `BurstGlines` does (see `gline_ops`).
     bursting: bool,
@@ -203,6 +211,7 @@ impl CControl {
             gline_ops: gline_ops::GlineOps::default(),
             auto_glines: gline_ops::RecentMasks::default(),
             auto_op,
+            auth: auth::Auth::default(),
             bursting: true,
         }
     }
@@ -474,7 +483,7 @@ impl Module for CControl {
                     commands::dispatch(self, ctx, msg, &d.snapshot).await;
                 }
                 // Only the timer this instance armed counts. A hot upgrade hands the old process's pending timers over,
-                // but this module keeps no state across it and arms a fresh timer in `init`; the imported one (whose
+                // but this module carries no timer across it and arms a fresh timer in `init`; the imported one (whose
                 // id it never stored) is stale and ignored, so maintenance does not run on two schedules.
                 NetEvent::Timer { id } if self.maintenance_timer == Some(*id) => {
                     self.maintenance(ctx, now_ms()).await;
@@ -576,7 +585,9 @@ impl Module for CControl {
                 for mask in checks::store_auto_glines(&self.checks, ctx, store).await {
                     self.auto_glines.note(&casefold(&mask), now);
                 }
-                // Last, so it sees what a command or the maintenance did to the oper table.
+                // Last, so they see what a command or the maintenance did to the oper table.
+                self.auth
+                    .handle(ctx, store.snapshot(), &d.snapshot, &d.event, now_ms());
                 self.auto_op.handle(
                     ctx,
                     &self.config,

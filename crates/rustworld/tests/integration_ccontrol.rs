@@ -294,6 +294,17 @@ impl Env {
                 }
                 tokio::time::sleep(Duration::from_millis(3)).await;
             }
+            // The bootstrap oper alice is an IRC operator at `Ready`: she is told she is authenticated (GNUWorld's
+            // single sign-on) before any command, so that notice is no command's answer.
+            if o.bootstrap_coder.is_some() {
+                until_secs(20, "alice's authentication notice", || {
+                    env.fake.submitted().iter().any(|(_, a)| {
+                        matches!(a, Action::Message { target: MsgTarget::User(s), text, .. }
+                            if *s == sid(1) && text.starts_with("Authentication successful as "))
+                    })
+                })
+                .await;
+            }
         }
         Some(env)
     }

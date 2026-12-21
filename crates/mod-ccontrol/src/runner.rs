@@ -33,6 +33,11 @@
 //! The `Resync` waits for the next event the runner receives. Some event always comes within the maintenance interval,
 //! the module's own timer, so the delay is bounded by it.
 //!
+//! # Hot upgrade
+//!
+//! The runner hands over the clients authenticated as opers (see `auth`), which it shares with the module task, so a
+//! login is announced once across an upgrade. Nothing else is carried.
+//!
 //! A panic of the module task ends the instance at its next event, as a panic in `handle` would. Dropping the runner
 //! (an unload or a reload) ends the module task, and with it the tasks waiting for the network's answers.
 
@@ -161,6 +166,8 @@ pub struct Runner {
     checks: SharedChecks,
     /// The outcomes the module task waits for.
     wanted: WantedOutcomes,
+    /// The clients authenticated as opers, shared with the module task (saved and restored across a hot upgrade).
+    auth: crate::auth::SharedSessions,
     /// The module, until `init` hands it to its task.
     module: Option<CControl>,
     worker: Option<Worker>,
@@ -195,6 +202,7 @@ impl Runner {
             config: module.config.clone(),
             checks: module.checks.clone(),
             wanted: module.pending_glines.wanted(),
+            auth: module.auth.shared(),
             module: Some(module),
             worker: None,
             capacity,
@@ -513,6 +521,22 @@ impl Module for Runner {
 
     fn routes(&self, ctx: Ctx) -> Option<axum::Router> {
         Some(crate::routes::router(ctx))
+    }
+
+    /// The clients authenticated as opers (see `auth`).
+    fn save_state(&self) -> Option<(u32, Vec<u8>)> {
+        match crate::auth::save(&self.auth) {
+            Ok(bytes) => Some((crate::auth::STATE_VERSION, bytes)),
+            Err(e) => {
+                tracing::error!(error = %e, "ccontrol state not handed over");
+                None
+            }
+        }
+    }
+
+    /// Takes the clients authenticated as opers that the old process handed over.
+    fn restore_state(&mut self, version: u32, bytes: &[u8]) -> Result<(), ModuleError> {
+        crate::auth::restore(&self.auth, version, bytes)
     }
 
     fn reload_config(&mut self, _ctx: &Ctx, raw: &toml::Table) -> Result<(), ModuleError> {

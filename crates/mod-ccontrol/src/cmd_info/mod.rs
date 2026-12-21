@@ -64,7 +64,7 @@ fn more_not_shown(n: usize, what: &str) -> String {
 }
 
 /// The name of network member `id`, or its number when the network config does not list it.
-fn server_name(state: &State, id: ServerId) -> String {
+pub(crate) fn server_name(state: &State, id: ServerId) -> String {
     state
         .network
         .as_ref()

@@ -137,6 +137,7 @@ Final status of each row. Line numbers checked: processGlineQueue is ccontrol.cc
 | M22 | fixed: the mode string passes through (a NUL/CR/LF, which no IRC line carries, is refused with the usage). | cmd_channel.rs `mode` | `mode_passes_the_mode_string_through` |
 | M23 | fixed: `#` added by KICK only (INVITE and TOPIC look up as typed); DEOP's 64-character nick check; a limit of 0 admits the first client of a block. | cmd_channel.rs, limits.rs | `only_kick_adds_the_leading_hash`, `deop_refuses_a_nick_longer_than_64`, `a_limit_of_zero_admits_the_first_client` |
 | auto_op | deviation (user) | auto_op.rs | `operators_it_did_not_oper_are_never_deopered` |
+| OkAuthUser's auto-op (cc.cc:1630-1634) | deviation (user), as auto_op: the `REMOTE OPER` line is auto_op's and logged once; the single sign-on (`AUTHENTICATED` and the notices, ledger 1) is auth.rs's and logs no `REMOTE OPER`. A client auto_op opers is authenticated at its `OperChange` (2026-12-21). | auto_op.rs, auth.rs | `a_client_auto_op_opers_is_then_authenticated` |
 | T1 | fixed (1209600). | gline/check.rs | `gline_time_limits`, `forcegline_limits` |
 | T2 | fixed (`CHANGLINE command`). | cmd_changline.rs | `forcechangline_refusals` |
 | T3 | fixed (300). | gline/mod.rs `CHANNEL_MAX` | `channel_names_longer_than_gnuworld_takes_are_refused` |

@@ -141,6 +141,32 @@ any command, even one it was denied. Managing opers follows GNUWorld:
 An IRC operator who joins one of the oper channels is opped there. Replies are NOTICEs when the oper's `use_notice`
 flag is set (`MODUSER -mt n`), PRIVMSGs otherwise.
 
+### Single sign-on
+
+As GNUWorld's ccontrol does for a client logged in to an oper's account, mod.ccontrol tells a client it recognises as
+an oper (by account and account ID, as above) that is an IRC operator:
+
+```
+Authentication successful as alice!
+```
+
+(GNUWorld's text, with its trailing space), or for a suspended oper `Authentication successful as alice, however you
+are currently suspended `. The msgchan gets `(alice) - <nick!user@host> - AUTHENTICATED (<server>)`. When other
+clients are authenticated as the same oper, the new client is also told `The following clients are already
+authenticated as alice:` and `    <nick!user@host> (<first label of its server>.*)` for each, and each of them `New
+authentification as you (alice) by <nick!user@host>` (GNUWorld's spelling). The lines are NOTICEs or PRIVMSGs by the
+oper's `use_notice`.
+
+It happens when a client connects logged in, logs in, or becomes an IRC operator while logged in, and for every
+client on the network when the module becomes ready (as GNUWorld's burst). A client that is not an IRC operator is
+not told: GNUWorld would need a host mask for it, and RustWorld has none; a client the member opers for
+[auto_op](#remote-oper-auto_op) is told once it is opered. A client is told once per login: it is told again after it
+logs out and in, after it changes account, and after the member lost its link (as GNUWorld loses the clients of a
+split), but not after a hot upgrade, which carries who was told.
+
+GNUWorld's storing of a missing account ID (with its two notices) is not ported: RustWorld stores the ID when the
+oper is made and never binds one later.
+
 ### ADDUSER of an offline account
 
 ADDUSER needs the account's ID. A client logged in to the account with a non-zero ID gives it; when nobody is, the
@@ -162,7 +188,8 @@ operator by the member's server when mod.ccontrol recognises one of its clients 
 GNUWorld's AutoOp does at LOGIN: a client that connects logged in to the oper's account, a client that logs in to it
 (or whose account changes to it), and every such client already on the network when the module becomes ready or
 resyncs. A suspended oper is not opered. The client sees `MODE <nick> +o`, `381` and the class notice, and `WHOIS`
-shows `313`; the msgchan gets `(<account>) - <nick!user@host> - REMOTE OPER (+o <class>)`.
+shows `313`; the msgchan gets `(<account>) - <nick!user@host> - REMOTE OPER (+o <class>)`. Once opered, the client gets the
+[single sign-on](#single-sign-on) notice and the msgchan its `AUTHENTICATED` line; `REMOTE OPER` is logged once.
 
 **Operator classes by level.** `[oper_classes]` in `modules/ccontrol.toml` names the network operator class each
 level gets:
@@ -502,6 +529,8 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
   its account ID are the identity ([Access and levels](#access-and-levels)). A client whose account has no ID is no
   oper, where GNUWorld let one through. Nothing suspends an oper automatically; only SUSPEND does. An IRC operator
   with no oper record gets `Sorry, you must be logged in to an oper account to run this command` and no CTCP answer.
+  [Single sign-on](#single-sign-on) is GNUWorld's, its SSO flag always on; without host masks it tells IRC operators
+  only.
 - **Silence to non-opers.** An unknown word from a client that is neither an oper nor an IRC operator is not answered
   and is charged flood points (GNUWorld answers `Unknown command`).
 - **Rights follow the level.** An oper holds the rights of its current level plus per-oper overrides, so a level
