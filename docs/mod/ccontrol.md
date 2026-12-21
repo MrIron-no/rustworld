@@ -159,7 +159,7 @@ oper's `use_notice`.
 
 It happens when a client connects logged in, logs in, or becomes an IRC operator while logged in, and for every
 client on the network when the module becomes ready (as GNUWorld's burst). A client that is not an IRC operator is
-not told: GNUWorld would need a host mask for it, and RustWorld has none; a client the member opers for
+not told: GNUWorld authenticates one through the oper's host masks, which are not ported yet; a client the member opers for
 [auto_op](#remote-oper-auto_op) is told once it is opered. A client is told once per login: it is told again after it
 logs out and in, after it changes account, and after the member lost its link (as GNUWorld loses the clients of a
 split), but not after a hot upgrade, which carries who was told.
@@ -529,8 +529,8 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
   its account ID are the identity ([Access and levels](#access-and-levels)). A client whose account has no ID is no
   oper, where GNUWorld let one through. Nothing suspends an oper automatically; only SUSPEND does. An IRC operator
   with no oper record gets `Sorry, you must be logged in to an oper account to run this command` and no CTCP answer.
-  [Single sign-on](#single-sign-on) is GNUWorld's, its SSO flag always on; without host masks it tells IRC operators
-  only.
+  [Single sign-on](#single-sign-on) is GNUWorld's, its SSO flag always on; the host masks are not ported yet, so it
+  tells IRC operators only.
 - **Silence to non-opers.** An unknown word from a client that is neither an oper nor an IRC operator is not answered
   and is charged flood points (GNUWorld answers `Unknown command`).
 - **Rights follow the level.** An oper holds the rights of its current level plus per-oper overrides, so a level

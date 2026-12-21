@@ -14,8 +14,8 @@
 //!
 //! The account names an oper whose stored account ID equals the client's ([`Snapshot::oper_of`], RustWorld's rule;
 //! nothing binds an ID). GNUWorld's SSO flag is not ported and counts as on. A client that is not an IRC operator
-//! would need SSOOO off and a matching host mask; RustWorld ports no host masks, so, as in GNUWorld with no mask, only
-//! an IRC operator is authenticated. A client `auto_op` opers is authenticated at its `OperChange`.
+//! would need SSOOO off and a matching host mask; the host masks are not ported yet, so, as in GNUWorld with no
+//! mask, only an IRC operator is authenticated. A client `auto_op` opers is authenticated at its `OperChange`.
 //!
 //! A client already authenticated is skipped (GNUWorld's `IsAuth`). The set of authenticated sessions loses a client
 //! that quits or is killed, logs out or changes account, and the whole set goes at `LinkLost` (GNUWorld loses the
@@ -28,8 +28,9 @@
 //! currently suspended `); when other clients are authenticated as the same oper, the client is told `The following
 //! clients are already authenticated as <account>:` and `    <nick!user@host> (<label>.*)` for each, and each of
 //! them `New authentification as you (<account>) by <nick!user@host>`. The msgchan gets
-//! `(<account>) - <nick!user@host> - AUTHENTICATED (<server>)`. The notices come from the pseudo-user, as PRIVMSGs for an oper whose `use_notice` is
-//! off (GNUWorld's `ccontrol::Notice`, ccontrol.cc:984-1005). The `REMOTE OPER` line is `auto_op`'s alone.
+//! `(<account>) - <nick!user@host> - AUTHENTICATED (<server>)`. The notices come from the pseudo-user, as PRIVMSGs
+//! for an oper whose `use_notice` is off (GNUWorld's `ccontrol::Notice`, ccontrol.cc:984-1005). The `REMOTE OPER`
+//! line is `auto_op`'s alone.
 //!
 //! Not ported: storing a missing account ID with its two notices (ccontrol.cc:1561-1569; RustWorld stores IDs when an
 //! oper is made and never binds one later) and `Error in authentication as %s` (ccontrol.cc:1591-1592; there is no
@@ -216,7 +217,7 @@ impl Auth {
         let Some(oper) = tables.oper_of(user) else {
             return;
         };
-        // ccontrol.cc:1553-1559: without host masks only an IRC operator.
+        // ccontrol.cc:1553-1559: the host masks are not ported yet, so only an IRC operator.
         if !user.shows_oper() {
             return;
         }
