@@ -1348,7 +1348,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 [[package]]
 name = "ircu3-bootstrap"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "anyhow",
  "hex",
@@ -1366,7 +1366,7 @@ dependencies = [
 [[package]]
 name = "ircu3-core"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -1380,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "ircu3-irc"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1398,7 +1398,7 @@ dependencies = [
 [[package]]
 name = "ircu3-node"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "ircu3-core",
  "postcard",
@@ -1410,7 +1410,7 @@ dependencies = [
 [[package]]
 name = "ircu3-p10"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "ircu3-core",
  "serde",
@@ -1419,7 +1419,7 @@ dependencies = [
 [[package]]
 name = "ircu3-platform"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "libc",
  "rustls",
@@ -1432,7 +1432,7 @@ dependencies = [
 [[package]]
 name = "ircu3-service"
 version = "0.1.0"
-source = "git+https://github.com/MrIron-no/ircu3?rev=c9a9f0f50c38148bbdf9d703bd524acd59b0ded6#c9a9f0f50c38148bbdf9d703bd524acd59b0ded6"
+source = "git+https://github.com/MrIron-no/ircu3?rev=5f40bb6942d26f9e8d3b399943f985deb0396a98#5f40bb6942d26f9e8d3b399943f985deb0396a98"
 dependencies = [
  "hex",
  "ircu3-bootstrap",
