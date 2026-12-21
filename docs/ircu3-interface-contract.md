@@ -325,7 +325,9 @@ A check reaches RustWorld when a `[[registration.check]]` of the signed config n
 grant holds `query.answer`. If the member is unreachable, the check's `on_unreachable` decides. RustWorld handles the
 `dronecheck` kind only, the check iauthd-c runs for ccontrol's connection limits: the core parses its line
 (`CHECK <nick> <user> <ip> <host> [<certfp>] <account|*> :<realname>`, the fingerprint only for a client with a TLS
-certificate) into a `RegCheck`. Other kinds are not for RustWorld: a `verify` check (`VERIFY …`), a `custom` kind's
+certificate) into a `RegCheck`. As GNUWorld does for iauthd (`ddd.cc` 1968-2010), the account may be left out
+(`... <host> :<realname>`, older iauthd senders, relayed from P10 servers: no account), and a line with no ` :` takes
+the rest after the host as the real name. Other kinds are not for RustWorld: a `verify` check (`VERIFY …`), a `custom` kind's
 own template, or any line it cannot parse, is answered `OK` by the core (fail-open) with a WARN, so a network that
 routes one to the member by mistake never holds registrations on it.
 

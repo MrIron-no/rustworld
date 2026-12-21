@@ -59,7 +59,9 @@ impl RegCheck {
     /// The verb and the four fields after it are single space-separated words. Then come the certificate fingerprint
     /// (only for a client with one) and the account, and the real name is everything after the ` :` that follows the
     /// account (so it may contain spaces, and may be empty). The account is the word before the real name; `*` means
-    /// none.
+    /// none. As in GNUWorld's iauthd check (`ddd.cc` 1968-2010), the account may be left out (`... <host> :<real
+    /// name>`, older iauthd senders: no account), and a line with no ` :` at all takes the rest after the host as the
+    /// real name, with no account.
     pub fn parse(key: u64, line: &str) -> Result<RegCheck, CheckParseError> {
         // `splitn` keeps the rest in one piece. The host may be an IPv6 address starting with `:`, so the fields up to
         // it are taken by position; after it, no word but the real name starts with `:`.
@@ -77,9 +79,25 @@ impl RegCheck {
         let ident = field("user")?;
         let ip = field("ip")?;
         let host = field("host")?;
-        let rest = field("account")?;
-        if rest.starts_with(':') {
-            return Err(CheckParseError::MissingField("account"));
+        let rest = field("realname")?;
+        // No account: the real name follows the host at once, or (no ` :` at all) is the rest of the line.
+        let bare = match rest.strip_prefix(':') {
+            Some(realname) => Some(realname),
+            None if !rest.contains(" :") => Some(rest),
+            None => None,
+        };
+        if let Some(realname) = bare {
+            let ip = ip.parse().map_err(|_| CheckParseError::BadIp)?;
+            return Ok(RegCheck {
+                key,
+                nick: nick.to_owned(),
+                ident: ident.to_owned(),
+                ip,
+                host: host.to_owned(),
+                account: None,
+                realname: realname.to_owned(),
+                server: None,
+            });
         }
         let (words, realname) = rest
             .split_once(" :")
@@ -220,15 +238,37 @@ mod tests {
         );
     }
 
+    /// GNUWorld's iauthd check (ddd.cc 1968-2010): the account may be left out, and a line without ` :` takes the
+    /// rest as the real name.
+    #[test]
+    fn the_account_may_be_left_out_as_gnuworld_reads_iauthd() {
+        let c =
+            RegCheck::parse(1, "CHECK Telac ~telac 10.1.2.3 h.example :Modern IRC BABY!").unwrap();
+        assert_eq!(c.account, None);
+        assert_eq!(c.realname, "Modern IRC BABY!");
+        assert_eq!(c.host, "h.example");
+        let c = RegCheck::parse(1, "CHECK n u 10.0.0.1 h :").unwrap();
+        assert_eq!((c.account, c.realname.as_str()), (None, ""));
+        let c = RegCheck::parse(1, "CHECK n u 10.0.0.1 h * realname words").unwrap();
+        assert_eq!((c.account, c.realname.as_str()), (None, "* realname words"));
+        let c = RegCheck::parse(1, "CHECK n u 10.0.0.1 h acct :real").unwrap();
+        assert_eq!(
+            (c.account.as_deref(), c.realname.as_str()),
+            (Some("acct"), "real")
+        );
+        assert_eq!(
+            RegCheck::parse(1, "CHECK n u 999.1.1.1 h :real"),
+            Err(CheckParseError::BadIp)
+        );
+    }
+
     #[test]
     fn rejects_malformed_lines() {
         use CheckParseError::*;
         let cases = [
             ("", MissingField("verb")),
             ("CHECK", MissingField("nick")),
-            ("CHECK n u 10.0.0.1 h *", MissingField("realname")),
-            ("CHECK n u 10.0.0.1 h * realname", MissingField("realname")),
-            ("CHECK n u 10.0.0.1 h :real", MissingField("account")),
+            ("CHECK n u 10.0.0.1 h", MissingField("realname")),
             ("CHECK n u 10.0.0.1 h fp acc more :real", ExtraField),
             ("CHECK n  u 10.0.0.1 h * :r", MissingField("user")),
             ("CHECK n u 999.0.0.1 h * :r", BadIp),
