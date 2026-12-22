@@ -319,7 +319,7 @@ the module needs a pseudo-user presence, in the channel). Each `LogChannel` has 
 `exclude` given **below** the instance's target: `"limits"` is `module::<instance>::limits`; empty `targets` is every
 record of the instance. While the module runs, each is an irc log sink, with the queue, sanitising, rate limit and drop
 reports of a configured one ([logging.md](logging.md#module-log-channels)); its level cap and rate come from
-`[core.log]` of the instance's file. It is removed when the module stops (unload, reload, failure). Name the channels
+`[core.log]` of the instance's file, or from `[core.log.channel."<channel>"]` there for that channel. It is removed when the module stops (unload, reload, failure). Name the channels
 from your config, as mod.ccontrol does:
 
 ```rust

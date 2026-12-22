@@ -130,6 +130,7 @@ pub fn check_config(path: &Path) -> anyhow::Result<()> {
     for warning in config::warnings(&loaded.core)
         .into_iter()
         .chain(config::log_sink_warnings(&loaded.core, &declared))
+        .chain(config::log_override_warnings(&loaded, &declared))
         .chain(config::irc_sink_via_warnings(
             &loaded.core,
             &pseudo_instances(&manifests),

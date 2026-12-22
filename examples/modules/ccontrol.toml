@@ -63,3 +63,10 @@ max_connections = 4                     # pool maximum (default 8)
 [core.log]
 level = "info"                          # no record more verbose than this is posted (default "info")
 rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit of each channel (this is the default)
+
+# One channel's own level and/or rate, instead of the above; an unset key is the table's. The channel is one of the
+# module's log channels (msgchan or limitschan), in any case; one that is neither is warned about and does nothing.
+# [core.log.channel."#opers"]
+# level = "warn"
+# [core.log.channel."#ccontrol-limits"]
+# rate = { lines = 20, per_secs = 2, burst = 40 }

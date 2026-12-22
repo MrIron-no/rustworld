@@ -371,6 +371,34 @@ async fn a_declared_log_channel_is_posted_by_the_pseudo_user_while_the_module_ru
 }
 
 #[tokio::test]
+async fn a_per_channel_override_sets_the_level_of_the_declared_channel() {
+    let (dispatch, log) = logger("");
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    // The table caps at warn; the override for the declared channel (in another case) lets info through, and the one
+    // for a channel the module does not declare changes nothing.
+    let (_, path, tag) = write(
+        "",
+        "",
+        "nick = \"Svc\"\nscopes = [\"pseudo\"]\nlog_channel = \"#rw-log\"\n[core.log]\nlevel = \"warn\"\n\
+         [core.log.channel.\"#RW-Log\"]\nlevel = \"info\"\n[core.log.channel.\"#elsewhere\"]\nlevel = \"trace\"\n",
+    );
+    let (_core, fake, _) = start(&path, Some(log.clone()));
+    let ctx = ctx_of(&tag).await;
+    let session = SessionId(SESSION_BASE);
+    until("introduced", || fake.pseudo_users() == vec![session]).await;
+    assert_eq!(log.channels(), 1);
+
+    ctx.log_event(Level::DEBUG, None, "below the override");
+    ctx.log_event(Level::INFO, None, "at the override");
+    until("posted", || {
+        posted(&fake, session, "#rw-log")
+            .contains(&"[INFO] module::svc: at the override".to_owned())
+    })
+    .await;
+    assert_eq!(posted(&fake, session, "#rw-log").len(), 1);
+}
+
+#[tokio::test]
 async fn a_configured_sink_for_the_same_channel_is_left_to_post() {
     let (dispatch, log) = logger(
         "[[logging.sink]]\nkind = \"irc\"\nchannel = \"#rw-log\"\nvia = \"svc\"\ntargets = [\"module::svc\"]\n",

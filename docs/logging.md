@@ -94,7 +94,11 @@ failure).
   `rustworld::log`.
 - Records pass at the levels of `[logging]` (and runtime levels), capped at `level` of the `[core.log]` table in the
   module's file (default `info`); `rate` there sets each channel's token bucket (default 5 lines per 2 s, burst 10).
-  Both change when the module is reloaded, not on rehash ([config.md](config.md#the-core-table-of-a-module-file)).
+  `[core.log.channel."<channel>"]` sets either for one channel instead (`level`, `rate` or both; the unset one is the
+  table's), matched against the channels the module declares, case-insensitively; one naming no declared channel is
+  warned about when the module loads and by `check-config`. The core does not know what a channel is for: it only
+  matches the names. All of it changes when the module is reloaded, not on rehash
+  ([config.md](config.md#the-core-table-of-a-module-file)).
 - A `[[logging.sink]]` with the same `channel` and `via` as a module's log channel (the old way to post one) is warned
   about at start and by `check-config`; while it is configured it posts the channel and the module's own log channel is
   not added, so no line is posted twice.

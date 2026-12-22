@@ -125,6 +125,27 @@ fn check_config_validates_the_ccontrol_file() {
 }
 
 #[test]
+fn check_config_warns_about_an_override_of_an_undeclared_log_channel() {
+    // #Opers is msgchan in another case; #opres is a typo.
+    let module = format!(
+        "{MODULE}[core.log.channel.\"#Opers\"]\nlevel = \"warn\"\n[core.log.channel.\"#opres\"]\nlevel = \"warn\"\n"
+    );
+    let out = check_config(&write_minimal(&module, "ccontrol"));
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let warnings: Vec<_> = stderr(&out)
+        .lines()
+        .filter(|l| l.contains("core.log.channel"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(warnings.len(), 1, "stderr: {}", stderr(&out));
+    assert!(
+        warnings[0].contains("modules/ccontrol.toml")
+            && warnings[0].contains("core.log.channel.\"#opres\""),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn check_config_rejects_an_unknown_kind() {
     let out = check_config(&write_minimal(MODULE, "nosuchkind"));
     assert_eq!(out.status.code(), Some(1));

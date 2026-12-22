@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use rustworld_log::config::RateConfig;
+use rustworld_util::irc::casefold_eq;
 use serde::Deserialize;
 
 use super::{ConfigError, DatabaseConfig, invalid, parse_error, read, toml_error_message};
@@ -143,27 +144,185 @@ pub enum ModuleDatabase {
     Own(DatabaseConfig),
 }
 
-/// `[core.log]` of a module's file: applies to every log channel the module declares.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// `[core.log]` of a module's file: `level` and `rate` apply to every log channel the module declares, and
+/// `[core.log.channel."<channel>"]` overrides either for one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ModuleLog {
     /// Cap: no record more verbose than this level is posted (default [`DEFAULT_LOG_CHANNEL_LEVEL`]).
-    #[serde(default)]
     pub level: Option<String>,
     /// Rate limit of each channel (default 5 lines per 2 seconds, burst 10).
-    #[serde(default)]
+    pub rate: Option<RateConfig>,
+    /// `[core.log.channel."<channel>"]`: per-channel overrides, keyed by the channel as written. No two keys are the
+    /// same channel under RFC 1459 casefolding.
+    pub channel: BTreeMap<String, ChannelLog>,
+}
+
+/// `[core.log.channel."<channel>"]`: what one log channel sets instead of `[core.log]`. An unset key falls back to the
+/// table's.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChannelLog {
+    /// The channel's level cap.
+    pub level: Option<String>,
+    /// The channel's rate limit.
     pub rate: Option<RateConfig>,
 }
 
 impl ModuleLog {
-    /// The level cap of the module's log channels.
+    /// The level cap of the module's log channels without an override.
     pub fn level(&self) -> &str {
         self.level.as_deref().unwrap_or(DEFAULT_LOG_CHANNEL_LEVEL)
     }
 
-    /// The rate limit of each of the module's log channels.
+    /// The rate limit of each of the module's log channels without an override.
     pub fn rate(&self) -> RateConfig {
         self.rate.unwrap_or_default()
+    }
+
+    /// The override of `channel`, matched RFC 1459 case-insensitively.
+    pub fn channel(&self, channel: &str) -> Option<&ChannelLog> {
+        self.channel
+            .iter()
+            .find(|(name, _)| casefold_eq(name, channel))
+            .map(|(_, o)| o)
+    }
+
+    /// The level cap of log channel `channel`: its override's, else [`Self::level`].
+    pub fn level_for(&self, channel: &str) -> &str {
+        match self.channel(channel).and_then(|o| o.level.as_deref()) {
+            Some(level) => level,
+            None => self.level(),
+        }
+    }
+
+    /// The rate limit of log channel `channel`: its override's, else [`Self::rate`].
+    pub fn rate_for(&self, channel: &str) -> RateConfig {
+        self.channel(channel)
+            .and_then(|o| o.rate)
+            .unwrap_or_else(|| self.rate())
+    }
+
+    /// The overridden channels, as written, that are none of `declared` (the module's log channels): such an override
+    /// does nothing.
+    pub fn undeclared<'a>(&'a self, declared: &[String]) -> Vec<&'a str> {
+        self.channel
+            .keys()
+            .filter(|name| !declared.iter().any(|d| casefold_eq(d, name)))
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// The key of `channel`'s override, as an error or warning names it: `core.log.channel."<channel>"`.
+pub(crate) fn channel_key(channel: &str) -> String {
+    format!("core.log.channel.{channel:?}")
+}
+
+/// `[core.log]` as written; `channel` is checked entry by entry, so that an error names the channel.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLog {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    rate: Option<RateConfig>,
+    #[serde(default)]
+    channel: Option<toml::Value>,
+}
+
+/// Parses and checks `[core.log]` of the module file at `path`.
+fn parse_log(path: &Path, raw: toml::Table) -> Result<ModuleLog, ConfigError> {
+    let raw: RawLog = toml::Value::Table(raw)
+        .try_into()
+        .map_err(|e: toml::de::Error| {
+            invalid(path, "core.log".to_owned(), toml_error_message(&e))
+        })?;
+    check_level(path, "core.log.level", raw.level.as_deref())?;
+    check_rate(path, "core.log.rate", raw.rate.as_ref())?;
+    let mut channel: BTreeMap<String, ChannelLog> = BTreeMap::new();
+    let overrides = match raw.channel {
+        None => toml::Table::new(),
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => {
+            return Err(invalid(
+                path,
+                "core.log.channel".to_owned(),
+                "must be a table of per-channel tables, as [core.log.channel.\"#channel\"]"
+                    .to_owned(),
+            ));
+        }
+    };
+    for (name, value) in overrides {
+        let key = channel_key(&name);
+        if let Some(other) = channel.keys().find(|other| casefold_eq(other, &name)) {
+            return Err(invalid(
+                path,
+                key,
+                format!(
+                    "is the same channel as {other:?} (channel names are case-insensitive); keep one of them"
+                ),
+            ));
+        }
+        let toml::Value::Table(table) = value else {
+            return Err(invalid(
+                path,
+                key,
+                "must be a table with `level` and/or `rate`".to_owned(),
+            ));
+        };
+        let mut o = ChannelLog::default();
+        for (k, v) in table {
+            match k.as_str() {
+                "level" => match v {
+                    toml::Value::String(level) => o.level = Some(level),
+                    _ => {
+                        return Err(invalid(
+                            path,
+                            format!("{key}.level"),
+                            "must be a string".to_owned(),
+                        ));
+                    }
+                },
+                "rate" => {
+                    let rate: RateConfig = v.try_into().map_err(|e: toml::de::Error| {
+                        invalid(path, format!("{key}.rate"), toml_error_message(&e))
+                    })?;
+                    o.rate = Some(rate);
+                }
+                _ => {
+                    return Err(invalid(
+                        path,
+                        key,
+                        format!("unknown key `{k}`, expected `level` or `rate`"),
+                    ));
+                }
+            }
+        }
+        check_level(path, &format!("{key}.level"), o.level.as_deref())?;
+        check_rate(path, &format!("{key}.rate"), o.rate.as_ref())?;
+        channel.insert(name, o);
+    }
+    Ok(ModuleLog {
+        level: raw.level,
+        rate: raw.rate,
+        channel,
+    })
+}
+
+fn check_level(path: &Path, key: &str, level: Option<&str>) -> Result<(), ConfigError> {
+    match level {
+        Some(level) => rustworld_log::parse_level(level)
+            .map(|_| ())
+            .map_err(|e| invalid(path, key.to_owned(), e.to_string())),
+        None => Ok(()),
+    }
+}
+
+fn check_rate(path: &Path, key: &str, rate: Option<&RateConfig>) -> Result<(), ConfigError> {
+    match rate {
+        Some(rate) => rate
+            .validate()
+            .map_err(|e| invalid(path, key.to_owned(), e.to_string())),
+        None => Ok(()),
     }
 }
 
@@ -176,7 +335,7 @@ struct RawSettings {
     #[serde(default)]
     database: Option<toml::Value>,
     #[serde(default)]
-    log: ModuleLog,
+    log: Option<toml::Table>,
 }
 
 /// Reads `entry`'s file: returns the entry with its [`ModuleEntry::settings`] filled in from the file's `[core]`
@@ -273,18 +432,14 @@ fn parse_settings(
             ));
         }
     };
-    if let Some(level) = &raw.log.level {
-        rustworld_log::parse_level(level)
-            .map_err(|e| invalid(path, "core.log.level".to_owned(), e.to_string()))?;
-    }
-    if let Some(rate) = &raw.log.rate {
-        rate.validate()
-            .map_err(|e| invalid(path, "core.log.rate".to_owned(), e.to_string()))?;
-    }
+    let log = match raw.log {
+        Some(table) => parse_log(path, table)?,
+        None => ModuleLog::default(),
+    };
     Ok(ModuleSettings {
         inbox: raw.inbox,
         database,
-        log: raw.log,
+        log,
     })
 }
 
@@ -389,4 +544,34 @@ pub fn log_sink_warnings(
         }
     }
     out
+}
+
+/// Warnings about `[core.log.channel."<channel>"]` overrides naming a channel the module does not declare as a log
+/// channel: such an override does nothing (a typo, or a channel the module's config no longer names). `declared`
+/// holds each instance's declared log channels (from its manifest); an instance without one is not judged.
+pub fn log_override_warnings(
+    loaded: &super::LoadedConfig,
+    declared: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for (entry, _) in &loaded.modules {
+        let Some(channels) = declared.get(&entry.instance) else {
+            continue;
+        };
+        let path = module_path(&loaded.base_dir, entry);
+        for name in entry.settings.log.undeclared(channels) {
+            out.push(undeclared_warning(&path, &entry.instance, name));
+        }
+    }
+    out
+}
+
+/// The warning about `instance`'s override of `channel`, which it does not declare as a log channel, in its file
+/// `path`.
+pub(crate) fn undeclared_warning(path: &Path, instance: &str, channel: &str) -> String {
+    format!(
+        "{}: {}: module {instance} declares no log channel {channel}; the override does nothing",
+        path.display(),
+        channel_key(channel)
+    )
 }

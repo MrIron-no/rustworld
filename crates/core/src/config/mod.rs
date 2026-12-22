@@ -11,11 +11,13 @@ mod redact;
 
 pub use member::{Backend, MemberConfig, PeerConfig, SeedConfig};
 pub use module::{
-    DEFAULT_INBOX, DEFAULT_LOG_CHANNEL_LEVEL, ModuleDatabase, ModuleEntry, ModuleLog,
-    ModuleSettings, RESERVED_TABLE, irc_sink_via_warnings, load_module, log_sink_warnings,
+    ChannelLog, DEFAULT_INBOX, DEFAULT_LOG_CHANNEL_LEVEL, ModuleDatabase, ModuleEntry, ModuleLog,
+    ModuleSettings, RESERVED_TABLE, irc_sink_via_warnings, load_module, log_override_warnings,
+    log_sink_warnings,
 };
 pub use redact::toml_error_message;
 
+pub(crate) use module::undeclared_warning;
 use module::{INBOX_RANGE, module_path, old_key_warnings};
 
 use std::collections::{BTreeMap, BTreeSet};

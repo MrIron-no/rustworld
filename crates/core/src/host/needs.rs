@@ -9,9 +9,9 @@ use rustworld_log::channels::{ChannelSink, ChannelSpec};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::config::{DatabaseConfig, ModuleEntry};
+use crate::config::{DatabaseConfig, ModuleEntry, undeclared_warning};
 use crate::handle::LogPost;
-use crate::module::{Manifest, Presence};
+use crate::module::{LogChannel, Manifest, Presence};
 use crate::scope::Scope;
 
 use super::{HostError, ModuleHost, TARGET};
@@ -79,6 +79,33 @@ pub(super) fn temp_nicks(entry: &ModuleEntry, manifest: &Manifest) -> Vec<String
     nicks
 }
 
+/// The irc sink of `entry`'s log channel `channel`: its targets below the instance's own, posted via the instance, at
+/// the level and rate of `[core.log]` of its file, or of the override there for this channel.
+pub(super) fn log_channel_spec(entry: &ModuleEntry, channel: &LogChannel) -> ChannelSpec {
+    let prefix = format!("module::{}", entry.instance);
+    let below = |sub: &String| {
+        if sub.is_empty() {
+            prefix.clone()
+        } else {
+            format!("{prefix}::{sub}")
+        }
+    };
+    let targets = if channel.targets.is_empty() {
+        vec![prefix.clone()]
+    } else {
+        channel.targets.iter().map(below).collect()
+    };
+    let log = &entry.settings.log;
+    ChannelSpec {
+        channel: channel.channel.clone(),
+        via: entry.instance.clone(),
+        targets,
+        exclude: channel.exclude.iter().map(below).collect(),
+        level: log.level_for(&channel.channel).to_owned(),
+        rate: log.rate_for(&channel.channel),
+    }
+}
+
 /// The pool settings of a `[database.*]` table or a module's `[core.database]`.
 pub(crate) fn db_config(cfg: &DatabaseConfig) -> DbConfig {
     DbConfig {
@@ -113,7 +140,8 @@ impl ModuleHost {
     }
 
     /// Adds the log channels `manifest` declares, posted via `entry`'s instance at the level and rate of its file's
-    /// `[core.log]`. A channel some `[[logging.sink]]` already posts to via this instance is left to that sink.
+    /// `[core.log]` (or of its override for the channel, [`log_channel_spec`]); an override naming none of them is
+    /// warned about. A channel some `[[logging.sink]]` already posts to via this instance is left to that sink.
     /// Without a logger nothing is added.
     pub(super) fn add_log_channels(
         &self,
@@ -132,30 +160,14 @@ impl ModuleHost {
         if !channels.is_empty() && !matches!(manifest.presence, Presence::Pseudo { .. }) {
             tracing::warn!(target: TARGET, instance = %instance, "module {instance} declares log channels but has no pseudo-user to post them");
         }
-        let prefix = format!("module::{instance}");
-        let below = |sub: &String| {
-            if sub.is_empty() {
-                prefix.clone()
-            } else {
-                format!("{prefix}::{sub}")
-            }
-        };
+        let declared: Vec<String> = channels.iter().map(|c| c.channel.clone()).collect();
+        for name in entry.settings.log.undeclared(&declared) {
+            let warning = undeclared_warning(&entry.config, instance, name);
+            tracing::warn!(target: TARGET, instance = %instance, "{warning}");
+        }
         let mut out = Vec::new();
         for channel in channels {
-            let targets = if channel.targets.is_empty() {
-                vec![prefix.clone()]
-            } else {
-                channel.targets.iter().map(below).collect()
-            };
-            let spec = ChannelSpec {
-                channel: channel.channel.clone(),
-                via: instance.clone(),
-                targets,
-                exclude: channel.exclude.iter().map(below).collect(),
-                level: entry.settings.log.level().to_owned(),
-                rate: entry.settings.log.rate(),
-            };
-            match log.add_channel(spec) {
+            match log.add_channel(log_channel_spec(entry, channel)) {
                 Ok((sink, mut pump)) => {
                     let posts = posts.clone();
                     let task = tokio::spawn(async move {
@@ -185,5 +197,90 @@ impl ModuleHost {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use rustworld_log::config::RateConfig;
+
+    use super::*;
+    use crate::config::ChannelLog;
+
+    fn entry() -> ModuleEntry {
+        let mut entry = ModuleEntry::new("cc", "ccontrol", "cc.toml");
+        let log = &mut entry.settings.log;
+        log.level = Some("warn".into());
+        log.rate = Some(RateConfig {
+            lines: 2,
+            per_secs: 1,
+            burst: 3,
+        });
+        log.channel = BTreeMap::from([
+            (
+                "#Food[1]".to_owned(),
+                ChannelLog {
+                    level: None,
+                    rate: Some(RateConfig {
+                        lines: 20,
+                        per_secs: 2,
+                        burst: 40,
+                    }),
+                },
+            ),
+            (
+                "#console".to_owned(),
+                ChannelLog {
+                    level: Some("debug".into()),
+                    rate: None,
+                },
+            ),
+        ]);
+        entry
+    }
+
+    #[test]
+    fn the_sink_of_an_overridden_channel_gets_its_cap_and_bucket() {
+        let entry = entry();
+        let food = log_channel_spec(&entry, &LogChannel::all("#food{1}"));
+        assert_eq!(food.channel, "#food{1}");
+        assert_eq!(food.level, "warn");
+        assert_eq!(
+            food.rate,
+            RateConfig {
+                lines: 20,
+                per_secs: 2,
+                burst: 40
+            }
+        );
+        let console = log_channel_spec(&entry, &LogChannel::all("#CONSOLE"));
+        assert_eq!(console.level, "debug");
+        assert_eq!(
+            console.rate,
+            RateConfig {
+                lines: 2,
+                per_secs: 1,
+                burst: 3
+            }
+        );
+    }
+
+    #[test]
+    fn the_sink_of_another_channel_gets_the_tables_cap_and_bucket() {
+        let spec = log_channel_spec(
+            &entry(),
+            &LogChannel {
+                channel: "#rw-log".into(),
+                targets: vec!["limits".into(), String::new()],
+                exclude: vec!["x".into()],
+            },
+        );
+        assert_eq!(spec.via, "cc");
+        assert_eq!(spec.targets, ["module::cc::limits", "module::cc"]);
+        assert_eq!(spec.exclude, ["module::cc::x"]);
+        assert_eq!(spec.level, "warn");
+        assert_eq!(spec.rate.burst, 3);
     }
 }

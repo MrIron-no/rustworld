@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use std::collections::BTreeMap;
+
 use rustworld_core::config::{
     ConfigError, DEFAULT_INBOX, DEFAULT_LOG_CHANNEL_LEVEL, DatabaseConfig, LoadedConfig,
-    ModuleDatabase, load, warnings,
+    ModuleDatabase, load, log_override_warnings, warnings,
 };
 use rustworld_log::config::RateConfig;
 
@@ -152,6 +154,38 @@ fn bad_core_tables_are_errors_naming_the_module_file_and_key() {
             "core.log.rate",
             "lines",
         ),
+        ("[core.log]\nbogus = 1\n", "core.log", "bogus"),
+        ("[core.log]\nchannel = 1\n", "core.log.channel", "table"),
+        (
+            "[core.log.channel]\n\"#a\" = 1\n",
+            "core.log.channel.\"#a\"",
+            "table",
+        ),
+        (
+            "[core.log.channel.\"#a\"]\nlevle = \"warn\"\n",
+            "core.log.channel.\"#a\"",
+            "levle",
+        ),
+        (
+            "[core.log.channel.\"#a\"]\nlevel = \"loud\"\n",
+            "core.log.channel.\"#a\".level",
+            "loud",
+        ),
+        (
+            "[core.log.channel.\"#a\"]\nrate = { lines = 1, per_secs = 1, burst = 0 }\n",
+            "core.log.channel.\"#a\".rate",
+            "burst",
+        ),
+        (
+            "[core.log.channel.\"#a\"]\nrate = { lines = 1, per_secs = 1 }\n",
+            "core.log.channel.\"#a\".rate",
+            "burst",
+        ),
+        (
+            "[core.log.channel.\"#A[\"]\nlevel = \"warn\"\n[core.log.channel.\"#a{\"]\nlevel = \"info\"\n",
+            "core.log.channel.\"#a{\"",
+            "#A[",
+        ),
     ] {
         let (path, got_key, message) = invalid(module);
         assert_eq!(file_name(&path), "cc.toml", "{module}");
@@ -238,4 +272,88 @@ fn the_audit_pool_named_by_a_module_file_is_warned_about() {
         w[0].contains("audit.database") && w[0].contains("cc"),
         "{w:?}"
     );
+}
+
+const PER_CHANNEL: &str = "[core.log]\nlevel = \"warn\"\nrate = { lines = 2, per_secs = 1, burst = 3 }\n\
+     [core.log.channel.\"#Level\"]\nlevel = \"debug\"\n\
+     [core.log.channel.\"#rate\"]\nrate = { lines = 20, per_secs = 2, burst = 40 }\n\
+     [core.log.channel.\"#both\"]\nlevel = \"error\"\nrate = { lines = 1, per_secs = 4, burst = 1 }\n";
+
+#[test]
+fn per_channel_overrides_fall_back_to_the_table_for_unset_keys() {
+    let cfg = loaded(PER_CHANNEL);
+    let log = &cfg.modules[0].0.settings.log;
+    let table = RateConfig {
+        lines: 2,
+        per_secs: 1,
+        burst: 3,
+    };
+    // A channel without an override: the table's.
+    assert_eq!(log.level_for("#other"), "warn");
+    assert_eq!(log.rate_for("#other"), table);
+    // Level only.
+    assert_eq!(log.level_for("#Level"), "debug");
+    assert_eq!(log.rate_for("#Level"), table);
+    // Rate only.
+    assert_eq!(log.level_for("#rate"), "warn");
+    assert_eq!(
+        log.rate_for("#rate"),
+        RateConfig {
+            lines: 20,
+            per_secs: 2,
+            burst: 40
+        }
+    );
+    // Both.
+    assert_eq!(log.level_for("#both"), "error");
+    assert_eq!(
+        log.rate_for("#both"),
+        RateConfig {
+            lines: 1,
+            per_secs: 4,
+            burst: 1
+        }
+    );
+}
+
+#[test]
+fn an_override_without_table_values_falls_back_to_the_defaults() {
+    let cfg = loaded("[core.log.channel.\"#a\"]\nlevel = \"warn\"\n");
+    let log = &cfg.modules[0].0.settings.log;
+    assert_eq!(log.level_for("#a"), "warn");
+    assert_eq!(log.rate_for("#a"), RateConfig::default());
+    assert_eq!(log.level_for("#b"), DEFAULT_LOG_CHANNEL_LEVEL);
+    assert_eq!(log.level(), DEFAULT_LOG_CHANNEL_LEVEL);
+}
+
+#[test]
+fn override_channels_match_rfc1459_case_insensitively() {
+    let cfg = loaded("[core.log.channel.\"#Ops[1]\"]\nlevel = \"error\"\n");
+    let log = &cfg.modules[0].0.settings.log;
+    for name in ["#Ops[1]", "#ops[1]", "#OPS{1}", "#ops{1]"] {
+        assert_eq!(log.level_for(name), "error", "{name}");
+    }
+    assert_eq!(log.level_for("#ops1"), DEFAULT_LOG_CHANNEL_LEVEL);
+}
+
+#[test]
+fn an_override_of_an_undeclared_channel_is_warned_about() {
+    let cfg = loaded(PER_CHANNEL);
+    // The module declares #level (another case of #Level) and #both; #rate is a typo for #rates.
+    let declared = BTreeMap::from([(
+        "cc".to_owned(),
+        vec!["#level".to_owned(), "#both".to_owned(), "#rates".to_owned()],
+    )]);
+    let w = log_override_warnings(&cfg, &declared);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("cc.toml"), "{w:?}");
+    assert!(w[0].contains("core.log.channel.\"#rate\""), "{w:?}");
+    assert!(w[0].contains("module cc"), "{w:?}");
+    // Declaring every channel: no warning; a module without a manifest is not judged.
+    let all = BTreeMap::from([(
+        "cc".to_owned(),
+        vec!["#LEVEL".to_owned(), "#both".to_owned(), "#rate".to_owned()],
+    )]);
+    assert!(log_override_warnings(&cfg, &all).is_empty());
+    assert!(log_override_warnings(&cfg, &BTreeMap::new()).is_empty());
 }

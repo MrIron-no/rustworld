@@ -348,6 +348,7 @@ key is optional.
 | `database` | string or table | unset | The module's database. A **table** (`[core.database]`, with the keys of [`[database.<name>]`](#databasename-optional-any-number): `url`, `max_connections`, `min_connections`, `connect_timeout_secs`) is a pool of the module's own, named after the instance (in `DBSTATUS` and the metrics). A **string** names a shared `[database.<name>]` pool of `rustworld.toml` |
 | `log.level` | string | `"info"` | `[core.log]`: no record more verbose than this is posted to the module's log channels |
 | `log.rate` | table | `{ lines = 5, per_secs = 2, burst = 10 }` | `[core.log]`: the token-bucket limit of each of the module's log channels, with the limits of an irc sink's `rate` |
+| `log.channel."<channel>"` | table | unset | `[core.log.channel."<channel>"]`: `level` and/or `rate` for one of the module's log channels instead of the table's; an unset key falls back to `log.level` or `log.rate`. The channel is one the module declares as a log channel, matched case-insensitively (RFC 1459, as channel names are) |
 
 ```toml
 # modules/ccontrol.toml (end of file)
@@ -361,12 +362,23 @@ max_connections = 4
 [core.log]
 level = "info"
 rate = { lines = 5, per_secs = 2, burst = 10 }
+
+# One channel's own rate, another's own level; unset keys are the table's.
+[core.log.channel."#excessfood"]
+rate = { lines = 20, per_secs = 2, burst = 40 }
+
+[core.log.channel."#ddd.console"]
+level = "warn"
 ```
 
 Validation, each error naming the module's file and the key (`core.database`, `core.inbox`, ...): unknown keys are
 errors; a string `database` must name a `[database.*]` pool; a module's own pool must not share its instance's name
 with a `[database.*]` pool (remove one of them, or name the shared one); `log.level` and `log.rate` follow the rules of
-an irc sink. A database URL is never echoed in an error, nor is a value that names no pool (it may be a URL put
+an irc sink, and so do the `level` and `rate` of each `[core.log.channel."<channel>"]` (an error names the channel's
+key, as `core.log.channel."#excessfood".rate`), which takes no other key; two overrides of the same channel in
+different case are an error. An override naming a channel the module does not declare as a log channel does nothing: it
+is warned about when the module loads and by `check-config`, not refused, since a module's channels come from its own
+config and may change. Like the rest of `[core]`, the overrides apply when the module is reloaded, not on rehash. A database URL is never echoed in an error, nor is a value that names no pool (it may be a URL put
 where a pool name goes). A module file with `[core.database]` holds a URL: one that others can read is warned
 about (see [`[upgrade]`](#upgrade-optional)).
 
