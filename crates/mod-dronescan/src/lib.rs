@@ -9,7 +9,8 @@
 //! # Presence
 //!
 //! The module appears as a pseudo-user (GNUWorld's `E`) that burst-joins `console_channel`, opped, with
-//! `console_channel_modes`. It logs there, sets the topic and ops IRC operators who join (see [`console`]).
+//! `console_channel_modes`. It sets the topic and ops IRC operators who join; the console channel is the instance's log
+//! channel, where the core posts its log lines (see [`console`]).
 //!
 //! # Database
 //!
@@ -49,6 +50,9 @@ pub mod spam;
 pub mod spy;
 pub mod state;
 pub mod store;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod testlog;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -212,6 +216,7 @@ fn manifest(config: &Config) -> Manifest {
         ]),
         scopes: grant::SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
         network: grant::network_needs(config),
+        log_channels: vec![console::log_channel(config)],
         ..Manifest::default()
     }
 }
@@ -283,7 +288,7 @@ impl Module for Dronescan {
             self.history.observe(d.seq, &d.snapshot);
             self.spam_tick(ctx);
             if self.pending.wants_timer() {
-                self.pending.arm(ctx, &self.config);
+                self.pending.arm(ctx);
             }
             match &d.event {
                 NetEvent::Message(msg) => {

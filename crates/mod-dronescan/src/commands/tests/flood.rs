@@ -75,11 +75,7 @@ async fn set_gl_needs_the_config_to_turn_glines_on() {
 
 #[tokio::test]
 async fn set_gl_turns_glines_off_and_on() {
-    let Some(mut f) = running(
-        "set_gl_turns_glines_off_and_on",
-        "jc_gline_enable = true\nconsole_level = 0",
-    )
-    .await
+    let Some(mut f) = running("set_gl_turns_glines_off_and_on", "jc_gline_enable = true").await
     else {
         return;
     };
@@ -113,7 +109,7 @@ async fn set_gl_turns_glines_off_and_on() {
 async fn list_joinflood_shows_the_flooded_channels_of_this_window() {
     let Some(mut f) = running(
         "list_joinflood_shows_the_flooded_channels_of_this_window",
-        "jc_cutoff = 3\nconsole_level = 0",
+        "jc_cutoff = 3",
     )
     .await
     else {

@@ -65,9 +65,9 @@ fn exceptional(store: Option<&Store>) -> impl Fn(&str) -> bool + '_ {
 }
 
 /// Posts `reports` to the console at WARN and counts them under `trigger`.
-fn post(ctx: &Ctx, config: &Config, drone: &Detector, reports: &[String], trigger: Trigger) {
+fn post(ctx: &Ctx, drone: &Detector, reports: &[String], trigger: Trigger) {
     for line in reports {
-        console::log(ctx, config, ConsoleLevel::Warn, line);
+        console::log(ctx, ConsoleLevel::Warn, line);
         crate::metrics::report(ctx, trigger.label());
     }
     if !reports.is_empty() {
@@ -79,21 +79,15 @@ fn post(ctx: &Ctx, config: &Config, drone: &Detector, reports: &[String], trigge
 /// the active list.
 pub(crate) fn check_all(
     ctx: &Ctx,
-    config: &Config,
     drone: &mut Detector,
     net: &State,
     trigger: Trigger,
     skip_active: bool,
 ) {
-    console::log(
-        ctx,
-        config,
-        ConsoleLevel::Info,
-        "Checking channels for drones:",
-    );
+    console::log(ctx, ConsoleLevel::Info, "Checking channels for drones:");
     let started = tokio::time::Instant::now();
     let sweep = drone.check_channels(net, now_unix_ms(), skip_active);
-    post(ctx, config, drone, &sweep.reports, trigger);
+    post(ctx, drone, &sweep.reports, trigger);
     let text = format!(
         "Finished checking {} channels. {}/{} total possible channels/clients. Duration: {} ms",
         sweep.channels,
@@ -101,7 +95,7 @@ pub(crate) fn check_all(
         sweep.drones,
         started.elapsed().as_millis()
     );
-    console::log(ctx, config, ConsoleLevel::Info, &text);
+    console::log(ctx, ConsoleLevel::Info, &text);
     crate::metrics::active(ctx, drone.active().count());
 }
 
@@ -125,27 +119,21 @@ fn states_line(ms: u128) -> String {
 }
 
 /// Calibrates over `net` and scores every client, with GNUWorld's DEBUG lines.
-fn calibrate_logged(ctx: &Ctx, config: &Config, drone: &mut Detector, net: &State) {
+fn calibrate_logged(ctx: &Ctx, drone: &mut Detector, net: &State) {
     let (times, states_ms) = drone.calibrate_timed(net);
     if let Some(c) = drone.calibration() {
         for line in calibration_lines(c, times, states_ms) {
-            console::log(ctx, config, ConsoleLevel::Debug, &line);
+            console::log(ctx, ConsoleLevel::Debug, &line);
         }
     }
     crate::metrics::calibration(ctx);
 }
 
 /// Calibrates over `net`, logs the figures at DEBUG, then checks every channel.
-pub(crate) fn calibrate(
-    ctx: &Ctx,
-    config: &Config,
-    drone: &mut Detector,
-    net: &State,
-    trigger: Trigger,
-) {
-    calibrate_logged(ctx, config, drone, net);
+pub(crate) fn calibrate(ctx: &Ctx, drone: &mut Detector, net: &State, trigger: Trigger) {
+    calibrate_logged(ctx, drone, net);
     let skip_active = trigger == Trigger::Recalibration;
-    check_all(ctx, config, drone, net, trigger, skip_active);
+    check_all(ctx, drone, net, trigger, skip_active);
 }
 
 /// GNUWorld's `resetAndCheck` (SET and RESET): the console topic, every client scored again against the current
@@ -156,14 +144,14 @@ pub(crate) fn reset_and_check(ctx: &Ctx, config: &Config, drone: &mut Detector, 
         return;
     }
     let ms = drone.rescore(net);
-    console::log(ctx, config, ConsoleLevel::Debug, &states_line(ms));
-    check_all(ctx, config, drone, net, Trigger::Recheck, false);
+    console::log(ctx, ConsoleLevel::Debug, &states_line(ms));
+    check_all(ctx, drone, net, Trigger::Recheck, false);
 }
 
 /// GNUWorld's `changeState` closing line.
-fn changed_state(ctx: &Ctx, config: &Config, started: Instant) {
+fn changed_state(ctx: &Ctx, started: Instant) {
     let text = format!("Changed state in: {} ms", started.elapsed().as_millis());
-    console::log(ctx, config, ConsoleLevel::Info, &text);
+    console::log(ctx, ConsoleLevel::Info, &text);
 }
 
 impl Dronescan {
@@ -185,7 +173,7 @@ impl Dronescan {
         }
         let started = Instant::now();
         self.state = RunState::Burst;
-        changed_state(ctx, &self.config, started);
+        changed_state(ctx, started);
         self.end_of_burst(ctx, net);
     }
 
@@ -194,50 +182,30 @@ impl Dronescan {
     fn end_of_burst(&mut self, ctx: &Ctx, net: &State) {
         console::log(
             ctx,
-            &self.config,
             ConsoleLevel::Debug,
             "Caught EOB. Resetting frequencies.",
         );
         let started = Instant::now();
-        calibrate_logged(ctx, &self.config, &mut self.drone, net);
+        calibrate_logged(ctx, &mut self.drone, net);
         self.mark_link();
         self.state = RunState::Run;
         // The first check after a hot upgrade leaves out the channels on the handed-over active list (crate::state).
         let skip_active = std::mem::take(&mut self.skip_active_once);
-        check_all(
-            ctx,
-            &self.config,
-            &mut self.drone,
-            net,
-            Trigger::Calibration,
-            skip_active,
-        );
-        changed_state(ctx, &self.config, started);
+        check_all(ctx, &mut self.drone, net, Trigger::Calibration, skip_active);
+        changed_state(ctx, started);
     }
 
     /// `Resync`: the snapshot was rebuilt. While RUNNING it calibrates again; while BURSTING the `Ready` to come does.
     pub(crate) fn on_resync(&mut self, ctx: &Ctx, net: &State) {
         if self.state == RunState::Run {
-            calibrate(
-                ctx,
-                &self.config,
-                &mut self.drone,
-                net,
-                Trigger::Calibration,
-            );
+            calibrate(ctx, &mut self.drone, net, Trigger::Calibration);
         }
     }
 
     /// The periodic calibration timer fired: calibrate while RUNNING, then arm it again.
     pub(crate) fn on_recalibrate(&mut self, ctx: &Ctx, net: &State) {
         if self.state == RunState::Run {
-            calibrate(
-                ctx,
-                &self.config,
-                &mut self.drone,
-                net,
-                Trigger::Recalibration,
-            );
+            calibrate(ctx, &mut self.drone, net, Trigger::Recalibration);
         }
         self.arm_recalibration(ctx);
     }
@@ -245,12 +213,7 @@ impl Dronescan {
     /// The active list's timer fired: drop the channels nobody joined for `dc_interval`, then arm it again.
     pub(crate) fn on_expire(&mut self, ctx: &Ctx) {
         for name in self.drone.expire(now_unix_ms(), self.config.dc_interval) {
-            console::log(
-                ctx,
-                &self.config,
-                ConsoleLevel::Debug,
-                &format!("Removing {name}."),
-            );
+            console::log(ctx, ConsoleLevel::Debug, &format!("Removing {name}."));
         }
         crate::metrics::active(ctx, self.drone.active().count());
         self.arm_expiry(ctx);
@@ -270,7 +233,7 @@ impl Dronescan {
         }
         let exceptional = exceptional(self.store.as_ref());
         if let Some(line) = self.drone.on_join(net, channel, now_unix_ms(), exceptional) {
-            post(ctx, &self.config, &self.drone, &[line], Trigger::Join);
+            post(ctx, &self.drone, &[line], Trigger::Join);
         }
     }
 
@@ -283,7 +246,7 @@ impl Dronescan {
         let reports = self
             .drone
             .on_nick_change(net, session, now_unix_ms(), exceptional);
-        post(ctx, &self.config, &self.drone, &reports, Trigger::Nick);
+        post(ctx, &self.drone, &reports, Trigger::Nick);
     }
 
     /// Arms the active list's timer for `dc_interval`; a failure is logged and leaves it unset.

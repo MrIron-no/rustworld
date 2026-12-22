@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rustworld_core::ctx::HostLog;
 use rustworld_core::{Ctx, Delivery, Module, NetEvent};
-use rustworld_mesh::{Action, MsgKind, MsgTarget, Outcome, SessionId, Source, State};
+use rustworld_mesh::{Action, MsgTarget, Outcome, SessionId, Source, State};
 use rustworld_util::time::now_unix_ms;
 
 use super::flood_net;
@@ -17,7 +17,7 @@ use crate::flood::gline::RECENT_WINDOW;
 const ME: SessionId = SessionId(99);
 
 /// The flood settings of these tests: a cutoff of 5, G-lines on above 5 joins and parts, 2 per second.
-const FLOOD: &str = "console_level = 0\njc_cutoff = 5\njc_gline_enable = true\njc_min_jf_size_to_gline = 5\n\
+const FLOOD: &str = "jc_cutoff = 5\njc_gline_enable = true\njc_min_jf_size_to_gline = 5\n\
                      nc_cutoff = 3\n";
 
 /// `#Flood` with 30 users, user `n` on `10.0.0.<n % 3>`, and the pseudo-user in the console.
@@ -40,6 +40,7 @@ struct T {
 
 impl T {
     fn new(config: &str) -> T {
+        crate::testlog::install();
         let net = net();
         let m = Dronescan::new(Config::parse(&toml::from_str(config).unwrap()).unwrap());
         let (ctx, log) = Ctx::new_for_test_answering(
@@ -98,22 +99,15 @@ impl T {
         self.deliver(NetEvent::Timer { id: id.unwrap() }).await;
     }
 
-    /// The console lines and the other actions since the last call.
+    /// The console lines (the records the console channel's sink forwards, [`crate::testlog::console`]) and the
+    /// actions since the last call. The module sends the console channel nothing itself.
     async fn take(&mut self) -> (Vec<String>, Vec<Action>) {
-        let mut console = Vec::new();
-        let mut other = Vec::new();
-        for a in self.log.take().await.0 {
-            match a {
-                Action::Message {
-                    source: Source::Pseudo(ME),
-                    target: MsgTarget::Channel(c),
-                    kind: MsgKind::Privmsg,
-                    text,
-                } if c == "#ds.console" => console.push(text),
-                a => other.push(a),
-            }
-        }
-        (console, other)
+        let other = self.log.take().await.0;
+        let sent = other
+            .iter()
+            .any(|a| matches!(a, Action::Message { target: MsgTarget::Channel(c), .. } if c == "#ds.console"));
+        assert!(!sent, "{other:?}");
+        (crate::testlog::console(), other)
     }
 
     /// A flood of `#Flood` by sessions 1 to 10, with parts, and the join counter's timer.

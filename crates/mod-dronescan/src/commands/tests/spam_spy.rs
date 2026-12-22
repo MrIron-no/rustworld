@@ -387,9 +387,13 @@ async fn rehash_resyncs_the_spies() {
         .unwrap();
     f.console().await;
     run(&mut f, &["REHASH"]).await;
+    // The test's spy was never the core's pool user: its quit is refused, a WARN in the console too.
     assert_eq!(
         f.console().await,
-        ["[SpyClient] Detached spy client id 1 (removed or disabled in DB)."]
+        [
+            "[W] spy quit failed: user pool: not allowed: session 000000000000000000000000000003e9 is not a pool user of dronescan",
+            "[W] [SpyClient] Detached spy client id 1 (removed or disabled in DB).",
+        ]
     );
     assert!(f.module_mut().spies.live.is_empty());
 }

@@ -108,8 +108,8 @@ pub enum Effect {
         /// Why.
         reason: String,
     },
-    /// A line the pseudo-user says in the console channel (GNUWorld's `Message(consoleChannel, ...)`: no prefix, no
-    /// console level).
+    /// A line for the console channel (GNUWorld's `Message(consoleChannel, ...)`: no prefix, whatever `consoleLevel`
+    /// says), logged at WARN ([`crate::console`]).
     Console(String),
     /// A line for the module's log only (GNUWorld's `elog`), at WARN.
     Log(String),

@@ -36,6 +36,9 @@ const DS_PSEUDO_USERS: i64 = 3;
 /// The nick of mod.dronescan's pseudo-user and its console channel (tests/milestone/modules/dronescan.toml).
 pub(super) const DS_NICK: &str = "rwscan";
 const DS_CONSOLE: &str = "#rw-ds-console";
+/// The start of a WARN line the core's log sink posts for the instance (`[LEVEL] module::<instance>: <text>`): the
+/// drone channel reports, the `[S]` lines.
+const DS_WARN: &str = "[WARN] module::dronescan: ";
 /// The channel of mod.cloner's clones.
 const CLONES_CHANNEL: &str = "#rw-clones";
 /// How long the spy may take to join: the minute's sweep retries a channel without a spy at once.
@@ -130,8 +133,8 @@ async fn ask_ds(irc: &mut Irc, text: &str, end: &str, within: Duration) -> Vec<S
     .collect()
 }
 
-/// Reads the console lines (the pseudo-user's PRIVMSGs to the console channel) `irc` gets until one contains every
-/// word of `want`, for at most `within`.
+/// Reads the console lines (the pseudo-user's PRIVMSGs to the console channel: the module's log lines, posted by the
+/// core's log sink) `irc` gets until one contains every word of `want`, for at most `within`.
 async fn console_until(irc: &mut Irc, want: &[&str], within: Duration) -> Vec<String> {
     let from = format!(":{DS_NICK}!");
     let to = format!(" PRIVMSG {DS_CONSOLE} :");
@@ -186,14 +189,20 @@ pub(super) async fn dronescan_stage(
     // ---- Drone channel ------------------------------------------------------------------------------------
     if clones {
         alice.send(&format!("PRIVMSG {DS_NICK} :RESET")).await;
-        let lines = console_until(alice, &["[W] [", CLONES_CHANNEL], Duration::from_secs(20)).await;
+        let drone_line = format!("{DS_WARN}[");
+        let lines = console_until(
+            alice,
+            &[&drone_line, CLONES_CHANNEL],
+            Duration::from_secs(20),
+        )
+        .await;
         report.check(
             &format!(
                 "dronescan: RESET reports {CLONES_CHANNEL}, the cloner's clones, as a drone channel"
             ),
             lines
                 .iter()
-                .any(|l| l.contains("[W] [") && l.contains(CLONES_CHANNEL)),
+                .any(|l| l.contains(&drone_line) && l.contains(CLONES_CHANNEL)),
             lines,
         );
     } else {
@@ -271,7 +280,7 @@ pub(super) async fn dronescan_stage(
     bob.send(&format!("PRIVMSG {channel} :{see_text}")).await;
     let lines = console_until(
         alice,
-        &[&format!("[S] {see_rule}:"), &format!("by {spy}")],
+        &[&format!("{DS_WARN}[S] {see_rule}:"), &format!("by {spy}")],
         t,
     )
     .await;
@@ -279,13 +288,13 @@ pub(super) async fn dronescan_stage(
         "dronescan: a spy sees a channel message where the pseudo-user is not (the [S] line names it)",
         lines
             .iter()
-            .any(|l| l.contains(&format!("[S] {see_rule}:")) && l.contains(&format!("by {spy}"))),
+            .any(|l| l.contains(&format!("{DS_WARN}[S] {see_rule}:")) && l.contains(&format!("by {spy}"))),
         lines,
     );
 
     // ---- A spam rule G-lines the client ------------------------------------------------------------------
     victim.send(&format!("PRIVMSG {channel} :{gl_text}")).await;
-    let lines = console_until(alice, &[&format!("[S] {gl_rule}:")], t).await;
+    let lines = console_until(alice, &[&format!("{DS_WARN}[S] {gl_rule}:")], t).await;
     let vsrc = format!(":{victim_nick}!");
     let gone = bob
         .expect(Duration::from_secs(30), |l| {
@@ -297,7 +306,7 @@ pub(super) async fn dronescan_stage(
         .await;
     report.check(
         "dronescan: a spam rule's GLINE removes the client that said it ([S] line, its QUIT)",
-        has(&lines, &format!("[S] {gl_rule}:")) && gone.is_some(),
+        has(&lines, &format!("{DS_WARN}[S] {gl_rule}:")) && gone.is_some(),
         lines.into_iter().chain(gone).chain(closed),
     );
     let uptime = uptime_before;
@@ -337,7 +346,7 @@ pub(super) async fn dronescan_after_upgrade(
     // The new process reports through the carried spy once it is running.
     let end = Instant::now() + Duration::from_secs(30);
     let want = [
-        format!("[S] {}:", after.see_rule),
+        format!("{DS_WARN}[S] {}:", after.see_rule),
         format!("by {}", after.spy),
     ];
     let mut lines = Vec::new();

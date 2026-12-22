@@ -13,10 +13,14 @@ use rustworld_core::grant::NetworkNeeds;
 use crate::config::Config;
 
 /// Why the module needs each scope it asks for.
-pub(crate) const SCOPE_NOTES: [(Scope, &str); 11] = [
+pub(crate) const SCOPE_NOTES: [(Scope, &str); 12] = [
     (
         Scope::Pseudo,
         "its pseudo-user: the console channel's log lines and the command replies; its spy clients",
+    ),
+    (
+        Scope::ServerNotice,
+        "the console channel's log lines as server notices while the pseudo-user is off the network",
     ),
     (
         Scope::ChannelMode,

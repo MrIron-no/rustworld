@@ -50,7 +50,11 @@ pub(super) async fn dave_says(f: &mut Fixture, text: &str) -> Vec<String> {
     f.console()
         .await
         .into_iter()
-        .filter(|l| l.starts_with("[S] "))
+        .filter_map(|l| {
+            l.strip_prefix("[W] ")
+                .filter(|t| t.starts_with("[S] "))
+                .map(str::to_owned)
+        })
         .collect()
 }
 

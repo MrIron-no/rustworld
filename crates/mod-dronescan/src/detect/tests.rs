@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rustworld_core::ctx::HostLog;
 use rustworld_core::{Ctx, Delivery, Module, NetEvent};
 use rustworld_mesh::testkit::StateBuilder;
-use rustworld_mesh::{Action, MsgKind, MsgTarget, Outcome, SessionId, Source, State};
+use rustworld_mesh::{Action, MsgTarget, Outcome, SessionId, State};
 
 use crate::config::Config;
 use crate::tests::with_drones;
@@ -14,8 +14,9 @@ use crate::{Dronescan, RunState};
 
 const ME: SessionId = SessionId(99);
 
-/// The module (console level `level`), its context and the host's log, over [`with_drones`] with the pseudo-user.
+/// The module (config `config`), its context and the host's log, over [`with_drones`] with the pseudo-user.
 pub(crate) fn module(config: &str) -> (Dronescan, Ctx, HostLog, Arc<State>) {
+    crate::testlog::install();
     let net = Arc::new(with_drones(
         StateBuilder::new()
             .user(99, "E", "dronescan", "undernet.org", "10.0.0.99")
@@ -44,22 +45,23 @@ pub(crate) async fn deliver(m: &mut Dronescan, ctx: &Ctx, net: &Arc<State>, even
     m.handle(ctx, d).await.unwrap();
 }
 
-/// The console lines sent since the last call.
+/// The records since the last call that the console channel's log sink forwards ([`crate::testlog::console`]); the
+/// module sends the channel nothing itself.
 pub(crate) async fn console(log: &HostLog) -> Vec<String> {
-    log.take()
+    console_at(log, tracing::Level::TRACE).await
+}
+
+/// [`console`] with the sink capped at `cap` (`[core.log] level`).
+pub(crate) async fn console_at(log: &HostLog, cap: tracing::Level) -> Vec<String> {
+    let sent: Vec<Action> = log
+        .take()
         .await
         .0
         .into_iter()
-        .filter_map(|a| match a {
-            Action::Message {
-                source: Source::Pseudo(ME),
-                target: MsgTarget::Channel(c),
-                kind: MsgKind::Privmsg,
-                text,
-            } if c == "#ds.console" => Some(text),
-            _ => None,
-        })
-        .collect()
+        .filter(|a| matches!(a, Action::Message { target: MsgTarget::Channel(c), .. } if c == "#ds.console"))
+        .collect();
+    assert!(sent.is_empty(), "{sent:?}");
+    crate::testlog::console_at(cap)
 }
 
 /// `line` with each `<number> ms` as `_ ms`.
@@ -86,7 +88,7 @@ pub(crate) fn reports(lines: &[String]) -> Vec<&str> {
 
 #[tokio::test]
 async fn ready_calibrates_and_reports_each_drone_channel() {
-    let (mut m, ctx, log, net) = module("console_level = 0");
+    let (mut m, ctx, log, net) = module("");
     deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
     assert_eq!(m.state, RunState::Burst);
     assert!(
@@ -129,16 +131,19 @@ async fn ready_calibrates_and_reports_each_drone_channel() {
 }
 
 #[tokio::test]
-async fn the_console_level_filters_the_progress_lines() {
-    let (mut m, ctx, log, net) = module("console_level = 2");
+async fn a_warn_cap_leaves_the_reports_alone() {
+    let (mut m, ctx, log, net) = module("");
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    assert_eq!(reports(&console(&log).await), [DRONES]);
-    assert_eq!(console(&log).await.len(), 0);
+    assert_eq!(
+        reports(&console_at(&log, tracing::Level::WARN).await),
+        [DRONES]
+    );
+    assert_eq!(console_at(&log, tracing::Level::WARN).await.len(), 0);
 }
 
 #[tokio::test]
 async fn joins_and_nick_changes_wait_for_the_calibration() {
-    let (mut m, ctx, log, net) = module("console_level = 2");
+    let (mut m, ctx, log, net) = module("");
     let join = || NetEvent::Join {
         channel: "#drones".to_owned(),
         session: SessionId(101),
@@ -151,20 +156,26 @@ async fn joins_and_nick_changes_wait_for_the_calibration() {
     };
     deliver(&mut m, &ctx, &net, join()).await;
     deliver(&mut m, &ctx, &net, nick()).await;
-    assert!(console(&log).await.is_empty());
+    assert!(console_at(&log, tracing::Level::WARN).await.is_empty());
     assert_eq!(m.drone.active().count(), 0);
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    assert_eq!(console(&log).await.len(), 1);
+    assert_eq!(console_at(&log, tracing::Level::WARN).await.len(), 1);
     // #drones is active now: a join only refreshes it.
     deliver(&mut m, &ctx, &net, join()).await;
-    assert!(console(&log).await.is_empty());
+    assert!(console_at(&log, tracing::Level::WARN).await.is_empty());
     // Off the list, a join reports it again, and so does a nick change.
     m.drone.expire(u64::MAX, std::time::Duration::ZERO);
     deliver(&mut m, &ctx, &net, join()).await;
-    assert_eq!(reports(&console(&log).await), [DRONES]);
+    assert_eq!(
+        reports(&console_at(&log, tracing::Level::WARN).await),
+        [DRONES]
+    );
     m.drone.expire(u64::MAX, std::time::Duration::ZERO);
     deliver(&mut m, &ctx, &net, nick()).await;
-    assert_eq!(reports(&console(&log).await), [DRONES]);
+    assert_eq!(
+        reports(&console_at(&log, tracing::Level::WARN).await),
+        [DRONES]
+    );
     // A lost link suspends them until the next Ready.
     deliver(
         &mut m,
@@ -178,9 +189,12 @@ async fn joins_and_nick_changes_wait_for_the_calibration() {
     assert_eq!(m.state, RunState::Burst);
     m.drone.expire(u64::MAX, std::time::Duration::ZERO);
     deliver(&mut m, &ctx, &net, join()).await;
-    assert!(console(&log).await.is_empty());
+    assert!(console_at(&log, tracing::Level::WARN).await.is_empty());
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    assert_eq!(reports(&console(&log).await), [DRONES]);
+    assert_eq!(
+        reports(&console_at(&log, tracing::Level::WARN).await),
+        [DRONES]
+    );
 }
 
 /// A server linking is GNUWorld's net join and, merged at once by ircu3, its end of burst: while RUNNING, the change
@@ -188,7 +202,7 @@ async fn joins_and_nick_changes_wait_for_the_calibration() {
 /// and the last burst time set. While BURSTING only the grace starts again.
 #[tokio::test]
 async fn a_server_linking_is_a_net_join_and_its_end_of_burst() {
-    let (mut m, ctx, log, net) = module("console_level = 0");
+    let (mut m, ctx, log, net) = module("");
     let linked = || NetEvent::ServerLinked {
         name: "leaf.example".to_owned(),
     };
@@ -217,9 +231,9 @@ async fn a_server_linking_is_a_net_join_and_its_end_of_burst() {
 /// GNUWorld's OnJoin returns for a create or a burst join (dronescan.cc 555-561): neither checks the channel.
 #[tokio::test]
 async fn burst_and_create_joins_check_nothing() {
-    let (mut m, ctx, log, net) = module("console_level = 2");
+    let (mut m, ctx, log, net) = module("");
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    console(&log).await;
+    console_at(&log, tracing::Level::WARN).await;
     m.drone.expire(u64::MAX, std::time::Duration::ZERO);
     for kind in [
         rustworld_core::JoinKind::Burst,
@@ -231,7 +245,10 @@ async fn burst_and_create_joins_check_nothing() {
             kind,
         };
         deliver(&mut m, &ctx, &net, join).await;
-        assert!(console(&log).await.is_empty(), "{kind:?}");
+        assert!(
+            console_at(&log, tracing::Level::WARN).await.is_empty(),
+            "{kind:?}"
+        );
         assert_eq!(m.drone.active().count(), 0);
     }
 }
@@ -239,28 +256,31 @@ async fn burst_and_create_joins_check_nothing() {
 /// A `Resync` while RUNNING calibrates again and reports every drone channel, active or not.
 #[tokio::test]
 async fn a_resync_while_running_calibrates_again() {
-    let (mut m, ctx, log, net) = module("console_level = 2");
+    let (mut m, ctx, log, net) = module("");
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    console(&log).await;
+    console_at(&log, tracing::Level::WARN).await;
     deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
-    assert_eq!(reports(&console(&log).await), [DRONES]);
+    assert_eq!(
+        reports(&console_at(&log, tracing::Level::WARN).await),
+        [DRONES]
+    );
 }
 
 /// The periodic calibration skips the channels already active.
 #[tokio::test]
 async fn the_recalibration_timer_calibrates_and_skips_active_channels() {
-    let (mut m, ctx, log, net) = module("console_level = 1");
+    let (mut m, ctx, log, net) = module("");
     m.arm_recalibration(&ctx);
     let id = m.recalibration_timer.unwrap();
     // While BURSTING it only arms itself again.
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id }).await;
-    assert!(console(&log).await.is_empty());
+    assert!(console_at(&log, tracing::Level::INFO).await.is_empty());
     assert!(m.drone.calibration().is_none());
     let id = m.recalibration_timer.unwrap();
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
-    console(&log).await;
+    console_at(&log, tracing::Level::INFO).await;
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id }).await;
-    let lines = console(&log).await;
+    let lines = console_at(&log, tracing::Level::INFO).await;
     assert!(reports(&lines).is_empty(), "{lines:?}");
     assert!(
         lines[1].starts_with("[I] Finished checking 4 channels. 0/0 total"),
@@ -269,7 +289,7 @@ async fn the_recalibration_timer_calibrates_and_skips_active_channels() {
     assert_ne!(m.recalibration_timer, Some(id), "armed again");
     // A timer of no one's is ignored.
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id }).await;
-    assert!(console(&log).await.is_empty());
+    assert!(console_at(&log, tracing::Level::INFO).await.is_empty());
 }
 
 #[tokio::test]
@@ -283,7 +303,7 @@ async fn a_zero_recalibrate_interval_arms_no_timer() {
 
 #[tokio::test]
 async fn the_expiry_timer_drops_quiet_channels_and_rearms() {
-    let (mut m, ctx, log, net) = module("console_level = 0");
+    let (mut m, ctx, log, net) = module("");
     m.arm_expiry(&ctx);
     deliver(&mut m, &ctx, &net, NetEvent::Ready).await;
     console(&log).await;

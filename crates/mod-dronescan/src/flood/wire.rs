@@ -24,9 +24,9 @@ use crate::console::{self, ConsoleLevel};
 use crate::{Dronescan, RunState};
 
 /// Logs `lines` to the console.
-fn log_lines(ctx: &Ctx, config: &crate::Config, lines: &[Line]) {
+fn log_lines(ctx: &Ctx, lines: &[Line]) {
     for (level, text) in lines {
-        console::log(ctx, config, *level, text);
+        console::log(ctx, *level, text);
     }
 }
 
@@ -86,7 +86,7 @@ impl Dronescan {
             .floods
             .on_join(&self.config, net, chan, session, Instant::now())
         {
-            console::log(ctx, &self.config, ConsoleLevel::Warn, &line);
+            console::log(ctx, ConsoleLevel::Warn, &line);
             crate::metrics::join_flood(ctx);
         }
     }
@@ -123,14 +123,14 @@ impl Dronescan {
             |c| store.is_some_and(|s| s.is_exceptional(c)),
         );
         for line in lines {
-            console::log(ctx, &self.config, ConsoleLevel::Warn, &line);
+            console::log(ctx, ConsoleLevel::Warn, &line);
         }
     }
 
     /// The join counter's timer fired: process the windows, queue the G-lines, arm the queue's timer and this one.
     pub(crate) fn on_join_timer(&mut self, ctx: &Ctx, net: &State) {
         let processed = self.floods.process_joins(&self.config, net, Instant::now());
-        log_lines(ctx, &self.config, &processed.lines);
+        log_lines(ctx, &processed.lines);
         crate::metrics::glines_queued(ctx, processed.queued);
         crate::metrics::queue_length(ctx, self.floods.queue.len());
         self.join_timer = crate::detect::arm(ctx, self.config.jc_interval, "join counter");
@@ -139,7 +139,7 @@ impl Dronescan {
     /// The nick counter's timer fired: report and reset, then arm it again.
     pub(crate) fn on_nick_timer(&mut self, ctx: &Ctx, net: &State) {
         let lines = self.floods.process_nicks(&self.config, net);
-        log_lines(ctx, &self.config, &lines);
+        log_lines(ctx, &lines);
         self.nick_timer = crate::detect::arm(ctx, self.config.nc_interval, "nick counter");
     }
 
@@ -163,12 +163,7 @@ impl Dronescan {
         if self.floods.queue.is_empty() {
             return;
         }
-        console::log(
-            ctx,
-            &self.config,
-            ConsoleLevel::Debug,
-            "Processing gline queue",
-        );
+        console::log(ctx, ConsoleLevel::Debug, "Processing gline queue");
         let now = Instant::now();
         let mut sent = 0u32;
         while sent < self.config.gb_count {
@@ -211,7 +206,7 @@ impl Dronescan {
             "Processed {sent} glines from the gline queue, {} glines are left in the queue",
             self.floods.queue.len()
         );
-        console::log(ctx, &self.config, ConsoleLevel::Debug, &text);
+        console::log(ctx, ConsoleLevel::Debug, &text);
         crate::metrics::queue_length(ctx, self.floods.queue.len());
     }
 }

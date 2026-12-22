@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
 
 use rustworld_core::{Ctx, CtxParts, HostRequest, SpawnError, UserSpec};
-use rustworld_mesh::{Action, MsgKind, MsgTarget, SessionId, Source, State};
+use rustworld_mesh::{Action, SessionId, State};
 use tokio::sync::mpsc::Receiver;
 
-use super::config;
 use crate::spy::Effect;
 use crate::spy::wire::{Failure, apply};
 
@@ -77,10 +76,10 @@ fn spec(tag: u64) -> UserSpec {
 
 #[tokio::test]
 async fn effects_become_host_requests() {
+    crate::testlog::install();
     let (ctx, mut rx) = ctx(granting(5));
     let failed = apply(
         &ctx,
-        &config(""),
         vec![
             Effect::Spawn(spec(4)),
             Effect::Join {
@@ -127,14 +126,10 @@ async fn effects_become_host_requests() {
                 channel: "#watch".to_owned(),
                 reason: String::new()
             },
-            Action::Message {
-                source: Source::Pseudo(ME),
-                target: MsgTarget::Channel("#ds.console".to_owned()),
-                kind: MsgKind::Privmsg,
-                text: "[SpyClient] hello".to_owned()
-            },
         ]
     );
+    // The console line is a WARN record, posted by the core's sink.
+    assert_eq!(crate::testlog::console(), ["[W] [SpyClient] hello"]);
     assert!(got.iter().any(|r| matches!(
         r,
         HostRequest::QuitPoolUser { sessions, reason, .. } if sessions == &[SPY] && reason == "Ping timeout"
@@ -149,7 +144,6 @@ async fn refusals_come_back_as_failures() {
     let other = SessionId(5);
     let failed = apply(
         &ctx,
-        &config(""),
         vec![
             Effect::Spawn(spec(9)),
             Effect::Join {

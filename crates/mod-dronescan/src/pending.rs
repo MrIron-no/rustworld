@@ -128,7 +128,7 @@ impl Resolver {
             Ok(rows) => rows,
             Err(e) => {
                 let text = format!("[Import] Reading the pending imported users failed: {e}");
-                console::log(ctx, config, ConsoleLevel::Error, &text);
+                console::log(ctx, ConsoleLevel::Error, &text);
                 return;
             }
         };
@@ -136,7 +136,7 @@ impl Resolver {
         for row in rows {
             if store.snapshot().user(&row.account).is_some() {
                 let why = format!("{} is a user already", row.account);
-                not_added(ctx, config, store, &row, &why).await;
+                not_added(ctx, store, &row, &why).await;
                 continue;
             }
             if let Some(id) = online_account_id(net, &row.account) {
@@ -158,18 +158,18 @@ impl Resolver {
             self.waiting.insert(row.account.clone(), row);
         }
         if self.running() {
-            self.arm(ctx, config);
+            self.arm(ctx);
         }
     }
 
     /// Arms the poll timer; one the host refuses is armed again at the next event ([`Self::wants_timer`]).
-    pub(crate) fn arm(&mut self, ctx: &Ctx, config: &Config) {
+    pub(crate) fn arm(&mut self, ctx: &Ctx) {
         match ctx.set_timer(POLL) {
             Ok(id) => self.timer = Some(id),
             Err(e) => {
                 self.timer = None;
                 let text = format!("[Import] The pending users' timer could not be set: {e}");
-                console::log(ctx, config, ConsoleLevel::Warn, &text);
+                console::log(ctx, ConsoleLevel::Warn, &text);
             }
         }
     }
@@ -205,11 +205,11 @@ impl Resolver {
             };
             match id {
                 Ok(id) => added(ctx, config, store, &row, id, "account lookup").await,
-                Err(why) => not_added(ctx, config, store, &row, &why).await,
+                Err(why) => not_added(ctx, store, &row, &why).await,
             }
         }
         if self.running() {
-            self.arm(ctx, config);
+            self.arm(ctx);
         } else if std::mem::take(&mut self.again) {
             self.start(ctx, config, store, net).await;
         }
@@ -231,7 +231,7 @@ async fn added(
                 "[Import] Added {} at level {} with account ID {id} ({from}).",
                 user.account, user.access
             );
-            console::log(ctx, config, ConsoleLevel::Info, &text);
+            console::log(ctx, ConsoleLevel::Info, &text);
             ctx.audit(AuditRecord {
                 actor_account: None,
                 actor: nick_user_host(&config.nick, &config.ident, &config.host),
@@ -246,31 +246,31 @@ async fn added(
                 "[Import] Did not add {} (level {}): {} is a user already.",
                 row.account, row.access, row.account
             );
-            console::log(ctx, config, ConsoleLevel::Warn, &text);
+            console::log(ctx, ConsoleLevel::Warn, &text);
         }
         Err(e) => {
             let text = format!(
                 "[Import] Could not add {}: {e}; it stays pending.",
                 row.account
             );
-            console::log(ctx, config, ConsoleLevel::Error, &text);
+            console::log(ctx, ConsoleLevel::Error, &text);
         }
     }
 }
 
 /// Drops `row` without adding it, and says why.
-async fn not_added(ctx: &Ctx, config: &Config, store: &mut Store, row: &PendingRecord, why: &str) {
+async fn not_added(ctx: &Ctx, store: &mut Store, row: &PendingRecord, why: &str) {
     if let Err(e) = store.drop_pending(&row.account).await {
         let text = format!(
             "[Import] Could not drop the pending user {}: {e}",
             row.account
         );
-        console::log(ctx, config, ConsoleLevel::Error, &text);
+        console::log(ctx, ConsoleLevel::Error, &text);
         return;
     }
     let text = format!(
         "[Import] Did not add {} (level {}): {why}.",
         row.account, row.access
     );
-    console::log(ctx, config, ConsoleLevel::Warn, &text);
+    console::log(ctx, ConsoleLevel::Warn, &text);
 }

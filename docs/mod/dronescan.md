@@ -35,9 +35,8 @@ one; reload the instance to apply it.
 |---|---|---|
 | `nick`, `ident`, `host`, `realname` | `E`, `dronescan`, `undernet.org`, `Drone Scanner` | The pseudo-user (GNUWorld's `nickname`, `username`, `hostname`, `userdescription`) |
 | `umodes` | `+idk` | Its user modes (`mode`): empty, or `+` followed by letters from `i k d w g I o` |
-| `console_channel` | `#ds.console` | The console channel (`consoleChannel`) |
+| `console_channel` | `#ds.console` | The console channel (`consoleChannel`), also the instance's log channel ([Console channel](#console-channel)) |
 | `console_channel_modes` | `+ntsim` | Modes the pseudo-user burst-joins it with, opped (`consoleChannelModes`): `+` and channel flags, no key or limit |
-| `console_level` | 1 | The lowest level logged to the console: 0 debug, 1 info, 2 warnings, 3 errors (`consoleLevel`) |
 | `bootstrap_user` | none | `{ account = "<services account>", id = <its account ID> }`: the first user (see [Access](#access)) |
 | `channel_margin`, `nick_margin`, `channel_cutoff`, `vote_cutoff`, `dc_interval` | 0.8, 0.1, 10, 30, `10m` | [Drone detection](#drone-detection): ABNORMALS' threshold, the margin around the average score, the fewest users a channel needs to be checked, the failed weight that makes a drone channel, how long a reported channel stays on the active list after its last join |
 | `recalibrate_interval` | `30m` | How often the nick scores are calibrated again while the network is up; `"0"` only at link (not a GNUWorld key) |
@@ -56,7 +55,16 @@ one; reload the instance to apply it.
 
 The margins and `channel_range` are fractions from 0 to 1. Not taken from GNUWorld's file: the SQL keys (the database
 is the `[core]` table's), `enableHello` and `fakeOperLevel` (see [Access](#access)), and `jcIgnoreJoinFloodLag` and
-`jcIgnoreJoinFloodLagTS` (RustWorld's state has no per-server lag).
+`jcIgnoreJoinFloodLagTS` (RustWorld's state has no per-server lag). GNUWorld's `consoleLevel` is `level` of the file's
+`[core.log]` table, which caps what the core posts to the console channel ([Console channel](#console-channel));
+`console_level` is refused with an error naming `[core.log] level`:
+
+```toml
+# modules/dronescan.toml (end of file): GNUWorld's consoleLevel 1
+[core.log]
+level = "info"                          # "debug" 0, "info" 1, "warn" 2, "error" 3
+rate = { lines = 5, per_secs = 2, burst = 10 }  # the default
+```
 
 ### Database
 
@@ -95,6 +103,7 @@ scopes = [
     "gline",           # dronescan: G-lines from the G-line queue: on join-flooding IPs (with jc_gline_enable) and by spam rules' GLINE actions
     "pseudo",          # dronescan: its pseudo-user: the console channel's log lines and the command replies; its spy clients
     "query.xquery",    # dronescan: users dronescan-import left pending, nobody logged in to their account: its ID from the channel service (XQUERY ISUSER)
+    "server.notice",   # dronescan: the console channel's log lines as server notices while the pseudo-user is off the network
     "user.kill",       # dronescan: spam rules' KILL actions
 ]
 nicks = [
@@ -113,7 +122,8 @@ the one it replaces; `channel.join` lets them into `forcejoin` channels past ban
 `account.set` logs in a spy stored with an account. `account.lookup` and `query.xquery` serve the users
 `dronescan-import` left pending, when nobody is logged in to the account: [`ctx.account_id`](../modules.md#account-ids)
 asks the policy backend, then the channel service when `[member] channel_service` is set
-([Pending users](#pending-users)).
+([Pending users](#pending-users)). `server.notice` lets the core post the console channel's log lines as server
+notices while the pseudo-user is off the network.
 
 ## Access
 
@@ -178,17 +188,35 @@ alone: the last update and its author stay, as in GNUWorld. ACCESS shows a user 
 
 ## Console channel
 
-The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`. There it:
+The pseudo-user burst-joins `console_channel` opped with `console_channel_modes`. The channel is the instance's
+**log channel** ([logging.md](../logging.md#module-log-channels)): the module logs to its target `module::<instance>`
+and the core posts those records there, as it posts mod.ccontrol's msgchan. There:
 
-- logs as GNUWorld's `log()`: `[D]`, `[I]`, `[W]` or `[E]` and the text, at `console_level` or above, as PRIVMSGs.
-  Every such line also goes to the module's log target;
-- sets the topic once it has landed, to GNUWorld's summary
+- the module's log lines (GNUWorld's `log()`, at its levels debug, info, warn and error) appear as the core's irc
+  sink writes them, `[INFO] module::dronescan: Checking channels for drones:`, posted by the pseudo-user (by the
+  member's server as notices while the pseudo-user is off the network), sanitised, cut at 400 bytes, through the
+  sink's queue and rate limit, with its drop reports. A record passes at the levels of `[logging]` (and the runtime
+  levels), capped at `level` of `[core.log]` in the module's file (default `info`, GNUWorld's example `consoleLevel`
+  1); `rate` there sets the channel's token bucket. Both change when the instance is reloaded;
+- the [spam reports](#the-spam-engine) (`[S] ...`) and the [spy client](#spy-clients) lines (`[SpyClient] ...`),
+  which GNUWorld sends to the console whatever its `consoleLevel`, are records at WARN, so they pass every cap but
+  `error`; so do the module's warnings (a refused act, a failed write);
+- kept out of it (the log channel excludes the sub-targets): `module::<instance>::event`, the whole spam report
+  (GNUWorld's `dronescan-event.log`); `module::<instance>::action`, the spam actions (`spam-action.log`);
+  `module::<instance>::command`, each command given (`<account> (<nick>) <COMMAND> <args>`) and each IRC operator
+  refused for want of a user (GNUWorld's `lastcom` table and error log);
+- the pseudo-user sets the topic once it has landed, to GNUWorld's summary
   (`  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  ncInterval: 10  ncCutoff: 10`),
   on the grant's authority (`channel.topic`); SET and RESET set it again with the values SET left;
-- reports [drone channels](#drone-detection), [join floods](#join-floods) and [nick floods](#nick-floods) at WARN;
-- gives `+o` to an IRC operator who joins it live without ops, on the grant's authority (`channel.mode`), from the
-  member while the pseudo-user is away. A burst join (a linking server's users) or the join that creates the channel
+- [drone channels](#drone-detection), [join floods](#join-floods) and [nick floods](#nick-floods) are reported at
+  WARN;
+- the pseudo-user gives `+o` to an IRC operator who joins it live without ops, on the grant's authority
+  (`channel.mode`), from the member while the pseudo-user is away. A burst join (a linking server's users) or the join that creates the channel
   is not opped, as GNUWorld's `OnJoin` ignores them.
+
+Nothing else is said there: command replies go to the user who gave the command, and INVITE invites to the channel.
+Below, a log line is shown with GNUWorld's prefix for its level, `[D] `, `[I] `, `[W] ` or `[E] `; in the channel
+that is the sink's `[DEBUG] module::dronescan: `, `[INFO] ...`, `[WARN] ...` or `[ERROR] ...` (the instance's name).
 
 ## Drone detection
 
@@ -465,8 +493,9 @@ each monitored channel the user was in. A spy's own quit is not checked (GNUWorl
 then). A rule fires only for a text in a monitored
 channel, or a private one.
 
-Every fire logs one line to the console, as the pseudo-user (or as the spy that saw it, when it is in the console and
-the rule's `report_source` is `SPYCLIENT`):
+Every fire logs one line to the console channel, a WARN record the core posts there as the pseudo-user (a rule's
+`report_source` of `SPYCLIENT`, with which GNUWorld's spy sent the line when it was in the console, changes nothing),
+after the sink's `[WARN] module::dronescan: ` prefix:
 
 ```
 [S] <rule>: <nick>!<user>@<host> <ip> in <channels> by <detector> -> <actions> - "<text>"
@@ -474,7 +503,8 @@ the rule's `report_source` is `SPYCLIENT`):
 
 `<actions>` lists each action (`GLINE 3600s (now)`, `KILL (in 30s)`), or says `report only`; a `silent` rule with no
 enabled action logs nothing. `<detector>` is the spy that saw the text, the channel's primary spy, or the
-pseudo-user. The text has its control characters blanked and is cut at 200 bytes with `...`. A fire in a monitored
+pseudo-user. The text has its control characters blanked and is cut at 200 bytes with `...`. The same line with the
+whole text goes to `module::<instance>::event`, which the console channel does not get. A fire in a monitored
 channel also records the rule and time in the channel's row (`last_triggered_*`, shown by SPAM CHAN SHOW).
 
 Patterns compile with `fancy-regex` in GNUWorld's byte semantics (ASCII classes, `.` one byte), with a backtrack limit
@@ -658,18 +688,18 @@ REHASH during a resolution starts another only once it has ended; an unload or r
 Found, the user is added with that ID, its level and GNUWorld's fields, and the addition is audited (`IMPORTUSER
 <account> <level> <id>`, by the pseudo-user). Not found, or nothing could answer, the user is not added. An account
 that is a user already (added by ADDUSER meanwhile) is left as it is. Either way the pending row is dropped, and the
-outcome is one console line, also in the log:
+outcome is one log line, which the console channel gets too:
 
 ```
-[I] [Import] Added alice at level 1000 with account ID 1234 (logged in now).
-[I] [Import] Added bob at level 750 with account ID 5678 (account lookup).
-[W] [Import] Did not add carol (level 300): no such account.
-[W] [Import] Did not add dave (level 300): no account ID found (account lookup unavailable: ...).
-[W] [Import] Did not add erin (level 750): erin is a user already.
+[INFO] module::dronescan: [Import] Added alice at level 1000 with account ID 1234 (logged in now).
+[INFO] module::dronescan: [Import] Added bob at level 750 with account ID 5678 (account lookup).
+[WARN] module::dronescan: [Import] Did not add carol (level 300): no such account.
+[WARN] module::dronescan: [Import] Did not add dave (level 300): no account ID found (account lookup unavailable: ...).
+[WARN] module::dronescan: [Import] Did not add erin (level 750): erin is a user already.
 ```
 
 A user not added can be added later with ADDUSER while it is logged in. Only a database failure leaves a row pending
-(`[E] [Import] Could not add ...`), for the next REHASH or load.
+(`[ERROR] module::dronescan: [Import] Could not add ...`), for the next REHASH or load.
 
 ## Parity decisions
 
@@ -713,8 +743,8 @@ What GNUWorld does that may look wrong, kept on purpose:
   less fires on every text in its scope, as GNUWorld's does (each such rule is named in a warning at load and REHASH;
   user decision 2026-12-20, ledger S21 and P25); scores are never
   forgotten by REHASH, the repeat tracking is; a spam G-line is queued even when the same mask waits already (the
-  second is dropped by the 120-second window when it comes up); `report_source` signs as the spy only when it is
-  exactly `SPYCLIENT`, and `points_per` scores per IP only when it is exactly `IP`.
+  second is dropped by the 120-second window when it comes up); `points_per` scores per IP only when it is exactly
+  `IP`.
 - **Names and values are limited** as GNUWorld's tables limit them ([The SPAM command](#the-spam-command)), with
   GNUWorld's reply for the failed write (user decision 2026-12-20, ledger P54).
 - **The SPAM commands** keep GNUWorld's texts and its traps: a pseudo-user in a `joinasservice` channel deleted with
@@ -749,6 +779,13 @@ decision 2026-12-20):
 
 ## Differences from GNUWorld
 
+- The console channel is the instance's log channel, posted by the core (user decision 2026-12-22, as mod.ccontrol's
+  msgchan; ledger L1): lines read `[LEVEL] module::dronescan: <text>` instead of GNUWorld's `[D] `, `[I] `, `[W] `,
+  `[E] ` prefixes, are cut at 400 bytes and rate limited, and go out as server notices while the pseudo-user is away;
+  `consoleLevel` is `[core.log] level` (`console_level` is refused). GNUWorld's direct console messages (the `[S]`
+  reports, the `[SpyClient]` lines) are WARN records, posted like the rest, always by the pseudo-user: `report_source
+  = SPYCLIENT` no longer has the spy send the line. The module's own warnings (a refused act, a failed write), which
+  GNUWorld wrote to its error log, reach the console channel too.
 - Access is by account and account ID only: no HELLO, no `fakeOperLevel` record for IRC operators without an account,
   and the first user comes from `bootstrap_user`.
 - A spy is introduced logged in to its stored account name with no account ID (ID 0); GNUWorld's UserLogin carried
@@ -815,7 +852,8 @@ Agreed by the user on 2026-12-20, where GNUWorld's behaviour could not be kept o
   warning at most once a minute (S46).
 - A delayed action whose timer never fired is dropped an hour after it was due; a refused timer is retried (S47).
 - No G-line for an actor without a parseable address (S53).
-- Long `[S]`, console and reply lines are split at 400 bytes rather than cut at 511 or 512 (S55, P53).
+- Long reply lines are split at 400 bytes rather than cut at 512 (P53); console lines, the `[S]` lines among them,
+  are cut at 400 by the core's log sink since 2026-12-22 (L1; split at 400 before, S55).
 - SET `case_sensitive` recompiles the TEXT_REPEAT exclusion pattern at once; GNUWorld's kept the old case until REHASH
   (P16).
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).
@@ -854,4 +892,5 @@ No proposed deviation awaits the user's decision.
 - `rustworld_module_dronescan_spam_actions_total` (labels `action`: `gline`, `kill`; `outcome`: `done`, `skipped`,
   `failed`) counts the spam actions run.
 
-No family is labelled by channel, nick or IP. See [metrics.md](../metrics.md).
+No family is labelled by channel, nick or IP. The console channel's lines the core's log sink drops (queue full, rate
+limit) count in `rustworld_log_lines_dropped_total{sink="irc"}`. See [metrics.md](../metrics.md).

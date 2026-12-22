@@ -13,11 +13,11 @@ host = "undernet.org"                   # hostname; set your own
 realname = "Drone Scanner"              # real name
 umodes = "+idk"                         # user modes: empty, or + followed by letters from i k d w g I o
 
-# The console channel: the pseudo-user burst-joins it opped, adding these modes (`+` and flags, no key or limit), logs
-# there, sets its topic and ops IRC operators who join it.
+# The console channel: the pseudo-user burst-joins it opped, adding these modes (`+` and flags, no key or limit), sets
+# its topic and ops IRC operators who join it. It is the instance's log channel: the core posts the module's log lines
+# there through the pseudo-user, at the levels [core.log] below allows (GNUWorld's consoleLevel).
 console_channel = "#ds.console"
 console_channel_modes = "+ntsim"
-console_level = 1                       # lowest level logged there: 0 debug, 1 info, 2 warnings, 3 errors
 
 # The first user. Only IRC operators who are users get answers: their services account names a user and carries the
 # account ID stored with it. While there are no users, this account is added with this ID at level 1000 when the
@@ -77,10 +77,18 @@ max_chans = 2                           # MAXCHANS: channel membership below whi
 channel_range = 0.2                     # RANGE: score range of a channel (0 to 1)
 
 # What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
-# file"). The module needs a database: its tables live in the schema `dronescan`, created on load.
+# file"). The module needs a database: its tables live in the schema `dronescan`, created on load. Its database and
+# log settings change on a reload of the instance, not on rehash.
 # [core]
 # inbox = 1024                          # bounded inbox capacity (default 1024)
 #
 # [core.database]                       # the module's own PostgreSQL pool; or `database = "<name>"` under [core]
 # url = "postgres://rustworld@localhost/dronescan?host=/var/run/postgresql"
 # max_connections = 4                   # pool maximum (default 8)
+
+# The console channel, the module's log channel, posted by its pseudo-user (server notices while it is off the
+# network). Records pass at the levels of [logging] in rustworld.toml, capped at `level` (GNUWorld's consoleLevel:
+# "debug" 0, "info" 1, "warn" 2, "error" 3).
+[core.log]
+level = "info"                          # no record more verbose than this is posted (default "info")
+# rate = { lines = 5, per_secs = 2, burst = 10 }  # token-bucket limit of the channel (default)

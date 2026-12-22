@@ -27,7 +27,6 @@ fn defaults_are_gnuworlds_example() {
     );
     assert_eq!(cfg.console_channel, "#ds.console");
     assert_eq!(cfg.console_channel_modes, "+ntsim");
-    assert_eq!(cfg.console_level, 1);
     assert_eq!(cfg.bootstrap_user, None);
     assert_eq!(cfg.spy_clients_channel, None);
     assert!(!cfg.spy_clients_join_console);
@@ -76,7 +75,6 @@ realname = "Scanner"
 umodes = "+iko"
 console_channel = "#console"
 console_channel_modes = "+ns"
-console_level = 0
 bootstrap_user = { account = "Admin", id = 7 }
 spy_clients_channel = "#spies"
 spy_clients_join_console = true
@@ -118,7 +116,6 @@ channel_range = 0.5
     .unwrap();
     assert_eq!(cfg.nick, "DS");
     assert_eq!(cfg.umodes, "+iko");
-    assert_eq!(cfg.console_level, 0);
     assert_eq!(
         cfg.bootstrap_user,
         Some(BootstrapUser {
@@ -157,7 +154,6 @@ fn bad_values_are_refused() {
         ),
         ("console_channel_modes = \"+l\"", "console_channel_modes"),
         ("console_channel_modes = \"-n\"", "console_channel_modes"),
-        ("console_level = 4", "console_level"),
         (
             "bootstrap_user = { account = \"a b\", id = 1 }",
             "bootstrap_user",
@@ -185,6 +181,21 @@ fn bad_values_are_refused() {
     ] {
         let msg = config_error(text);
         assert!(msg.contains(key), "{text}: {msg}");
+    }
+}
+
+/// `console_level` is gone: the console's lines are capped by `[core.log] level`. A file that still sets it is refused
+/// with the replacement named, whatever its value.
+#[test]
+fn console_level_is_refused_naming_core_log_level() {
+    for text in [
+        "console_level = 1",
+        "console_level = 9",
+        "console_level = \"x\"",
+    ] {
+        let msg = config_error(text);
+        assert!(msg.starts_with("console_level: "), "{text}: {msg}");
+        assert!(msg.contains("[core.log] level"), "{text}: {msg}");
     }
 }
 

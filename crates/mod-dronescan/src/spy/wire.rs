@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rustworld_core::{Ctx, PoolEvent, SpawnError};
-use rustworld_mesh::{Action, MsgTarget, SessionId, Source, State};
+use rustworld_mesh::{Action, SessionId, State};
 
 use super::{Effect, Spies, World};
 use crate::Dronescan;
@@ -52,7 +52,7 @@ impl SpyCx<'_> {
             if effects.is_empty() {
                 break;
             }
-            for failure in apply(self.ctx, self.config, effects) {
+            for failure in apply(self.ctx, effects) {
                 match failure {
                     Failure::Spawn(tag, why) => self.spies.spawn_failed(&w, tag, &why),
                     Failure::Join(session, channel) => self.spies.join_failed(session, &channel),
@@ -76,7 +76,7 @@ pub(crate) enum Failure {
 }
 
 /// Applies `effects` in order; what the core did not take.
-pub(crate) fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<Failure> {
+pub(crate) fn apply(ctx: &Ctx, effects: Vec<Effect>) -> Vec<Failure> {
     let mut failed = Vec::new();
     let warn = |text: String| ctx.log_event(tracing::Level::WARN, None, &text);
     for effect in effects {
@@ -112,13 +112,10 @@ pub(crate) fn apply(ctx: &Ctx, config: &Config, effects: Vec<Effect>) -> Vec<Fai
                     failed.push(Failure::Quit(session, reason));
                 }
             }
+            // GNUWorld's Message to the console, whatever consoleLevel says: a WARN record, which the core posts to
+            // the console channel (crate::console).
             Effect::Console(text) => {
-                if let Some(me) = ctx.my_pseudo() {
-                    let to = MsgTarget::Channel(config.console_channel.clone());
-                    if let Err(e) = ctx.privmsg(Source::Pseudo(me), to, &text) {
-                        warn(format!("console line not sent: {e}"));
-                    }
-                }
+                crate::console::log(ctx, crate::console::ConsoleLevel::Warn, &text)
             }
             Effect::Log(text) => warn(text),
         }

@@ -55,9 +55,9 @@ impl T {
     /// A module RUNNING with `tables` loaded; the live state of its context is `live` (the delivery's is
     /// [`builder`]'s).
     pub(super) async fn with_live(tables: &SpamTables, live: State) -> T {
+        crate::testlog::install();
         let net = Arc::new(builder().build());
-        let mut m =
-            Dronescan::new(Config::parse(&toml::from_str("console_level = 0").unwrap()).unwrap());
+        let mut m = Dronescan::new(Config::parse(&toml::from_str("").unwrap()).unwrap());
         assert!(m.spam.load(tables).is_empty());
         let (ctx, log) = Ctx::new_for_test_answering(
             "dronescan",
@@ -116,23 +116,16 @@ impl T {
         self.message(from, target, MsgKind::Privmsg, text).await;
     }
 
-    /// The console's `[S]` lines (with continuations) and the other actions since the last call (CTCP answers left out).
+    /// The console's `[S]` lines (WARN records the console channel's sink forwards, without the level) and the
+    /// actions since the last call (CTCP answers left out). The module sends the console channel nothing itself.
     pub(super) async fn take(&mut self) -> (Vec<String>, Vec<Action>) {
-        let mut console = Vec::new();
         let mut other = Vec::new();
         for a in self.log.take().await.0 {
             match a {
                 Action::Message {
-                    source: Source::Pseudo(ME),
-                    target: MsgTarget::Channel(c),
-                    text,
+                    target: MsgTarget::Channel(ref c),
                     ..
-                } if c == CONSOLE => {
-                    // The `[S]` lines and their continuations (console log lines start `[D] `, `[I] `...).
-                    if text.starts_with("[S]") || text.starts_with("  ") {
-                        console.push(text);
-                    }
-                }
+                } if c == CONSOLE => panic!("a message to the console channel: {a:?}"),
                 Action::Message {
                     target: MsgTarget::User(_),
                     ..
@@ -140,6 +133,10 @@ impl T {
                 a => other.push(a),
             }
         }
+        let console = crate::testlog::console()
+            .into_iter()
+            .filter_map(|l| l.strip_prefix("[W] [S]").map(|rest| format!("[S]{rest}")))
+            .collect();
         (console, other)
     }
 
@@ -611,20 +608,18 @@ async fn an_actor_without_an_address_is_not_glined() {
     assert!(t.m.floods.queue.is_empty());
 }
 
-/// Phases 1-3 console lines are split at 400 bytes; so is a long `[S]` line.
+/// A long `[S]` line is one record: the core's irc sink cuts it to fit, as any line it posts.
 #[tokio::test(start_paused = true)]
-async fn a_long_report_line_is_split() {
+async fn a_long_report_line_is_one_record() {
     let mut tb = tables("^x", target::CHAN_PRIV);
     tb.rules[0].name = format!("long-{}", "name ".repeat(40));
     let mut t = T::new(&tb).await;
     let text = format!("x {}", "word ".repeat(60));
     t.chan(1, &text).await;
+    // The core's sink cuts it to fit, as every log line it posts.
     let console = t.take().await.0;
-    assert_eq!(console.len(), 2, "{console:?}");
-    assert!(console[0].starts_with("[S] long-") && console[1].starts_with("  "));
+    assert_eq!(console.len(), 1, "{console:?}");
     assert!(
-        console
-            .iter()
-            .all(|l| l.len() <= rustworld_util::text::LINE_MAX)
+        console[0].starts_with("[S] long-") && console[0].len() > rustworld_util::text::LINE_MAX
     );
 }

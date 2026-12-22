@@ -1,46 +1,57 @@
-//! The console channel (`console_channel`): the pseudo-user sits in it, logs there, sets its topic and ops the IRC
-//! operators who join it, as GNUWorld's dronescan does.
+//! The console channel (`console_channel`): the pseudo-user sits in it, sets its topic and ops the IRC operators who
+//! join it, as GNUWorld's dronescan does; the module's log lines reach it through the core.
 //!
-//! - [`log`] posts a line as GNUWorld's `log()`: `[D] `, `[I] `, `[W] ` or `[E] ` and the text, a PRIVMSG from the
-//!   pseudo-user, when its level is at least `console_level`. Every line also goes to the module's log target.
+//! - The channel is the instance's log channel ([`log_channel`], in the manifest): the core's irc sink posts the
+//!   instance's records there, as `[LEVEL] module::<instance>: <text>`, through the pseudo-user (server notices while
+//!   it is off the network), with the sink's queue, sanitising, rate limit and drop reports. What it posts is capped by
+//!   `level` of the file's `[core.log]` table (GNUWorld's `consoleLevel`). Every record of the instance goes there
+//!   except the sub-targets GNUWorld keeps out of its console ([`EXCLUDED`]).
+//! - [`log`] is GNUWorld's `log()`: a record at the line's level under the instance's target, no prefix. The spam
+//!   reports (`[S] ...`) and the spy client lines (`[SpyClient] ...`), which GNUWorld sends to the console whatever
+//!   `consoleLevel` says, are records at WARN.
 //! - When the pseudo-user lands in the console channel the topic is set to GNUWorld's summary of the settings
 //!   ([`topic_text`]), on the grant's authority (`channel.topic`); SET and RESET set it again ([`set_topic`]), as
 //!   GNUWorld's `resetAndCheck` does.
 //! - An IRC operator who joins the console channel without ops is opped by the pseudo-user on the grant's authority
 //!   (`channel.mode`; from the member while the pseudo-user is away), GNUWorld's `opInConsole`.
 
-use rustworld_core::{Ctx, JoinKind};
-use rustworld_mesh::{Action, MsgTarget, SessionId, Source, State};
+use rustworld_core::{Ctx, JoinKind, LogChannel};
+use rustworld_mesh::{Action, SessionId, Source, State};
 use rustworld_util::irc::{casefold, casefold_eq};
 
 use crate::config::Config;
 use crate::drone::Settings;
 
+/// The sub-targets kept out of the console channel, as GNUWorld keeps them out of its console: `event`, the whole
+/// spam report (`dronescan-event.log`; the console gets the short `[S]` line); `action`, the spam actions
+/// (`spam-action.log`); `command`, the commands given and the operators refused for want of a user (GNUWorld's
+/// `lastcom` table and its error log).
+pub const EXCLUDED: [&str; 3] = ["event", "action", crate::commands::COMMAND_TARGET];
+
+/// The log channel of an instance with `config`: its console channel, every record but [`EXCLUDED`].
+pub fn log_channel(config: &Config) -> LogChannel {
+    LogChannel {
+        channel: config.console_channel.clone(),
+        targets: Vec::new(),
+        exclude: EXCLUDED.iter().map(|&s| s.to_owned()).collect(),
+    }
+}
+
 /// The level of a console line (GNUWorld's `LOG_TYPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConsoleLevel {
-    /// `DBG`, `[D]`.
+    /// `DBG`.
     Debug = 0,
-    /// `INFO`, `[I]`.
+    /// `INFO`.
     Info = 1,
-    /// `WARN`, `[W]`.
+    /// `WARN`.
     Warn = 2,
-    /// `ERR`, `[E]`.
+    /// `ERR`.
     Error = 3,
 }
 
 impl ConsoleLevel {
-    /// The prefix of a line at this level.
-    fn prefix(self) -> &'static str {
-        match self {
-            ConsoleLevel::Debug => "[D] ",
-            ConsoleLevel::Info => "[I] ",
-            ConsoleLevel::Warn => "[W] ",
-            ConsoleLevel::Error => "[E] ",
-        }
-    }
-
-    /// The level of the same line in the module's log.
+    /// The level of the record.
     fn tracing(self) -> tracing::Level {
         match self {
             ConsoleLevel::Debug => tracing::Level::DEBUG,
@@ -51,24 +62,9 @@ impl ConsoleLevel {
     }
 }
 
-/// The console line for `text` at `level`, or `None` below `console_level`.
-pub fn console_line(console_level: u8, level: ConsoleLevel, text: &str) -> Option<String> {
-    ((level as u8) >= console_level).then(|| format!("{}{text}", level.prefix()))
-}
-
-/// Logs `text` at `level`: to the module's log target, and to the console channel as [`console_line`] says, from the
-/// pseudo-user while it is on the network.
-pub fn log(ctx: &Ctx, config: &Config, level: ConsoleLevel, text: &str) {
+/// Logs `text` at `level` under the module's target; the core posts it to the console channel (see the module docs).
+pub fn log(ctx: &Ctx, level: ConsoleLevel, text: &str) {
     ctx.log_event(level.tracing(), None, text);
-    let (Some(line), Some(me)) = (
-        console_line(config.console_level, level, text),
-        ctx.my_pseudo(),
-    ) else {
-        return;
-    };
-    let target = MsgTarget::Channel(config.console_channel.clone());
-    // A line that cannot be sent is not logged again: that line would go to the console too.
-    let _ = ctx.privmsg(Source::Pseudo(me), target, &line);
 }
 
 /// The console topic: GNUWorld's summary of the margins and counters, the margins and cutoff as SET left them.
@@ -178,26 +174,23 @@ mod tests {
         Config::parse(&toml::from_str(extra).unwrap()).unwrap()
     }
 
+    /// The console channel takes every record of the instance but the excluded sub-targets.
     #[test]
-    fn lines_below_console_level_are_dropped() {
-        assert_eq!(console_line(1, ConsoleLevel::Debug, "x"), None);
+    fn the_log_channel_is_the_console_without_the_excluded_sub_targets() {
+        let channel = log_channel(&config("console_channel = \"#console\""));
         assert_eq!(
-            console_line(1, ConsoleLevel::Info, "x").as_deref(),
-            Some("[I] x")
+            channel,
+            LogChannel {
+                channel: "#console".to_owned(),
+                targets: vec![],
+                exclude: vec!["event".into(), "action".into(), "command".into()],
+            }
         );
-        assert_eq!(
-            console_line(0, ConsoleLevel::Debug, "x").as_deref(),
-            Some("[D] x")
-        );
-        assert_eq!(
-            console_line(2, ConsoleLevel::Warn, "x").as_deref(),
-            Some("[W] x")
-        );
-        assert_eq!(console_line(3, ConsoleLevel::Warn, "x"), None);
-        assert_eq!(
-            console_line(3, ConsoleLevel::Error, "x").as_deref(),
-            Some("[E] x")
-        );
+        let forwards = |t: &str| crate::testlog::forwards(&channel, t);
+        assert!(forwards("module::dronescan"));
+        assert!(!forwards("module::dronescan::event"));
+        assert!(!forwards("module::dronescan::action"));
+        assert!(!forwards("module::dronescan::command"));
     }
 
     #[test]
@@ -231,6 +224,7 @@ mod tests {
     }
 
     async fn sent(pseudo: Option<SessionId>, f: impl FnOnce(&Ctx, &State)) -> Vec<Action> {
+        crate::testlog::install();
         let scopes = BTreeSet::from([Scope::Pseudo, Scope::ChannelMode, Scope::ChannelTopic]);
         let net = net();
         let (ctx, log) =
@@ -387,25 +381,34 @@ mod tests {
         );
     }
 
+    /// A line is a record at its level under the instance's target, whether the pseudo-user is on the network or
+    /// not; nothing is sent to the channel by the module.
     #[tokio::test]
-    async fn log_posts_to_the_console_from_the_pseudo_user() {
-        let cfg = config("console_level = 2");
-        let actions = sent(Some(ME), |ctx, _| {
-            log(ctx, &cfg, ConsoleLevel::Info, "quiet");
-            log(ctx, &cfg, ConsoleLevel::Warn, "loud");
-        })
-        .await;
-        assert_eq!(
-            actions,
-            [Action::Message {
-                source: Source::Pseudo(ME),
-                target: MsgTarget::Channel("#ds.console".to_owned()),
-                kind: rustworld_mesh::MsgKind::Privmsg,
-                text: "[W] loud".to_owned(),
-            }]
-        );
-        // Nothing while the pseudo-user is away.
-        let actions = sent(None, |ctx, _| log(ctx, &cfg, ConsoleLevel::Error, "x")).await;
-        assert!(actions.is_empty());
+    async fn log_records_the_line_at_its_level() {
+        for pseudo in [Some(ME), None] {
+            crate::testlog::take();
+            let actions = sent(pseudo, |ctx, _| {
+                log(ctx, ConsoleLevel::Debug, "d");
+                log(ctx, ConsoleLevel::Info, "i");
+                log(ctx, ConsoleLevel::Warn, "w");
+                log(ctx, ConsoleLevel::Error, "e");
+            })
+            .await;
+            assert!(actions.is_empty(), "{actions:?}");
+            let records: Vec<_> = crate::testlog::take()
+                .into_iter()
+                .map(|r| (r.target, r.level, r.text))
+                .collect();
+            let at = |level, text: &str| ("module::dronescan".to_owned(), level, text.to_owned());
+            assert_eq!(
+                records,
+                [
+                    at(tracing::Level::DEBUG, "d"),
+                    at(tracing::Level::INFO, "i"),
+                    at(tracing::Level::WARN, "w"),
+                    at(tracing::Level::ERROR, "e"),
+                ]
+            );
+        }
     }
 }

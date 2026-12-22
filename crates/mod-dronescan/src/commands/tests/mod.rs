@@ -49,6 +49,7 @@ impl Visit for Fields {
 
 impl<S: tracing::Subscriber> Layer<S> for Capture {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        crate::testlog::record(event);
         let mut fields = Fields(BTreeMap::new());
         event.record(&mut fields);
         self.0
@@ -159,6 +160,7 @@ impl Fixture {
 
     /// [`Fixture::empty`] on the network `net`.
     async fn empty_on(test: &str, config: &str, net: State) -> Option<Fixture> {
+        crate::testlog::install();
         let db = crate::tests::test_database(test).await?;
         let pool = sqlx::PgPool::connect(&db.url).await.unwrap();
         rustworld_db::migrate::run_embedded(&pool, &crate::MIGRATOR, crate::SCHEMA)
@@ -269,27 +271,20 @@ impl Fixture {
         out
     }
 
-    /// The console lines sent since the last call, from what [`Fixture::send`] kept and what the host has now; the
-    /// rest stays for [`Fixture::sent`].
+    /// The records since the last call that the console channel's log sink forwards at the default cap
+    /// (`[core.log] level = "info"`), as [`crate::testlog::console`] shows them; what the host was sent stays for
+    /// [`Fixture::sent`]. The module sends the console channel nothing itself.
     pub(crate) async fn console(&mut self) -> Vec<String> {
         let (actions, _) = self.log.take().await;
+        let sent = actions
+            .iter()
+            .any(|a| matches!(a, Action::Message { target: MsgTarget::Channel(c), .. } if c == "#ds.console"));
+        assert!(!sent, "{actions:?}");
         self.others.extend(actions);
-        let mut out = Vec::new();
-        self.others.retain(|a| match a {
-            Action::Message {
-                target: MsgTarget::Channel(c),
-                text,
-                ..
-            } if c == "#ds.console" => {
-                out.push(text.clone());
-                false
-            }
-            _ => true,
-        });
-        out
+        crate::testlog::console_at(tracing::Level::INFO)
     }
 
-    /// Every action the host was sent since the last call, console lines included, apart from the replies
+    /// Every action the host was sent since the last call, apart from the replies
     /// [`Fixture::send`] returned.
     pub(crate) async fn actions(&mut self) -> Vec<Action> {
         let (actions, _) = self.log.take().await;
@@ -302,7 +297,7 @@ impl Fixture {
         std::mem::take(&mut self.others)
     }
 
-    /// The audit records and module log lines captured so far, then cleared.
+    /// The audit records and module log lines captured so far (the commands' sub-target included), then cleared.
     pub(crate) fn take_logs(&self) -> (Vec<BTreeMap<String, String>>, Vec<String>) {
         let mut seen = self.seen.lock().unwrap();
         let mut audit = Vec::new();
@@ -310,7 +305,7 @@ impl Fixture {
         for (target, fields) in seen.drain(..) {
             if target == "audit::dronescan" {
                 audit.push(fields);
-            } else if target == "module::dronescan" {
+            } else if target == "module::dronescan" || target == "module::dronescan::command" {
                 log.push(fields["message"].clone());
             }
         }
@@ -359,6 +354,36 @@ fn commands_are_found_in_any_case_and_have_gnuworlds_levels() {
     let mut sorted = names.clone();
     sorted.sort_unstable();
     assert_eq!(names, sorted, "HELP lists them in order");
+}
+
+/// A command given and an operator refused for want of a user are records under `command`, kept out of the console
+/// channel (GNUWorld's `lastcom` table and error log, dronescan.cc 616-620, 638-641).
+#[tokio::test]
+async fn command_records_stay_out_of_the_console() {
+    let Some(mut f) = Fixture::new("command_records_stay_out_of_the_console").await else {
+        return;
+    };
+    crate::testlog::take();
+    assert!(!f.send(1, "ACCESS").await.is_empty());
+    assert!(f.send(7, "ACCESS").await.is_empty());
+    let records: Vec<_> = crate::testlog::take()
+        .into_iter()
+        .filter(|r| r.target == "module::dronescan::command")
+        .map(|r| (r.level, r.text))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            (tracing::Level::INFO, "alice (alice) ACCESS".to_owned()),
+            (
+                tracing::Level::INFO,
+                "Oper gina is not authenticated for using command ACCESS".to_owned()
+            ),
+        ]
+    );
+    f.send(1, "ACCESS").await;
+    f.send(7, "ACCESS").await;
+    assert!(f.console().await.is_empty());
 }
 
 /// Only IRC operators who are users get anything: no account, an account without its ID or with another ID, no

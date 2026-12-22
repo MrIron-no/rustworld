@@ -229,7 +229,7 @@ fn set_gl(cx: &mut CommandCtx<'_>, value: &str) -> String {
         _ => ("Syntax: set GL <ON|OFF>", None),
     };
     if let Some(line) = log {
-        console::log(cx.ctx, cx.config, ConsoleLevel::Info, &line);
+        console::log(cx.ctx, ConsoleLevel::Info, &line);
     }
     reply.to_owned()
 }
@@ -249,7 +249,7 @@ pub(super) fn set_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply
                     Vec::new()
                 }
                 SetOutcome::Logged(line) => {
-                    console::log(cx.ctx, cx.config, ConsoleLevel::Info, &line);
+                    console::log(cx.ctx, ConsoleLevel::Info, &line);
                     detect::reset_and_check(cx.ctx, cx.config, cx.drone, cx.net);
                     Vec::new()
                 }

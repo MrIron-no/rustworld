@@ -167,6 +167,7 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
         m.scopes,
         [
             Scope::Pseudo,
+            Scope::ServerNotice,
             Scope::ChannelMode,
             Scope::ChannelTopic,
             Scope::ChannelInvite,
@@ -213,7 +214,16 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
     let few = factory(&table("max_spy_clients = 0")).unwrap().manifest();
     assert_eq!(few.network.extra_pseudo_users, 1);
     assert!(!m.control);
-    assert!(m.temp_nicks.is_empty() && m.log_channels.is_empty());
+    assert!(m.temp_nicks.is_empty());
+    // The console channel is the log channel: every record but the sub-targets GNUWorld keeps out of its console.
+    assert_eq!(
+        m.log_channels,
+        [rustworld_core::LogChannel {
+            channel: "#ds.console".to_owned(),
+            targets: vec![],
+            exclude: vec!["event".into(), "action".into(), "command".into()],
+        }]
+    );
 }
 
 #[test]

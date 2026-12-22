@@ -87,12 +87,16 @@ fn from_dave(target: InboundTarget, kind: MsgKind, text: &str, seen_by: &[Sessio
     })
 }
 
-/// The `[S]` lines in the console since the last call.
+/// The `[S]` lines in the console since the last call: WARN records, shown without their level.
 async fn reports(f: &mut Fixture) -> Vec<String> {
     f.console()
         .await
         .into_iter()
-        .filter(|l| l.starts_with("[S] "))
+        .filter_map(|l| {
+            l.strip_prefix("[W] ")
+                .filter(|t| t.starts_with("[S] "))
+                .map(str::to_owned)
+        })
         .collect()
 }
 
@@ -190,12 +194,13 @@ async fn run_rule(f: &mut Fixture, line: &str) {
     assert!(!f.send(1, line).await.is_empty(), "{line}");
 }
 
-/// dc:3396-3409: report_source SPYCLIENT sends the line as the spy when it is in the console channel, else as the
-/// pseudo-user.
+/// dc:3396-3409 has report_source SPYCLIENT send the line as the spy when it is in the console channel. Here the
+/// line is a record the core's sink posts as the pseudo-user (ledger L1): nothing is sent as the spy, and the line
+/// names the spy that saw the text either way.
 #[tokio::test]
-async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
+async fn report_source_spyclient_changes_nothing_the_sink_posts_the_line() {
     let Some(mut f) = fixture(
-        "report_source_spyclient_speaks_as_the_spy_in_the_console",
+        "report_source_spyclient_changes_nothing_the_sink_posts_the_line",
         "",
     )
     .await
@@ -206,6 +211,10 @@ async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
     let chan = || InboundTarget::Channel("#spam".to_owned());
     f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SPY]))
         .await;
+    assert_eq!(
+        reports(&mut f).await,
+        ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spyone -> report only - \"buy\""]
+    );
     let from_spy: Vec<rustworld_mesh::Action> = f
         .actions()
         .await
@@ -214,15 +223,7 @@ async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
             matches!(a, rustworld_mesh::Action::Message { source: rustworld_mesh::Source::Pseudo(s), .. } if *s == SPY)
         })
         .collect();
-    assert_eq!(from_spy.len(), 1, "{from_spy:?}");
-    // spytwo (not in the console) as the primary: the pseudo-user sends it.
-    f.module_mut().spies.active.insert("#spam".to_owned(), 2);
-    f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SECOND]))
-        .await;
-    assert_eq!(
-        reports(&mut f).await,
-        ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spytwo -> report only - \"buy\""]
-    );
+    assert!(from_spy.is_empty(), "{from_spy:?}");
 }
 
 /// dc:516-531 (server.cc 2763-2777, Network.cc 333-362: a departing spy has no channels left, so GNUWorld scores
@@ -283,7 +284,7 @@ async fn a_kick_of_a_spy_is_reported() {
     .await;
     assert_eq!(
         f.console().await,
-        ["[SpyClient] spyone was kicked from #spam by dave (out)."]
+        ["[W] [SpyClient] spyone was kicked from #spam by dave (out)."]
     );
     // Its second spy is the primary now.
     assert_eq!(f.module_mut().spies.active["#spam"], 2);

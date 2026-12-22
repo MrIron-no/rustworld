@@ -6,13 +6,13 @@
 //! - the sender is an IRC operator (anyone else is ignored silently, as in GNUWorld);
 //! - the sender is a user: its services account names a row of the users table, and the account's ID is non-zero and
 //!   the one stored with the row ([`Snapshot::user_of`](crate::store::Snapshot::user_of)). An IRC operator who is no
-//!   user is logged ("not authenticated") and ignored. There is no other way in: no HELLO, no fake oper record;
+//!   user is logged ("not authenticated", under [`COMMAND_TARGET`]) and ignored. There is no other way in: no HELLO, no fake oper record;
 //! - the first word names a command of [`COMMANDS`] (case-insensitive); an unknown word is ignored, as in GNUWorld.
 //!
 //! The first user comes from `bootstrap_user` (an account and its ID), added at load while the users table is empty
 //! (see the crate docs).
 //!
-//! A command that is dispatched marks the user seen, is audited (`ctx.audit`) and logged to the module's log target,
+//! A command that is dispatched marks the user seen, is audited (`ctx.audit`) and logged under [`COMMAND_TARGET`],
 //! then checks the user's level: below the command's, it is refused silently as in GNUWorld (REHASH answers "Access
 //! denied."). Replies are PRIVMSGs from the pseudo-user (GNUWorld's `Reply` sends `Message`), split to fit.
 
@@ -45,6 +45,10 @@ use crate::{Dronescan, RunState};
 pub(crate) use crate::cnum::atoi;
 
 pub use list::LIST_SUBCOMMANDS;
+
+/// The log sub-target of the commands given and of the operators refused for want of a user, kept out of the console
+/// channel ([`crate::console::EXCLUDED`]).
+pub const COMMAND_TARGET: &str = "command";
 
 /// Reply lines, sent in order.
 pub type Reply = Vec<String>;
@@ -362,7 +366,8 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
                 "Oper {} is not authenticated for using command {word}",
                 client.nick
             );
-            ctx.log_event(Level::INFO, None, &text);
+            // GNUWorld's error log, not its console (dronescan.cc 616-620).
+            ctx.log_event(Level::INFO, Some(COMMAND_TARGET), &text);
             return;
         }
     };
@@ -429,7 +434,7 @@ fn record(
         .map_or(msg.from_nick.as_str(), |u| u.nick.as_str());
     let args = args.join(" ");
     let line = format!("{} ({nick}) {} {args}", user.account, command.name);
-    ctx.log_event(Level::INFO, None, line.trim_end());
+    ctx.log_event(Level::INFO, Some(COMMAND_TARGET), line.trim_end());
     ctx.audit(AuditRecord {
         actor_account: Some(user.account.clone()),
         actor: sender_mask(net, msg),

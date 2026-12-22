@@ -179,7 +179,7 @@ async fn a_fire_records_the_rule_in_its_channel() {
     let console = f.console().await;
     assert_eq!(
         console,
-        ["[S] one: dave!d@d.example 10.0.0.4 in #spam by E -> GLINE 3600s (now) - \"buy\""]
+        ["[W] [S] one: dave!d@d.example 10.0.0.4 in #spam by E -> GLINE 3600s (now) - \"buy\""]
     );
     let mut rule = None;
     for _ in 0..100 {

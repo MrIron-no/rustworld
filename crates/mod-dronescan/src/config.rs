@@ -8,7 +8,8 @@
 //!
 //! Dropped from GNUWorld's file: the SQL keys (the database is the `[core]` table's), `enableHello` and
 //! `fakeOperLevel` (access is by account and account ID only), and `jcIgnoreJoinFloodLag`/`jcIgnoreJoinFloodLagTS`
-//! (the state has no per-server lag).
+//! (the state has no per-server lag). `consoleLevel` is `level` of the file's `[core.log]` table, which caps what the
+//! core posts to the console channel: `console_level` is refused, naming it.
 
 use std::time::Duration;
 
@@ -35,8 +36,9 @@ struct RawConfig {
     console_channel: String,
     #[serde(default = "d_console_channel_modes")]
     console_channel_modes: String,
-    #[serde(default = "d_console_level")]
-    console_level: u8,
+    /// Removed (see [`check_channels`]): any value is refused.
+    #[serde(default)]
+    console_level: Option<toml::Value>,
     #[serde(default)]
     bootstrap_user: Option<RawBootstrap>,
     #[serde(default)]
@@ -166,9 +168,6 @@ fn d_console_channel() -> String {
 fn d_console_channel_modes() -> String {
     s("+ntsim")
 }
-fn d_console_level() -> u8 {
-    1
-}
 fn d_spy_client_quit_min() -> String {
     s("2h")
 }
@@ -285,13 +284,12 @@ pub struct Config {
     pub realname: String,
     /// Its user modes (`mode`): empty, or `+` and letters the core allows.
     pub umodes: String,
-    /// The console channel, where the module logs and reports (`consoleChannel`).
+    /// The console channel (`consoleChannel`), the instance's log channel: the core's irc sink posts its records there
+    /// (see [`crate::console`]).
     pub console_channel: String,
     /// The modes the pseudo-user burst-joins the console channel with, opped (`consoleChannelModes`): `+` and channel
     /// flags, no key or limit.
     pub console_channel_modes: String,
-    /// The lowest level logged to the console channel: 0 debug, 1 info, 2 warnings, 3 errors (`consoleLevel`).
-    pub console_level: u8,
     /// The services account and its account ID made the first user (level 1000) at load while the users table is
     /// empty.
     pub bootstrap_user: Option<BootstrapUser>,
@@ -451,10 +449,11 @@ fn check_channels(raw: &RawConfig) -> Result<(), ModuleError> {
             ),
         ));
     }
-    if raw.console_level > 3 {
+    // GNUWorld's consoleLevel: the core's irc sink posts the console lines, capped by the file's `[core.log] level`.
+    if raw.console_level.is_some() {
         return Err(invalid(
             "console_level",
-            format!("{} is not from 0 to 3", raw.console_level),
+            "removed: set `level` in the file's [core.log] table instead ([core.log] level, \"info\" for consoleLevel 1)",
         ));
     }
     match &raw.bootstrap_user {
@@ -591,7 +590,6 @@ impl Config {
             umodes: raw.umodes,
             console_channel: raw.console_channel,
             console_channel_modes: raw.console_channel_modes,
-            console_level: raw.console_level,
             bootstrap_user: match raw.bootstrap_user {
                 Some(RawBootstrap::Pair { account, id }) => Some(BootstrapUser {
                     account: account.to_ascii_lowercase(),
