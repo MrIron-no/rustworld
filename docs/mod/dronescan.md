@@ -123,7 +123,8 @@ the one it replaces; `channel.join` lets them into `forcejoin` channels past ban
 `dronescan-import` left pending, when nobody is logged in to the account: [`ctx.account_id`](../modules.md#account-ids)
 asks the policy backend, then the channel service when `[member] channel_service` is set
 ([Pending users](#pending-users)). `server.notice` lets the core post the console channel's log lines as server
-notices while the pseudo-user is off the network.
+notices while the pseudo-user is off the network. It is new (2026-12-22): a network whose grant was made before must
+add it (`rustworld grant` prints it); without it those notices are refused and lost while the pseudo-user is away.
 
 ## Access
 
@@ -194,17 +195,26 @@ and the core posts those records there, as it posts mod.ccontrol's msgchan. Ther
 
 - the module's log lines (GNUWorld's `log()`, at its levels debug, info, warn and error) appear as the core's irc
   sink writes them, `[INFO] module::dronescan: Checking channels for drones:`, posted by the pseudo-user (by the
-  member's server as notices while the pseudo-user is off the network), sanitised, cut at 400 bytes, through the
-  sink's queue and rate limit, with its drop reports. A record passes at the levels of `[logging]` (and the runtime
-  levels), capped at `level` of `[core.log]` in the module's file (default `info`, GNUWorld's example `consoleLevel`
-  1); `rate` there sets the channel's token bucket. Both change when the instance is reloaded;
+  member's server as notices while the pseudo-user is off the network), sanitised, through the sink's queue and rate
+  limit, with its drop reports. A line too long for one post is split at the last space that fits, as GNUWorld's
+  console lines were split here before (S55), each part (continuations led by two spaces) a record that fits the
+  sink's 400 bytes with its prefix. A record passes at the levels of `[logging]` (and the runtime levels), capped at
+  `level` of `[core.log]` in the module's file (default `info`, GNUWorld's example `consoleLevel` 1); `rate` there
+  sets the channel's token bucket. `[core.log.channel."<console_channel>"]` sets `level` or `rate` for the console
+  channel alone (useful when the file's `[core.log]` serves other channels too; see
+  [config.md](../config.md#the-core-table-of-a-module-file)). All of it changes when the instance is reloaded;
 - the [spam reports](#the-spam-engine) (`[S] ...`) and the [spy client](#spy-clients) lines (`[SpyClient] ...`),
   which GNUWorld sends to the console whatever its `consoleLevel`, are records at WARN, so they pass every cap but
-  `error`; so do the module's warnings (a refused act, a failed write);
-- kept out of it (the log channel excludes the sub-targets): `module::<instance>::event`, the whole spam report
-  (GNUWorld's `dronescan-event.log`); `module::<instance>::action`, the spam actions (`spam-action.log`);
-  `module::<instance>::command`, each command given (`<account> (<nick>) <COMMAND> <args>`) and each IRC operator
-  refused for want of a user (GNUWorld's `lastcom` table and error log);
+  `error`. A spam report of a rule whose `report_source` is `SPYCLIENT` is sent by the spy that saw the text when
+  that spy is in the console channel, as GNUWorld's, and is then not posted by the core;
+- only what GNUWorld posted to its console reaches it: its `log()` lines, its `[S]` and `[SpyClient]` messages, and
+  the `[Import]` outcomes of the [pending users](#pending-users) (the user's decision). The rest is kept out (the log
+  channel excludes the sub-targets): `module::<instance>::log`, the lines GNUWorld wrote to its error log or had no
+  counterpart for (refused acts, failed writes, timers that could not be set, patterns that do not compile);
+  `module::<instance>::event`, the whole spam report (GNUWorld's `dronescan-event.log`);
+  `module::<instance>::action`, the spam actions (`spam-action.log`); `module::<instance>::command`, each command
+  given (`<account> (<nick>) <COMMAND> <args>`) and each IRC operator refused for want of a user (GNUWorld's
+  `lastcom` table and error log);
 - the pseudo-user sets the topic once it has landed, to GNUWorld's summary
   (`  ||  channelMargin: 0.8  nickMargin: 0.1  channelCutoff: 10  ||  jcInterval: 10  jcCutoff: 10  ncInterval: 10  ncCutoff: 10`),
   on the grant's authority (`channel.topic`); SET and RESET set it again with the values SET left;
@@ -493,9 +503,9 @@ each monitored channel the user was in. A spy's own quit is not checked (GNUWorl
 then). A rule fires only for a text in a monitored
 channel, or a private one.
 
-Every fire logs one line to the console channel, a WARN record the core posts there as the pseudo-user (a rule's
-`report_source` of `SPYCLIENT`, with which GNUWorld's spy sent the line when it was in the console, changes nothing),
-after the sink's `[WARN] module::dronescan: ` prefix:
+Every fire logs one line to the console channel, a WARN record the core posts there as the pseudo-user, after the
+sink's `[WARN] module::dronescan: ` prefix; for a rule whose `report_source` is `SPYCLIENT` the spy that saw the text
+sends it instead, as a plain PRIVMSG, when it is in the console channel:
 
 ```
 [S] <rule>: <nick>!<user>@<host> <ip> in <channels> by <detector> -> <actions> - "<text>"
@@ -781,11 +791,9 @@ decision 2026-12-20):
 
 - The console channel is the instance's log channel, posted by the core (user decision 2026-12-22, as mod.ccontrol's
   msgchan; ledger L1): lines read `[LEVEL] module::dronescan: <text>` instead of GNUWorld's `[D] `, `[I] `, `[W] `,
-  `[E] ` prefixes, are cut at 400 bytes and rate limited, and go out as server notices while the pseudo-user is away;
-  `consoleLevel` is `[core.log] level` (`console_level` is refused). GNUWorld's direct console messages (the `[S]`
-  reports, the `[SpyClient]` lines) are WARN records, posted like the rest, always by the pseudo-user: `report_source
-  = SPYCLIENT` no longer has the spy send the line. The module's own warnings (a refused act, a failed write), which
-  GNUWorld wrote to its error log, reach the console channel too.
+  `[E] ` prefixes, are rate limited, and go out as server notices while the pseudo-user is away; `consoleLevel` is
+  `[core.log] level` (`console_level` is refused). GNUWorld's direct console messages (the `[S]` reports, the
+  `[SpyClient]` lines) are WARN records, posted like the rest, except a `SPYCLIENT` report its spy sends.
 - Access is by account and account ID only: no HELLO, no `fakeOperLevel` record for IRC operators without an account,
   and the first user comes from `bootstrap_user`.
 - A spy is introduced logged in to its stored account name with no account ID (ID 0); GNUWorld's UserLogin carried
@@ -852,8 +860,8 @@ Agreed by the user on 2026-12-20, where GNUWorld's behaviour could not be kept o
   warning at most once a minute (S46).
 - A delayed action whose timer never fired is dropped an hour after it was due; a refused timer is retried (S47).
 - No G-line for an actor without a parseable address (S53).
-- Long reply lines are split at 400 bytes rather than cut at 512 (P53); console lines, the `[S]` lines among them,
-  are cut at 400 by the core's log sink since 2026-12-22 (L1; split at 400 before, S55).
+- Long `[S]`, console and reply lines are split at 400 bytes rather than cut at 511 or 512 (S55, P53); a console
+  line's 400 bytes include the log sink's prefix.
 - SET `case_sensitive` recompiles the TEXT_REPEAT exclusion pattern at once; GNUWorld's kept the old case until REHASH
   (P16).
 - CHAN ADD and SET refuse a name that is no channel's (`Invalid channel name.`) (P58).

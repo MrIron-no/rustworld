@@ -86,9 +86,11 @@ Behaviour:
 
 A module may name channels for its own records in its manifest ([modules.md](modules.md#core-control-and-log-channels-in-the-manifest));
 mod.ccontrol names its `msgchan` (its records, except the connection-limit reports) and its `limitschan` (those
-reports), from its own file. Nothing goes in `[logging]` for them: while the module runs, the core adds an IRC sink
-for each, posting through the module's own pseudo-user, and removes it when the module stops (unload, reload,
-failure).
+reports), from its own file; mod.dronescan names its `console_channel` (its records, except the sub-targets
+`log`, `event`, `action` and `command`, which GNUWorld kept out of its console;
+[mod/dronescan.md](mod/dronescan.md#console-channel)). Nothing goes in `[logging]` for them: while the module runs,
+the core adds an IRC sink for each, posting through the module's own pseudo-user, and removes it when the module stops
+(unload, reload, failure).
 
 - Each behaves as a configured irc sink: sanitised, its own queue (256 lines), token bucket and drop reports, never
   `rustworld::log`.
