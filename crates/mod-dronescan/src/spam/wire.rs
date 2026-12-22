@@ -25,15 +25,16 @@
 //!   (GNUWorld's `OnKill` passes no reason).
 //!
 //! The detector the `[S]` line names (`dronescan.cc` 3365-3375) is the spy that saw the text, else the primary spy of
-//! the text's channel, else the pseudo-user.
+//! the text's channel, else the pseudo-user. A rule whose `report_source` is `SPYCLIENT` has that spy send the line
+//! when it is in the console channel (`dronescan.cc` 3403-3409): the spy's message, split at 400 bytes, logged under
+//! the console's excluded `log` sub-target so the core does not post it again.
 //!
 //! A fire ([`Dronescan::spam_fire`]) is reported, unless the rule is silent and has no enabled action: the `[S]` line
 //! is a WARN record under the module's target, which the core posts to the console channel ([`crate::console`];
 //! GNUWorld's `Message` to the console, `dronescan.cc` 3376-3412, whatever `consoleLevel` says); with the whole text it
-//! goes to the module's log under `event` (GNUWorld's `dronescan-event.log`), kept out of the console channel. The
-//! core's sink posts as the pseudo-user: a rule's `report_source` of `SPYCLIENT` (GNUWorld's spy sending the line when
-//! it is in the console channel, `dronescan.cc` 3403-3409) changes nothing. Its actions then run, at once for no delay,
-//! else on a timer:
+//! goes to the module's log under `event` (GNUWorld's `dronescan-event.log`), kept out of the console channel. A line
+//! too long for one post is several records (S55, [`crate::console::log`]). Its actions then run, at once for no
+//! delay, else on a timer:
 //!
 //! - GLINE: queued on the phase 3 G-line queue on `*@<ip>`, or `<ident>@<ip>` when a GATEWAYIP exclusion names the
 //!   address, with the action's length, reason and `prefix_auto` (`dronescan.cc` 3466-3472). The queue's timer sends
@@ -50,8 +51,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustworld_core::{Ctx, StateSeq};
-use rustworld_mesh::{Action, InboundMessage, InboundTarget, MsgKind, SessionId, Source, State};
+use rustworld_mesh::{
+    Action, InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionId, Source, State,
+};
 use rustworld_util::irc::casefold;
+use rustworld_util::text::split_lines;
 use rustworld_util::time::now_unix_ms;
 use tokio::time::Instant;
 
@@ -160,7 +164,7 @@ pub fn warn_bad_pattern(ctx: &Ctx, b: &BadPattern) {
         "spam event {}: {} does not compile and matches nothing: {}",
         b.event, b.field, b.error
     );
-    ctx.log_event(tracing::Level::WARN, None, &text);
+    crate::console::log_only(ctx, tracing::Level::WARN, &text);
 }
 
 /// Logs that the rule `name` has a threshold of 0 or less.
@@ -168,7 +172,7 @@ pub fn warn_threshold(ctx: &Ctx, name: &str, threshold: i32) {
     let text = format!(
         "spam rule {name} has threshold {threshold}: it fires on every text in its scope, whether anything matched or not"
     );
-    ctx.log_event(tracing::Level::WARN, None, &text);
+    crate::console::log_only(ctx, tracing::Level::WARN, &text);
 }
 
 impl Dronescan {
@@ -356,6 +360,12 @@ impl Dronescan {
         let detector = witness
             .and_then(|s| net.users.get(&s).map(|u| u.nick.clone()))
             .unwrap_or_else(|| self.bot_nick(ctx));
+        let in_console = |s: SessionId| {
+            net.channels
+                .get(&casefold(&self.config.console_channel))
+                .is_some_and(|c| c.members.contains_key(&s))
+        };
+        let spy_source = witness.filter(|&s| fire.report_spy && in_console(s));
         if !fire.silent || !fire.actions.is_empty() {
             let fields = ReportFields {
                 rule: &fire.rule,
@@ -377,8 +387,23 @@ impl Dronescan {
                 &fire.actions,
             );
             ctx.log_event(tracing::Level::INFO, Some("event"), &full);
-            // The console's line, through the console channel's log sink (crate::console).
-            crate::console::log(ctx, crate::console::ConsoleLevel::Warn, &console);
+            match spy_source {
+                // The spy's own message (GNUWorld's FakeMessage), split as every console line is; logged off the
+                // console so the core does not post it a second time.
+                Some(spy) => {
+                    for line in split_lines(vec![console.clone()]) {
+                        let to = MsgTarget::Channel(self.config.console_channel.clone());
+                        if let Err(e) = ctx.privmsg(Source::Pseudo(spy), to, &line) {
+                            let text = format!("spam report not sent by the spy: {e}");
+                            crate::console::log_only(ctx, tracing::Level::WARN, &text);
+                            break;
+                        }
+                    }
+                    crate::console::log_only(ctx, tracing::Level::WARN, &console);
+                }
+                // The pseudo-user's line, through the console channel's log sink (crate::console).
+                None => crate::console::log(ctx, crate::console::ConsoleLevel::Warn, &console),
+            }
         }
         if let (Some(id), Some(store)) = (fire.monitored_id, self.store.as_mut()) {
             let at = i64::try_from(self.spam_clock.now_ms()).unwrap_or(i64::MAX);
@@ -387,7 +412,7 @@ impl Dronescan {
             tokio::spawn(async move {
                 if let Err(e) = write.await {
                     let text = format!("recording the last spam rule fired failed: {e}");
-                    ctx.log_event(tracing::Level::WARN, None, &text);
+                    crate::console::log_only(&ctx, tracing::Level::WARN, &text);
                 }
             });
         }
@@ -554,6 +579,6 @@ pub(crate) fn join_service_channel(ctx: &Ctx, name: &str) {
         channel: name.to_owned(),
     }) {
         let text = format!("joining the monitored channel {name} failed: {e}");
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        crate::console::log_only(ctx, tracing::Level::WARN, &text);
     }
 }

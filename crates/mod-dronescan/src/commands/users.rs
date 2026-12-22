@@ -67,7 +67,7 @@ pub(super) fn adduser_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, R
             Ok(_) => vec![format!("User {name} successfully added.")],
             Err(e) => {
                 let text = format!("ADDUSER {name}: {e}");
-                cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
                 vec![format!("An error occured whilst adding {name}.")]
             }
         }
@@ -109,7 +109,7 @@ pub(super) fn moduser_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, R
             )],
             Err(e) => {
                 let text = format!("MODUSER ACCESS {name}: {e}");
-                cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
                 vec!["There was a problem changing the access level.".to_owned()]
             }
         }
@@ -132,7 +132,7 @@ pub(super) fn remuser_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, R
             Ok(()) => vec![format!("User {} successfully removed.", target.account)],
             Err(e) => {
                 let text = format!("REMUSER {name}: {e}");
-                cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
                 vec!["There was a problem removing the user.".to_owned()]
             }
         }

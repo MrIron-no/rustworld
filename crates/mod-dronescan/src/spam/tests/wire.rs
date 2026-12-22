@@ -116,7 +116,8 @@ impl T {
         self.message(from, target, MsgKind::Privmsg, text).await;
     }
 
-    /// The console's `[S]` lines (WARN records the console channel's sink forwards, without the level) and the
+    /// The console's `[S]` lines with their continuations (WARN records the console channel's sink forwards, without
+    /// the level) and the
     /// actions since the last call (CTCP answers left out). The module sends the console channel nothing itself.
     pub(super) async fn take(&mut self) -> (Vec<String>, Vec<Action>) {
         let mut other = Vec::new();
@@ -135,7 +136,12 @@ impl T {
         }
         let console = crate::testlog::console()
             .into_iter()
-            .filter_map(|l| l.strip_prefix("[W] [S]").map(|rest| format!("[S]{rest}")))
+            // The `[S]` lines and their continuations (S55), at WARN.
+            .filter_map(|l| {
+                l.strip_prefix("[W] ")
+                    .filter(|t| t.starts_with("[S]") || t.starts_with("  "))
+                    .map(str::to_owned)
+            })
             .collect();
         (console, other)
     }
@@ -608,18 +614,19 @@ async fn an_actor_without_an_address_is_not_glined() {
     assert!(t.m.floods.queue.is_empty());
 }
 
-/// A long `[S]` line is one record: the core's irc sink cuts it to fit, as any line it posts.
+/// S55: a long `[S]` line is split at 400 bytes (with the sink's prefix), continuations led by two spaces, so the
+/// sink posts each record whole.
 #[tokio::test(start_paused = true)]
-async fn a_long_report_line_is_one_record() {
+async fn a_long_report_line_is_split() {
     let mut tb = tables("^x", target::CHAN_PRIV);
     tb.rules[0].name = format!("long-{}", "name ".repeat(40));
     let mut t = T::new(&tb).await;
     let text = format!("x {}", "word ".repeat(60));
     t.chan(1, &text).await;
-    // The core's sink cuts it to fit, as every log line it posts.
     let console = t.take().await.0;
-    assert_eq!(console.len(), 1, "{console:?}");
-    assert!(
-        console[0].starts_with("[S] long-") && console[0].len() > rustworld_util::text::LINE_MAX
-    );
+    assert_eq!(console.len(), 2, "{console:?}");
+    assert!(console[0].starts_with("[S] long-") && console[1].starts_with("  "));
+    assert!(console.iter().all(|l| {
+        format!("[WARN] module::dronescan: {l}").len() <= rustworld_util::text::LINE_MAX
+    }));
 }

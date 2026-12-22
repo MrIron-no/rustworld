@@ -6,9 +6,16 @@
 //!   it is off the network), with the sink's queue, sanitising, rate limit and drop reports. What it posts is capped by
 //!   `level` of the file's `[core.log]` table (GNUWorld's `consoleLevel`). Every record of the instance goes there
 //!   except the sub-targets GNUWorld keeps out of its console ([`EXCLUDED`]).
-//! - [`log`] is GNUWorld's `log()`: a record at the line's level under the instance's target, no prefix. The spam
-//!   reports (`[S] ...`) and the spy client lines (`[SpyClient] ...`), which GNUWorld sends to the console whatever
-//!   `consoleLevel` says, are records at WARN.
+//! - The rule: the console gets what GNUWorld posted there and nothing else. [`log`] is the one way to it: GNUWorld's
+//!   `log()` lines at their level, and its `Message()` lines to the console (the spam reports `[S] ...`, the spy client
+//!   lines `[SpyClient] ...`, which GNUWorld sends whatever `consoleLevel` says) at WARN; also the `[Import]` outcomes,
+//!   by the user's decision (ledger I9). Everything else the module logs (GNUWorld's `elog`, or lines GNUWorld has no
+//!   counterpart for: refused acts, failed writes, timers) goes through [`log_only`] under [`LOG_ONLY`], or under
+//!   another excluded sub-target; a test keeps every other `log_event` of the crate on a sub-target.
+//! - A line is split as every console line is (S55: at the last space that fits, continuations led by two spaces), so
+//!   that each record, with the sink's `[LEVEL] module::<instance>: ` prefix, fits the sink's 400 bytes whole.
+//! - A spam report of a rule whose `report_source` is `SPYCLIENT` is sent by the spy that saw the text when that spy
+//!   is in the console channel, as GNUWorld's `FakeMessage`, and logged under [`LOG_ONLY`] (see `spam::wire`).
 //! - When the pseudo-user lands in the console channel the topic is set to GNUWorld's summary of the settings
 //!   ([`topic_text`]), on the grant's authority (`channel.topic`); SET and RESET set it again ([`set_topic`]), as
 //!   GNUWorld's `resetAndCheck` does.
@@ -25,8 +32,12 @@ use crate::drone::Settings;
 /// The sub-targets kept out of the console channel, as GNUWorld keeps them out of its console: `event`, the whole
 /// spam report (`dronescan-event.log`; the console gets the short `[S]` line); `action`, the spam actions
 /// (`spam-action.log`); `command`, the commands given and the operators refused for want of a user (GNUWorld's
-/// `lastcom` table and its error log).
-pub const EXCLUDED: [&str; 3] = ["event", "action", crate::commands::COMMAND_TARGET];
+/// `lastcom` table and its error log); `log`, what the module logs that GNUWorld did not post to its console
+/// ([`log_only`]).
+pub const EXCLUDED: [&str; 4] = ["event", "action", crate::commands::COMMAND_TARGET, LOG_ONLY];
+
+/// The sub-target of the lines that stay out of the console channel ([`log_only`]).
+pub const LOG_ONLY: &str = "log";
 
 /// The log channel of an instance with `config`: its console channel, every record but [`EXCLUDED`].
 pub fn log_channel(config: &Config) -> LogChannel {
@@ -62,9 +73,20 @@ impl ConsoleLevel {
     }
 }
 
-/// Logs `text` at `level` under the module's target; the core posts it to the console channel (see the module docs).
+/// Logs `text` at `level` under the module's target, split to fit, for the core to post to the console channel (see
+/// the module docs).
 pub fn log(ctx: &Ctx, level: ConsoleLevel, text: &str) {
-    ctx.log_event(level.tracing(), None, text);
+    // The sink's prefix counts in its 400 bytes (rustworld_log's MAX_LINE_BYTES, LINE_MAX here).
+    let prefix = format!("[{}] module::{}: ", level.tracing(), ctx.instance()).len();
+    let room = rustworld_util::text::LINE_MAX.saturating_sub(prefix);
+    for line in rustworld_util::text::split_line(text, room) {
+        ctx.log_event(level.tracing(), None, &line);
+    }
+}
+
+/// Logs `text` at `level` under [`LOG_ONLY`]: the module's log, never the console channel.
+pub fn log_only(ctx: &Ctx, level: tracing::Level, text: &str) {
+    ctx.log_event(level, Some(LOG_ONLY), text);
 }
 
 /// The console topic: GNUWorld's summary of the margins and counters, the margins and cutoff as SET left them.
@@ -100,7 +122,7 @@ pub fn set_topic(ctx: &Ctx, net: &State, config: &Config, settings: &Settings) {
     };
     if let Err(e) = ctx.submit(action) {
         let text = format!("console channel {}: {e}", channel.name);
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        log_only(ctx, tracing::Level::WARN, &text);
     }
 }
 
@@ -141,7 +163,7 @@ pub fn on_join(
     };
     if let Err(e) = ctx.submit(action) {
         let text = format!("console channel {channel}: {e}");
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        log_only(ctx, tracing::Level::WARN, &text);
     }
 }
 
@@ -183,7 +205,12 @@ mod tests {
             LogChannel {
                 channel: "#console".to_owned(),
                 targets: vec![],
-                exclude: vec!["event".into(), "action".into(), "command".into()],
+                exclude: vec![
+                    "event".into(),
+                    "action".into(),
+                    "command".into(),
+                    "log".into()
+                ],
             }
         );
         let forwards = |t: &str| crate::testlog::forwards(&channel, t);
@@ -191,6 +218,7 @@ mod tests {
         assert!(!forwards("module::dronescan::event"));
         assert!(!forwards("module::dronescan::action"));
         assert!(!forwards("module::dronescan::command"));
+        assert!(!forwards("module::dronescan::log"));
     }
 
     #[test]
@@ -379,6 +407,96 @@ mod tests {
                 text: topic_text(&cfg, &st),
             }]
         );
+    }
+
+    /// A line longer than a posted line allows is split (S55: at 400 bytes, as GNUWorld's lines cut at the line limit)
+    /// into records the sink posts whole: each with the sink's prefix fits in 400 bytes.
+    #[tokio::test]
+    async fn a_long_line_is_split_into_records_the_sink_posts_whole() {
+        crate::testlog::take();
+        let text = format!("start {}", "word ".repeat(200));
+        sent(Some(ME), |ctx, _| log(ctx, ConsoleLevel::Warn, &text)).await;
+        let records = crate::testlog::take();
+        assert!(records.len() > 2, "{records:?}");
+        for r in &records {
+            assert_eq!(
+                (r.target.as_str(), r.level),
+                ("module::dronescan", tracing::Level::WARN)
+            );
+            let posted = format!("[WARN] module::dronescan: {}", r.text);
+            assert!(
+                posted.len() <= rustworld_util::text::LINE_MAX,
+                "{}",
+                posted.len()
+            );
+        }
+        assert!(records[0].text.starts_with("start ") && records[1].text.starts_with("  word"));
+        let joined: String = records
+            .iter()
+            .map(|r| r.text.trim_start())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(joined.trim_end(), text.trim_end());
+    }
+
+    /// A log-only line is a record under `log`, which the console channel does not get.
+    #[tokio::test]
+    async fn log_only_lines_stay_out_of_the_console() {
+        crate::testlog::take();
+        sent(Some(ME), |ctx, _| {
+            log_only(ctx, tracing::Level::WARN, "refused")
+        })
+        .await;
+        let records = crate::testlog::take();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (
+                records[0].target.as_str(),
+                records[0].level,
+                records[0].text.as_str()
+            ),
+            ("module::dronescan::log", tracing::Level::WARN, "refused")
+        );
+        sent(Some(ME), |ctx, _| log_only(ctx, tracing::Level::ERROR, "x")).await;
+        assert!(crate::testlog::console().is_empty());
+    }
+
+    /// The rule: only [`log`] logs under the instance's own target, which the console channel gets; every other
+    /// `log_event` in the crate names a sub-target, so a new line stays off the channel unless it is chosen.
+    #[test]
+    fn only_console_log_reaches_the_console() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offending = Vec::new();
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name.contains("/tests") || name.ends_with("testlog.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (at, _) in text.match_indices("log_event(") {
+                    let call: String = text[at..].chars().take(160).collect();
+                    let args = call.split(';').next().unwrap_or_default();
+                    let in_log = name.ends_with("console.rs")
+                        && args.contains("level.tracing(), None, &line");
+                    let quoted = text[..at].ends_with('"');
+                    if !args.contains("Some(") && !in_log && !quoted {
+                        offending.push(format!(
+                            "{name}: {}",
+                            args.lines().next().unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(offending.is_empty(), "{offending:#?}");
     }
 
     /// A line is a record at its level under the instance's target, whether the pseudo-user is on the network or

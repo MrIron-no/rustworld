@@ -80,7 +80,7 @@ pub(crate) fn register(ctx: &Ctx) {
     for (name, e) in counters.chain(gauges) {
         if let Some(e) = e {
             let text = format!("metric {name} not registered: {e}");
-            ctx.log_event(tracing::Level::WARN, None, &text);
+            crate::console::log_only(ctx, tracing::Level::WARN, &text);
         }
     }
 }

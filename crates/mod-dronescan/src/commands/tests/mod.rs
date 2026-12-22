@@ -273,12 +273,12 @@ impl Fixture {
 
     /// The records since the last call that the console channel's log sink forwards at the default cap
     /// (`[core.log] level = "info"`), as [`crate::testlog::console`] shows them; what the host was sent stays for
-    /// [`Fixture::sent`]. The module sends the console channel nothing itself.
+    /// [`Fixture::sent`]. The pseudo-user sends the console channel nothing itself.
     pub(crate) async fn console(&mut self) -> Vec<String> {
         let (actions, _) = self.log.take().await;
         let sent = actions
             .iter()
-            .any(|a| matches!(a, Action::Message { target: MsgTarget::Channel(c), .. } if c == "#ds.console"));
+            .any(|a| matches!(a, Action::Message { source: Source::Pseudo(ME), target: MsgTarget::Channel(c), .. } if c == "#ds.console"));
         assert!(!sent, "{actions:?}");
         self.others.extend(actions);
         crate::testlog::console_at(tracing::Level::INFO)
@@ -297,7 +297,8 @@ impl Fixture {
         std::mem::take(&mut self.others)
     }
 
-    /// The audit records and module log lines captured so far (the commands' sub-target included), then cleared.
+    /// The audit records and module log lines captured so far (the `command` and `log` sub-targets included), then
+    /// cleared.
     pub(crate) fn take_logs(&self) -> (Vec<BTreeMap<String, String>>, Vec<String>) {
         let mut seen = self.seen.lock().unwrap();
         let mut audit = Vec::new();
@@ -305,7 +306,10 @@ impl Fixture {
         for (target, fields) in seen.drain(..) {
             if target == "audit::dronescan" {
                 audit.push(fields);
-            } else if target == "module::dronescan" || target == "module::dronescan::command" {
+            } else if target == "module::dronescan"
+                || target == "module::dronescan::command"
+                || target == "module::dronescan::log"
+            {
                 log.push(fields["message"].clone());
             }
         }

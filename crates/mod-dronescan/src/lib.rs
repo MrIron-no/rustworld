@@ -445,9 +445,9 @@ pub(crate) async fn bootstrap(
         return Ok(());
     };
     if store.users().next().is_some() {
-        ctx.log_event(
+        crate::console::log_only(
+            ctx,
             tracing::Level::INFO,
-            None,
             "bootstrap_user ignored: users exist",
         );
         return Ok(());
@@ -468,7 +468,7 @@ pub(crate) async fn bootstrap(
         boot.id,
         commands::level::ADMIN
     );
-    ctx.log_event(tracing::Level::WARN, None, &text);
+    crate::console::log_only(ctx, tracing::Level::WARN, &text);
     Ok(())
 }
 

@@ -42,8 +42,9 @@ pub(super) fn lastcom_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, R
                     .collect::<Vec<_>>()
             });
         if let Err(AuditError::Db(e)) = &result {
+            // LASTCOMCommand.cc 71: GNUWorld's log(ERR, ...), a console line.
             let text = format!("LASTCOM query failed: {e}");
-            cx.ctx.log_event(tracing::Level::WARN, None, &text);
+            crate::console::log(cx.ctx, crate::console::ConsoleLevel::Error, &text);
         }
         lastcom_lines(result, count, days, now)
     })
@@ -159,7 +160,7 @@ pub(super) fn rehash_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
     Box::pin(async move {
         if let Err(e) = cx.store.refresh().await {
             let text = format!("REHASH: reloading the caches failed: {e}");
-            cx.ctx.log_event(tracing::Level::ERROR, None, &text);
+            crate::console::log_only(cx.ctx, tracing::Level::ERROR, &text);
         }
         let bad = cx.spam.load(cx.store.spam());
         crate::spam::wire::log_load_warnings(cx.ctx, cx.spam, &bad);
@@ -198,7 +199,7 @@ pub(super) fn invite_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Re
         };
         if let Err(e) = cx.ctx.submit(action) {
             let text = format!("INVITE of {} failed: {e}", cx.msg.from_nick);
-            cx.ctx.log_event(tracing::Level::WARN, None, &text);
+            crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
         }
     }
     Box::pin(async move { Vec::new() })

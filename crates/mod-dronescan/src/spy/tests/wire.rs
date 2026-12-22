@@ -194,13 +194,13 @@ async fn run_rule(f: &mut Fixture, line: &str) {
     assert!(!f.send(1, line).await.is_empty(), "{line}");
 }
 
-/// dc:3396-3409 has report_source SPYCLIENT send the line as the spy when it is in the console channel. Here the
-/// line is a record the core's sink posts as the pseudo-user (ledger L1): nothing is sent as the spy, and the line
-/// names the spy that saw the text either way.
+/// dc:3396-3409: report_source SPYCLIENT sends the line as the spy when it is in the console channel (its message,
+/// not a log line: logged under `log`, so the core does not post it again), else it is the pseudo-user's line, through
+/// the console channel's log sink.
 #[tokio::test]
-async fn report_source_spyclient_changes_nothing_the_sink_posts_the_line() {
+async fn report_source_spyclient_speaks_as_the_spy_in_the_console() {
     let Some(mut f) = fixture(
-        "report_source_spyclient_changes_nothing_the_sink_posts_the_line",
+        "report_source_spyclient_speaks_as_the_spy_in_the_console",
         "",
     )
     .await
@@ -209,12 +209,10 @@ async fn report_source_spyclient_changes_nothing_the_sink_posts_the_line() {
     };
     run_rule(&mut f, "SPAM RULE SET r report_source SPYCLIENT").await;
     let chan = || InboundTarget::Channel("#spam".to_owned());
+    let line = "[S] r: dave!d@d.example 10.0.0.4 in #spam by spyone -> report only - \"buy\"";
+    crate::testlog::take();
     f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SPY]))
         .await;
-    assert_eq!(
-        reports(&mut f).await,
-        ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spyone -> report only - \"buy\""]
-    );
     let from_spy: Vec<rustworld_mesh::Action> = f
         .actions()
         .await
@@ -223,7 +221,43 @@ async fn report_source_spyclient_changes_nothing_the_sink_posts_the_line() {
             matches!(a, rustworld_mesh::Action::Message { source: rustworld_mesh::Source::Pseudo(s), .. } if *s == SPY)
         })
         .collect();
-    assert!(from_spy.is_empty(), "{from_spy:?}");
+    assert_eq!(
+        from_spy,
+        [rustworld_mesh::Action::Message {
+            source: rustworld_mesh::Source::Pseudo(SPY),
+            target: rustworld_mesh::MsgTarget::Channel("#ds.console".to_owned()),
+            kind: MsgKind::Privmsg,
+            text: line.to_owned(),
+        }]
+    );
+    let records = crate::testlog::take();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.target == "module::dronescan::log" && r.text == line),
+        "{records:?}"
+    );
+    assert!(
+        !records
+            .iter()
+            .any(|r| r.target == "module::dronescan" && r.text.starts_with("[S]")),
+        "not posted twice: {records:?}"
+    );
+    // spytwo (not in the console) as the primary: the pseudo-user's line, through the sink.
+    f.module_mut().spies.active.insert("#spam".to_owned(), 2);
+    f.deliver(from_dave(chan(), MsgKind::Privmsg, "buy", &[SECOND]))
+        .await;
+    assert_eq!(
+        reports(&mut f).await,
+        ["[S] r: dave!d@d.example 10.0.0.4 in #spam by spytwo -> report only - \"buy\""]
+    );
+    assert!(
+        !f.actions()
+            .await
+            .iter()
+            .any(|a| matches!(a, rustworld_mesh::Action::Message { .. })),
+        "nothing sent directly"
+    );
 }
 
 /// dc:516-531 (server.cc 2763-2777, Network.cc 333-362: a departing spy has no channels left, so GNUWorld scores

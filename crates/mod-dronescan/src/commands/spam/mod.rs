@@ -169,7 +169,7 @@ pub(super) fn spies(cx: &mut CommandCtx<'_>, f: impl FnOnce(&mut Spies, &World<'
 /// Logs a failed store write of `what`.
 pub(super) fn log_failure(cx: &CommandCtx<'_>, what: &str, e: &StoreError) {
     let text = format!("SPAM {what}: {e}");
-    cx.ctx.log_event(tracing::Level::WARN, None, &text);
+    crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
 }
 
 /// Whether a value is a pattern the engine compiles (decision 1), as the refusal reply.

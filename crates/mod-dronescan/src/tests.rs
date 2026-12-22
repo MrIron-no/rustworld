@@ -221,7 +221,12 @@ fn the_manifest_declares_presence_events_scopes_and_notes() {
         [rustworld_core::LogChannel {
             channel: "#ds.console".to_owned(),
             targets: vec![],
-            exclude: vec!["event".into(), "action".into(), "command".into()],
+            exclude: vec![
+                "event".into(),
+                "action".into(),
+                "command".into(),
+                "log".into()
+            ],
         }]
     );
 }

@@ -34,7 +34,7 @@ pub(super) fn addexceptionalchannel_command<'a>(
             )],
             Err(e) => {
                 let text = format!("ADDEXCEPTIONALCHANNEL {name}: {e}");
-                cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
                 vec![format!(
                     "Failed to add {name} to the exceptional channels list"
                 )]
@@ -61,7 +61,7 @@ pub(super) fn remexceptionalchannel_command<'a>(
             )],
             Err(e) => {
                 let text = format!("REMEXCEPTIONALCHANNEL {name}: {e}");
-                cx.ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(cx.ctx, tracing::Level::WARN, &text);
                 vec![format!(
                     "Failed to remove {name} from the exceptional channels list"
                 )]

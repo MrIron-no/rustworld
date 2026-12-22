@@ -270,7 +270,7 @@ pub(crate) fn arm(ctx: &Ctx, after: std::time::Duration, what: &str) -> Option<u
         Ok(id) => Some(id),
         Err(e) => {
             let text = format!("could not set the {what} timer: {e}");
-            ctx.log_event(tracing::Level::ERROR, None, &text);
+            crate::console::log_only(ctx, tracing::Level::ERROR, &text);
             None
         }
     }

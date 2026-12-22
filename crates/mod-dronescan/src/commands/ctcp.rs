@@ -53,7 +53,7 @@ pub fn answer(ctx: &Ctx, msg: &InboundMessage) {
     };
     if let Err(e) = ctx.notice(source, MsgTarget::User(msg.from), &text) {
         let text = format!("CTCP reply to {} failed: {e}", msg.from_nick);
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        crate::console::log_only(ctx, tracing::Level::WARN, &text);
     }
 }
 

@@ -86,6 +86,9 @@ pub struct Fire {
     pub rule: String,
     /// Whether the rule is silent.
     pub silent: bool,
+    /// Whether the rule's `[S]` line is sent as the spy that saw the text (`report_source` `SPYCLIENT`, exactly, as
+    /// GNUWorld compares it, `dronescan.cc` 3403).
+    pub report_spy: bool,
     /// Who it fired for.
     pub actor: Actor,
     /// The channel of the text, if any.
@@ -394,6 +397,7 @@ impl Spam {
                 rule_id: rule.rule.id,
                 rule: rule.rule.name.clone(),
                 silent: rule.rule.silent,
+                report_spy: rule.rule.report_source == "SPYCLIENT",
                 actor: actor.clone(),
                 channel: input.channel.map(str::to_owned),
                 display_channels: input.display_channels.clone(),

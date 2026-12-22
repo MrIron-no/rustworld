@@ -78,7 +78,7 @@ pub(crate) enum Failure {
 /// Applies `effects` in order; what the core did not take.
 pub(crate) fn apply(ctx: &Ctx, effects: Vec<Effect>) -> Vec<Failure> {
     let mut failed = Vec::new();
-    let warn = |text: String| ctx.log_event(tracing::Level::WARN, None, &text);
+    let warn = |text: String| crate::console::log_only(ctx, tracing::Level::WARN, &text);
     for effect in effects {
         match effect {
             Effect::Spawn(spec) => {
@@ -140,7 +140,7 @@ fn arm(ctx: &Ctx, spies: &mut Spies, now_ms: u64) {
         Ok(id) => spies.timer = Some((id, due)),
         Err(e) => {
             let text = format!("the spy client timer could not be set: {e}");
-            ctx.log_event(tracing::Level::WARN, None, &text);
+            crate::console::log_only(ctx, tracing::Level::WARN, &text);
         }
     }
 }
@@ -219,7 +219,7 @@ impl Dronescan {
             Err(e) => {
                 self.spy_sweep_timer = None;
                 let text = format!("the spy client sweep could not be set: {e}");
-                ctx.log_event(tracing::Level::WARN, None, &text);
+                crate::console::log_only(ctx, tracing::Level::WARN, &text);
             }
         }
     }

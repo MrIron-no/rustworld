@@ -169,7 +169,7 @@ impl Resolver {
             Err(e) => {
                 self.timer = None;
                 let text = format!("[Import] The pending users' timer could not be set: {e}");
-                console::log(ctx, ConsoleLevel::Warn, &text);
+                console::log_only(ctx, tracing::Level::WARN, &text);
             }
         }
     }

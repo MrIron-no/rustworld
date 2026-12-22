@@ -119,6 +119,6 @@ impl Dronescan {
             "spam repeat tracking reached a cap ({MAX_OCCURRENCES} occurrences of one text, {MAX_ENTRIES} texts): the \
              oldest are dropped"
         );
-        ctx.log_event(tracing::Level::WARN, None, &text);
+        crate::console::log_only(ctx, tracing::Level::WARN, &text);
     }
 }

@@ -373,7 +373,7 @@ pub async fn dispatch(module: &mut Dronescan, ctx: &Ctx, msg: &InboundMessage, n
     };
     if let Err(e) = store.touch_user(&user.account, now).await {
         let text = format!("recording that {} was seen failed: {e}", user.account);
-        ctx.log_event(Level::WARN, None, &text);
+        crate::console::log_only(ctx, Level::WARN, &text);
     }
     let user = store
         .snapshot()
@@ -453,7 +453,7 @@ pub fn send_lines(ctx: &Ctx, msg: &InboundMessage, lines: Reply) {
     for line in split_lines(lines) {
         if let Err(e) = ctx.privmsg(source.clone(), MsgTarget::User(msg.from), &line) {
             let text = format!("reply to {} failed: {e}", msg.from_nick);
-            ctx.log_event(Level::WARN, None, &text);
+            crate::console::log_only(ctx, Level::WARN, &text);
             return;
         }
     }

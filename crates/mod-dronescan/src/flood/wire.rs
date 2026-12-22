@@ -196,7 +196,7 @@ impl Dronescan {
                 }
                 Err(e) => {
                     let text = format!("G-line on {} not sent: {e}", gline.mask());
-                    ctx.log_event(tracing::Level::ERROR, None, &text);
+                    crate::console::log_only(ctx, tracing::Level::ERROR, &text);
                     self.floods.queue.push_front(gline);
                     break;
                 }

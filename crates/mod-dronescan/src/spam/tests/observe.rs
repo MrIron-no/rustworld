@@ -138,7 +138,7 @@ async fn a_non_positive_threshold_is_warned_of() {
     tb.rules[0].threshold = 0;
     tb.rules.push(rule(2, "fine", 3));
     let mut t = T::new(&tb).await;
-    let lines = logged(&mut t, "module::dronescan", async |t: &mut T| {
+    let lines = logged(&mut t, "module::dronescan::log", async |t: &mut T| {
         crate::spam::wire::log_load_warnings(&t.ctx, &t.m.spam, &[]);
     })
     .await;
@@ -205,7 +205,7 @@ fn the_repeat_table_drops_the_oldest_text_at_its_cap() {
 #[tokio::test(start_paused = true)]
 async fn a_bitten_cap_is_warned_of_once_a_minute() {
     let mut t = T::new(&tables("buy", target::CHAN_PRIV)).await;
-    let lines = logged(&mut t, "module::dronescan", async |t: &mut T| {
+    let lines = logged(&mut t, "module::dronescan::log", async |t: &mut T| {
         t.m.spam_cap_bit(&t.ctx);
         t.m.spam_cap_bit(&t.ctx);
         tokio::time::advance(Duration::from_secs(60)).await;
