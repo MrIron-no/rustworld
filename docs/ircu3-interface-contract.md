@@ -102,10 +102,12 @@ event. The state carried by the latest update is always the truth.
 - **Hints decorate.** Which events exist is decided by the states; the hints only supply reasons and actors. The
   actor of a `MemberStatus` (`by`) is read from the channel mode payloads among them: `Payload::ChannelMode` and
   `OperMode` from a user (`session`), `ServiceAct::Mode` and `OpMode` (`by` is the pseudo-user of a `PseudoAct`;
-  none is the server), and `P10Op::Mode` and `OpMode` (`P10Source::User` or `Server`). `ClearMode` (mesh,
-  `ServiceAct` or P10) and a `P10Op::Burst` or `ServiceAct::BurstJoin` older than the channel's TS clear it. A
-  user's mode counts only if the user is a member of the channel or a pseudo-user of a service granted
-  `channel.mode`. The rules are in the crate docs of `rustworld_core::derive` ("Member status actors").
+  none is the server), and `P10Op::Mode` and `OpMode` (`P10Source::User` or `Server`). A change counts only if it
+  happened: the member holds the letter so in the new state and did not in the old. `ClearMode` (mesh, `ServiceAct`
+  or P10) clears the actors of the letters `o` and `v` it names; a `P10Op::Burst` or `ServiceAct::BurstJoin` older
+  than the channel's TS clears both. A user's mode counts only if the user is a member of the channel or a
+  pseudo-user of a service granted `channel.mode`; a user's `ClearMode` only if, in either state, the user's oper
+  grant holds `OPMODE` network-wide or the user is a pseudo-user of a service granted `channel.clearmode`. The rules are in the crate docs of `rustworld_core::derive` ("Member status actors").
 - **Before the first `Ready`**, `StateChanged` may already flow while the node catches up. The adapter drops it, and
   every `StateChanged` while not linked, because the snapshot sent after `Linked` covers it.
 - **One clone per drain, at most one per 25 ms.** The changes of one runner drain are batched; the first schedules

@@ -39,9 +39,16 @@ pub(super) struct Hints {
     joins: BTreeMap<String, BTreeMap<SessionId, JoinKind>>,
     /// The sessions a live connect among the hints introduced (module docs, "Connect kinds").
     connects: BTreeSet<SessionId>,
-    /// Casefolded channel → member → the actor of the last op or voice change of it among the hints (module docs,
-    /// "Member status actors"); `None` for a server's. A member absent here has no actor.
-    status: BTreeMap<String, BTreeMap<SessionId, Option<SessionId>>>,
+    /// Casefolded channel → member → the actors of the last op and voice changes of it among the hints that
+    /// happened (module docs, "Member status actors"). A member absent here has no actor.
+    status: BTreeMap<String, BTreeMap<SessionId, Actors>>,
+}
+
+/// The actors of a member's op and voice changes: `None` for a server's, or when no hint names one.
+#[derive(Debug, Default, Clone, Copy)]
+struct Actors {
+    op: Option<SessionId>,
+    voice: Option<SessionId>,
 }
 
 impl Hints {
@@ -65,15 +72,37 @@ impl Hints {
         self.joins.entry(key).or_default().insert(session, kind);
     }
 
-    /// Records `actor` (`None`: a server) as the source of the op and voice changes among `changes` in `channel`.
-    fn mode(&mut self, channel: &str, actor: Option<SessionId>, changes: &[ModeChange]) {
-        let targets = changes.iter().filter_map(|c| match c {
-            ModeChange::Op { target, .. } | ModeChange::Voice { target, .. } => Some(*target),
-            _ => None,
-        });
-        let map = self.status.entry(casefold_rfc1459(channel)).or_default();
-        for target in targets {
-            map.insert(target, actor);
+    /// Records `actor` (`None`: a server) as the source of the op and voice changes among `changes` in `channel`
+    /// that happened: a change is skipped unless it agrees with `new` and differs from `old` (module docs, "Member
+    /// status actors"), so a refused or no-op mode takes no credit.
+    fn mode(
+        &mut self,
+        old: &State,
+        new: &State,
+        channel: &str,
+        actor: Option<SessionId>,
+        changes: &[ModeChange],
+    ) {
+        let key = casefold_rfc1459(channel);
+        for c in changes {
+            let (target, on, letter) = match c {
+                ModeChange::Op { target, on } => (*target, *on, Letter::Op),
+                ModeChange::Voice { target, on } => (*target, *on, Letter::Voice),
+                _ => continue,
+            };
+            if !happened(old, new, &key, target, letter, on) {
+                continue;
+            }
+            let a = self
+                .status
+                .entry(key.clone())
+                .or_default()
+                .entry(target)
+                .or_default();
+            match letter {
+                Letter::Op => a.op = actor,
+                Letter::Voice => a.voice = actor,
+            }
         }
     }
 
@@ -87,14 +116,38 @@ impl Hints {
         changes: &[ModeChange],
     ) {
         if mode_plausible(old, new, actor, &casefold_rfc1459(channel)) {
-            self.mode(channel, Some(actor), changes);
+            self.mode(old, new, channel, Some(actor), changes);
         }
     }
 
-    /// Forgets every actor recorded so far in `channel`: a `CLEARMODE` or a TS takeover changed its members'
-    /// status with no user as the source.
-    fn wipe(&mut self, channel: &str) {
-        self.status.remove(&casefold_rfc1459(channel));
+    /// Forgets the actors recorded so far in `channel` of the letters `o` and `v` among `modes`: a `CLEARMODE` of
+    /// them changed its members' status with no user as the source. Other letters keep every actor.
+    fn wipe(&mut self, channel: &str, modes: &str) {
+        let (op, voice) = (modes.contains('o'), modes.contains('v'));
+        if let Some(m) = self.status.get_mut(&casefold_rfc1459(channel)) {
+            for a in m.values_mut() {
+                if op {
+                    a.op = None;
+                }
+                if voice {
+                    a.voice = None;
+                }
+            }
+        }
+    }
+
+    /// A user `actor`'s `CLEARMODE` of `modes` in `channel`, if it passes the guard; a failing hint is skipped.
+    fn user_wipe(
+        &mut self,
+        old: &State,
+        new: &State,
+        channel: &str,
+        actor: SessionId,
+        modes: &str,
+    ) {
+        if clearmode_plausible(old, new, actor) {
+            self.wipe(channel, modes);
+        }
     }
 
     /// Records a burst of `channel` at `ts`: a TS older than the channel's in `old` takes it over, wiping every
@@ -112,13 +165,15 @@ impl Hints {
     }
 
     /// The actor of `session`'s status change in the channel under casefolded `key` (module docs, "Member status
-    /// actors"): `None` when no hint names one.
-    pub(super) fn status_by(&self, key: &str, session: SessionId) -> Option<SessionId> {
-        self.status
-            .get(key)
-            .and_then(|m| m.get(&session))
-            .copied()
-            .flatten()
+    /// actors"): its op's actor when `op_changed`, else its voice's; `None` when no hint names one.
+    pub(super) fn status_by(
+        &self,
+        key: &str,
+        session: SessionId,
+        op_changed: bool,
+    ) -> Option<SessionId> {
+        let a = self.status.get(key).and_then(|m| m.get(&session))?;
+        if op_changed { a.op } else { a.voice }
     }
 
     /// The kind of `session`'s connect: [`ConnectKind::Live`] when a live connect among the hints introduced it.
@@ -138,6 +193,36 @@ impl Hints {
             .copied()
             .unwrap_or(JoinKind::Burst)
     }
+}
+
+/// A member status letter.
+#[derive(Debug, Clone, Copy)]
+enum Letter {
+    Op,
+    Voice,
+}
+
+/// Whether a change of `target`'s `letter` to `on` in the channel under casefolded `key` happened (module docs,
+/// "Member status actors"): `target` holds `on` in `new` and did not in `old` (a member new to the channel held
+/// neither letter).
+fn happened(
+    old: &State,
+    new: &State,
+    key: &str,
+    target: SessionId,
+    letter: Letter,
+    on: bool,
+) -> bool {
+    let held = |s: &State| {
+        s.channels
+            .get(key)
+            .and_then(|c| c.members.get(&target))
+            .map(|m| match letter {
+                Letter::Op => m.op,
+                Letter::Voice => m.voice,
+            })
+    };
+    held(new) == Some(on) && held(old).unwrap_or(false) != on
 }
 
 /// What kind of event brought a member, before the channel's existence decides a join's kind.
@@ -194,16 +279,20 @@ impl Hints {
                     channel,
                     changes,
                 } => h.user_mode(old, new, channel, *session, changes),
-                Payload::ClearMode { channel, .. } => h.wipe(channel),
+                Payload::ClearMode {
+                    session,
+                    channel,
+                    modes,
+                } => h.user_wipe(old, new, channel, *session, modes),
                 Payload::ServiceAct {
                     act:
                         ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
                     by,
-                } => h.mode(channel, *by, changes),
+                } => h.mode(old, new, channel, *by, changes),
                 Payload::ServiceAct {
-                    act: ServiceAct::ClearMode { channel, .. },
+                    act: ServiceAct::ClearMode { channel, modes },
                     ..
-                } => h.wipe(channel),
+                } => h.wipe(channel, modes),
                 Payload::P10Ops { ops } => {
                     for op in ops {
                         match op {
@@ -243,9 +332,12 @@ impl Hints {
                                 changes,
                             } => match by {
                                 P10Source::User(s) => h.user_mode(old, new, channel, *s, changes),
-                                P10Source::Server(_) => h.mode(channel, None, changes),
+                                P10Source::Server(_) => h.mode(old, new, channel, None, changes),
                             },
-                            P10Op::ClearMode { channel, .. } => h.wipe(channel),
+                            P10Op::ClearMode { by, channel, modes } => match by {
+                                P10Source::User(s) => h.user_wipe(old, new, channel, *s, modes),
+                                P10Source::Server(_) => h.wipe(channel, modes),
+                            },
                             _ => {}
                         }
                     }
@@ -364,6 +456,18 @@ fn mode_plausible(old: &State, new: &State, actor: SessionId, key: &str) -> bool
             || s.users
                 .get(&actor)
                 .is_some_and(|u| service_may(s, u, Scope::ChannelMode))
+    })
+}
+
+/// The guard on a `CLEARMODE` hint by user `actor` (module docs, "Rejected hints"): in `old` or `new`, the actor's
+/// oper grant resolves to the `OPMODE` privilege network-wide (ircu3 `apply_oper::may_force`), or the actor is a
+/// pseudo-user of a service granted `channel.clearmode`.
+fn clearmode_plausible(old: &State, new: &State, actor: SessionId) -> bool {
+    [old, new].into_iter().any(|s| {
+        s.users.get(&actor).is_some_and(|u| {
+            oper_authority(s, u).is_some_and(|a| a.may(Priv::Opmode, Target::Network))
+                || service_may(s, u, Scope::ChannelClearmode)
+        })
     })
 }
 
