@@ -76,7 +76,10 @@
 //! Each `MemberStatus` carries the member's status before the change (`was_op`, `was_voice`, both `false` for a new
 //! member) and `by`, the user whose mode change made it: GNUWorld's `theChanUser` of `OnChannelModeO`. The op and
 //! the voice of a member each have an actor: the source of the **last** change of that letter among `hints` that
-//! happened. A change `+o` / `-o` (`+v` / `-v`) of a member happened when the member holds the letter so in `new`
+//! happened, of the strongest class among them. The strong class is a server, a user who held op on the channel in
+//! `old`, a service's act, and a pseudo-user of a service granted `channel.mode` (in `old` or `new`); any other user
+//! (a plain member) is the weak class. A weak change never takes the credit from a strong one, so a plain member's
+//! redundant `+o` sent next to a real op's names the op, in either order; within a class the last wins. A change `+o` / `-o` (`+v` / `-v`) of a member happened when the member holds the letter so in `new`
 //! and did not in `old` (a member new to the channel held neither); any other is skipped as if absent, whatever its
 //! source, so a mode ircu3 refused (a plain member's `-o` after an op's `+o`) or one that changed nothing (`+v` on a
 //! member already voiced) takes no credit. A deliberate `-o+o` changes nothing and gives no event. The source is:

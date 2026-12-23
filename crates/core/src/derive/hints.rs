@@ -44,11 +44,28 @@ pub(super) struct Hints {
     status: BTreeMap<String, BTreeMap<SessionId, Actors>>,
 }
 
-/// The actors of a member's op and voice changes: `None` for a server's, or when no hint names one.
+/// The credits of a member's op and voice changes; `None` when no hint names one.
 #[derive(Debug, Default, Clone, Copy)]
 struct Actors {
-    op: Option<SessionId>,
-    voice: Option<SessionId>,
+    op: Option<Credit>,
+    voice: Option<Credit>,
+}
+
+/// The source of a change that happened, and its class (module docs, "Member status actors").
+#[derive(Debug, Clone, Copy)]
+struct Credit {
+    /// The user; `None` for a server.
+    actor: Option<SessionId>,
+    /// Whether the source has authority of its own over the channel: a server, a user that held op on it in `old`,
+    /// or a service's pseudo-user granted `channel.mode`. A plain member's change is not.
+    strong: bool,
+}
+
+impl Credit {
+    /// Whether `self`, a later change, takes the credit from `earlier`: unless `earlier` is strong and `self` not.
+    fn replaces(self, earlier: Option<Credit>) -> bool {
+        self.strong || !earlier.is_some_and(|e| e.strong)
+    }
 }
 
 impl Hints {
@@ -72,17 +89,20 @@ impl Hints {
         self.joins.entry(key).or_default().insert(session, kind);
     }
 
-    /// Records `actor` (`None`: a server) as the source of the op and voice changes among `changes` in `channel`
-    /// that happened: a change is skipped unless it agrees with `new` and differs from `old` (module docs, "Member
-    /// status actors"), so a refused or no-op mode takes no credit.
+    /// Records `actor` (`None`: a server; `strong`: of the strong class) as the source of the op and voice changes
+    /// among `changes` in `channel` that happened: a change is skipped unless it agrees with `new` and differs from
+    /// `old` (module docs, "Member status actors"), so a refused or no-op mode takes no credit; a plain member's
+    /// change does not take the credit from a strong one.
     fn mode(
         &mut self,
         old: &State,
         new: &State,
         channel: &str,
         actor: Option<SessionId>,
+        strong: bool,
         changes: &[ModeChange],
     ) {
+        let credit = Credit { actor, strong };
         let key = casefold_rfc1459(channel);
         for c in changes {
             let (target, on, letter) = match c {
@@ -99,9 +119,12 @@ impl Hints {
                 .or_default()
                 .entry(target)
                 .or_default();
-            match letter {
-                Letter::Op => a.op = actor,
-                Letter::Voice => a.voice = actor,
+            let slot = match letter {
+                Letter::Op => &mut a.op,
+                Letter::Voice => &mut a.voice,
+            };
+            if credit.replaces(*slot) {
+                *slot = Some(credit);
             }
         }
     }
@@ -115,13 +138,16 @@ impl Hints {
         actor: SessionId,
         changes: &[ModeChange],
     ) {
-        if mode_plausible(old, new, actor, &casefold_rfc1459(channel)) {
-            self.mode(old, new, channel, Some(actor), changes);
+        let key = casefold_rfc1459(channel);
+        if mode_plausible(old, new, actor, &key) {
+            let strong = mode_authoritative(old, new, actor, &key);
+            self.mode(old, new, channel, Some(actor), strong, changes);
         }
     }
 
     /// Forgets the actors recorded so far in `channel` of the letters `o` and `v` among `modes`: a `CLEARMODE` of
-    /// them changed its members' status with no user as the source. Other letters keep every actor.
+    /// them changed its members' status with no user as the source, so a later change starts afresh. Other letters
+    /// keep every actor.
     fn wipe(&mut self, channel: &str, modes: &str) {
         let (op, voice) = (modes.contains('o'), modes.contains('v'));
         if let Some(m) = self.status.get_mut(&casefold_rfc1459(channel)) {
@@ -173,7 +199,8 @@ impl Hints {
         op_changed: bool,
     ) -> Option<SessionId> {
         let a = self.status.get(key).and_then(|m| m.get(&session))?;
-        if op_changed { a.op } else { a.voice }
+        let credit = if op_changed { a.op } else { a.voice };
+        credit.and_then(|c| c.actor)
     }
 
     /// The kind of `session`'s connect: [`ConnectKind::Live`] when a live connect among the hints introduced it.
@@ -288,7 +315,7 @@ impl Hints {
                     act:
                         ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
                     by,
-                } => h.mode(old, new, channel, *by, changes),
+                } => h.mode(old, new, channel, *by, true, changes),
                 Payload::ServiceAct {
                     act: ServiceAct::ClearMode { channel, modes },
                     ..
@@ -332,7 +359,9 @@ impl Hints {
                                 changes,
                             } => match by {
                                 P10Source::User(s) => h.user_mode(old, new, channel, *s, changes),
-                                P10Source::Server(_) => h.mode(old, new, channel, None, changes),
+                                P10Source::Server(_) => {
+                                    h.mode(old, new, channel, None, true, changes);
+                                }
                             },
                             P10Op::ClearMode { by, channel, modes } => match by {
                                 P10Source::User(s) => h.user_wipe(old, new, channel, *s, modes),
@@ -457,6 +486,21 @@ fn mode_plausible(old: &State, new: &State, actor: SessionId, key: &str) -> bool
                 .get(&actor)
                 .is_some_and(|u| service_may(s, u, Scope::ChannelMode))
     })
+}
+
+/// Whether user `actor`'s channel mode hint on the channel under casefolded `key` is of the strong class (module
+/// docs, "Member status actors"): the actor held op on the channel in `old`, or, in `old` or `new`, is a pseudo-user
+/// of a service granted `channel.mode`.
+fn mode_authoritative(old: &State, new: &State, actor: SessionId, key: &str) -> bool {
+    old.channels
+        .get(key)
+        .and_then(|c| c.members.get(&actor))
+        .is_some_and(|m| m.op)
+        || [old, new].into_iter().any(|s| {
+            s.users
+                .get(&actor)
+                .is_some_and(|u| service_may(s, u, Scope::ChannelMode))
+        })
 }
 
 /// The guard on a `CLEARMODE` hint by user `actor` (module docs, "Rejected hints"): in `old` or `new`, the actor's
