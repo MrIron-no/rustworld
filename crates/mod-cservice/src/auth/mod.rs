@@ -185,7 +185,7 @@ impl Cservice {
                 return fail(AuthResult::FailExceeded, None);
             }
         }
-        // 3 (7045-7051).
+        // 3 (7045-7052).
         let Some(user) = self
             .cache
             .user_record(&req.username, net)
@@ -194,21 +194,21 @@ impl Cservice {
             return fail(AuthResult::UnknownUser, None);
         };
         let found = Some(user.id);
-        // 4 (7053-7056).
+        // 4 (7054-7057).
         if user.has(user_flags::F_GLOBAL_SUSPEND) {
             return fail(AuthResult::SuspendedUser, found);
         }
-        // 5 (7067-7075): the fingerprint.
+        // 5 (7059-7077): the fingerprint.
         let cert = !req.fingerprint.is_empty()
             && self.cache.fingerprint_user(&req.fingerprint) == Some(user.id);
         if sasl == Some(SaslMechanism::External) && !cert {
             return fail(AuthResult::InvalidFingerprint, found);
         }
-        // 6 (7077-7080).
+        // 6 (7079-7082).
         if user.has(user_flags::F_CERTONLY) && !cert {
             return fail(AuthResult::CertOnly, found);
         }
-        // 7 (7086-7114): where the TOTP token is.
+        // 7 (7084-7115): where the TOTP token is.
         let scram = sasl == Some(SaslMechanism::ScramSha256);
         let st = words(&req.password);
         let mut pass_end = st.len();
@@ -229,7 +229,7 @@ impl Cservice {
                 totp = true;
             }
         }
-        // 8 (7120-7125).
+        // 8 (7117-7125).
         let mut ipr_ts = 0;
         if self.need_ipr_check(Some(ctx), &user) {
             let check = self.check_ipr(ctx, &req.ip, &user, now_db).await;
@@ -238,18 +238,18 @@ impl Cservice {
             }
             ipr_ts = check.ipr_ts;
         }
-        // 9 (7132-7137): the password, the words before the token.
+        // 9 (7127-7137): the password, the words before the token.
         let password = st[..pass_end].join(" ");
         let by_password = !cert && !scram && sasl != Some(SaslMechanism::External);
         if by_password && !crate::auth::crypto::password_matches(&user.password, &password) {
             return fail(AuthResult::InvalidPass, found);
         }
-        // 9b (7141-7158): the SCRAM record, made when there is none.
+        // 9b (7138-7158): the SCRAM record, made when there is none.
         if by_password && user.scram_record.is_empty() {
             self.write_scram_record(ctx, net, req, &user, &password)
                 .await;
         }
-        // 10 (7161-7174): the token, at the local time (`time(NULL)`).
+        // 10 (7160-7174): the token, at the local time (`time(NULL)`).
         if totp {
             let token = st.get(pass_end).copied().unwrap_or_default();
             match crate::auth::crypto::totp_valid(&user.totp_key, token, now.max(0) as u64) {
@@ -271,7 +271,7 @@ impl Cservice {
         }
     }
 
-    /// Step 9b (cservice.cc 7141-7158): the SCRAM record of `password` written for `user`, `last_updated_by` the
+    /// Step 9b (cservice.cc 7138-7158): the SCRAM record of `password` written for `user`, `last_updated_by` the
     /// client's `nick!ident@host` (as `commit(theClient)`, sqlUser.cc 142-147) or `ident@ip`; the cache reloaded. A
     /// failure is logged and the login goes on, as GNUWorld's.
     async fn write_scram_record(

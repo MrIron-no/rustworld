@@ -2,7 +2,7 @@
 //! client's notice or `doCommonAuth`.
 //!
 //! Failure texts are in English (`getResponse(NULL, …)`, language 1) whatever the user's language. The counters of
-//! the client and of the user go up for every failure but `TooEarly`, `Error` and the default case (7239-7380). The
+//! the client and of the user go up for every failure but `TooEarly`, `Error` and the default case (7239-7402). The
 //! alert to `priv_relay_channel` fires when a user's count is above `FAILED_LOGINS` (counted before this failure, so
 //! on the 52nd with the shipped 50) and the last alert is older than `FAILED_LOGINS_RATE` seconds (900 when 0, for a
 //! wrong password only).
@@ -199,7 +199,7 @@ impl Cservice {
         Processed::Failed(text)
     }
 
-    /// Whether the failed-login alert of user `user_id` is due (cservice.cc 7274-7275, 7337-7338): its count is above
+    /// Whether the failed-login alert of user `user_id` is due (cservice.cc 7274-7276, 7335-7336): its count is above
     /// `max` (when `max` > 0) and its last alert older than `rate` seconds before local time `now`; when it is, the
     /// alert's time is set to `now`.
     fn alert_due(&mut self, user_id: i32, max: u32, rate: i64, now: i64) -> bool {

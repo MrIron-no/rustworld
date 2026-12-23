@@ -357,3 +357,36 @@ async fn a_live_connect_is_logged_in_and_a_burst_bound() {
     )));
     assert!(all.iter().any(|s| matches!(s, Sent::ToUser(SessionId(8), t) if t.contains("has just authenticated as you"))));
 }
+
+/// A globally suspended user (only a live `+r` connect gets past `authenticateUser` with one) is told after the
+/// account and nothing more is done: its saved notices stay (8545-8549).
+#[tokio::test]
+async fn a_suspended_user_is_told_and_nothing_more() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1 WHERE user_name = 'bob'; \
+         INSERT INTO notices (user_id, message, last_updated) SELECT id, 'kept', 1 FROM users WHERE user_name = 'bob';",
+    );
+    let Some((mut m, ctx, log, net, db)) = module_started("login_suspended", "", &setup).await
+    else {
+        return;
+    };
+    let bob = user_id(&m, "bob");
+    assert!(m.do_common_auth(&ctx, &net, BOB, bob, NOW, NOW).await);
+    let all = sent(&log).await;
+    assert_eq!(
+        all.last(),
+        Some(&Sent::ToUser(
+            BOB,
+            crate::auth::common::SUSPENDED_NOTICE.into()
+        ))
+    );
+    assert!(
+        all.iter()
+            .any(|s| matches!(s, Sent::Account(BOB, a, _, 0x004) if a == "bob"))
+    );
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM notices")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+}

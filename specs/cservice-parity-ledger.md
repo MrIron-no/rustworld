@@ -236,3 +236,112 @@ A12), T10 (the offset is measured again at every reconcile: now same).
   `ON DELETE CASCADE`, and the cascade fires the fingerprints' trigger.
 
 Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test).
+
+## Phase 3: LOGIN and accounts (2026-12-24)
+
+Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the deviations file's phase 3 section.
+
+### Async handlers and per-session fields (task 1)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L1 | cs:845-905 | A command's writes finish before its notices (GNUWorld's SQL blocks) | R dispatch.rs `Handler` (a future), `sync_handler!`, `async_handler!` | every dispatch and command test | new (R1) |
+| L2 | networkData.h; cs:1640-1651, 1801-1826 | Each client's `failed_logins` and `ipr_ts`, freed with the client | R flood.rs `SessionAuth`, `Flood::auth`, `forget` | flood::tests::the_login_fields_go_with_the_client | same |
+| L3 | sqlUser.h 106, 218-219 | A user's sessions in binding order (the MAXLOGINS exception reads the first) | R cache/records.rs `UserRuntime::sessions` (a `Vec`) | cache::tests::the_oldest_session_is_first | same |
+| L4 | cs:2021-2101 | A logged-in client is answered in its user's language | R dispatch.rs `Request::language` | commands::tests::a_logged_in_client_is_answered_in_its_language | same |
+| L5 | cs:626-633, 663-670 | The flood relay line of LOGIN, NEWPASS and SUSPENDME names the command word only | R flood.rs `comment`, `SECRET_COMMANDS` | flood::tests::the_flood_comment_of_a_secret_command_is_its_word_alone | fixed (R9) |
+
+### Crypto (task 2)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L6 | cs:6654-6710 | `isPasswordRight`: 8 salt characters + lowercase hex MD5(salt + password); under 9 bytes never | R auth/crypto.rs `password_matches` (constant-time) | auth::crypto::tests::gnuworld_and_cservice_api_hashes_verify, auth::crypto::tests::a_short_stored_value_fails | same |
+| L7 | cs:8888-8925; NEWPASSCommand.cc 87-127 | A new stored password: 8 salt characters of `[a-zA-Z0-9.$*_]` | R auth/crypto.rs `make_password`, `random_string` (OS random source) | auth::crypto::tests::new_hashes_verify_and_use_the_alphabet | fixed (R12, R13) |
+| L8 | cservice_crypt.cc 223-268 | `make_scram_sha256_record`: PBKDF2-HMAC-SHA256, 4096 iterations, 16-byte salt | R auth/crypto.rs `scram_record_with_salt`, `make_scram_record`, `pbkdf2_sha256` | auth::crypto::tests::a_scram_record_matches_an_independent_computation, auth::crypto::tests::pbkdf2_matches_rfc_7914 | same |
+| L9 | cservice_crypt.cc 45-87, 160-221 | `parse_scram_sha256_record` and its errors | R auth/crypto.rs `parse_scram_record` | auth::crypto::tests::scram_records_round_trip | same |
+| L10 | cs:7160-7174 | `oath_totp_validate(key, len, time(NULL), 30, 0, 1, token)`: RFC 6238 SHA-1, one step either side, 6-8 digits; a bad key AUTH_ERROR | R auth/crypto.rs `totp_valid`, `hotp`, `base32_decode` | auth::crypto::tests::totp_matches_rfc_6238, auth::crypto::tests::the_totp_window_is_one_step, auth::crypto::tests::bad_totp_keys_are_errors | same; the empty key: fixed (R11) |
+| L11 | cs:7281-7299 | The alert's check digit | R auth/crypto.rs `failed_login_checksum` | auth::crypto::tests::the_failed_login_checksum | same |
+
+### Admin level and IP restriction (task 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L12 | cs:1868-1902 | `getAdminAccessLevel` with `verify` | R access.rs `admin_access_level`, `admin_level` | access::tests::the_admin_level_is_the_access_on_star | same |
+| L13 | cs:1838-1842, 1886-1890 | No `*`: GNUWorld exits | One ERROR, everyone level 0 | access::tests::a_missing_star_is_logged_once | deviation (R10) |
+| L14 | cs:597-600, 726-730 | An admin is exempt from the points and output limits | R dispatch.rs `on_message` (`Sender::admin_level`) | flood::tests::an_admin_is_exempt (the rule), access::tests::the_admin_level_is_the_access_on_star (the level) | same |
+| L15 | cs:1667-1686, 1833-1863 | `needIPRcheck`, `hasIPR` (type 1) | R auth/ipr.rs `need_ipr_check` | auth::ipr::tests::need_ipr_check_branches | same |
+| L16 | cs:1715-1799 | `checkIPR`: expiring rows, then permanent; `IPR_DEFAULT_REJECT` for an admin with no row; `ipr_ts` the last row's `added` | R auth/ipr.rs `check_ipr` | auth::ipr::tests::permanent_rows, auth::ipr::tests::expiring_and_mixed_rows, auth::ipr::tests::expired_only_rows_and_no_rows, auth::ipr::tests::ipv6_rows | same; expired-only rows pass (R22) |
+| L17 | libgnuworld/match.cc 32-117; include/Numeric.h 437-592 | `match(value, ip)`: addresses and CIDR blocks, IPv4 as IPv4-mapped | R auth/ipr.rs `ip_mask_matches` | auth::ipr::tests::values_match_as_ircu_masks | same; an IPv4-mapped block: deviation (R19) |
+| L18 | cs:1653-1663 | `last_used` of every row of the user with the matching value | R auth/ipr.rs `ipr_used` | auth::ipr::tests::permanent_rows | same |
+| L19 | cs:845-860 | The check before a command (not LOGIN) until the client passes | R dispatch.rs `passes_ipr`, `IPR_REFUSED` | auth::ipr::tests::commands_are_checked_until_the_client_passes, commands::login::tests::a_logged_in_client_is_told_as_whom | same |
+
+### authenticateUser and processAuthentication (task 4)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L20 | cs:7029-7035 | The login delay (not SASL; `USE_LOGIN_DELAY`) | R auth/mod.rs `authenticate`, `login_time`, `start_login_delay`; lib.rs (load, `Resync`) | auth::tests::too_early_counts_nothing_and_shows_the_seconds_left | deviation (R2) |
+| L21 | cs:7037-7043 | `MAX_FAILED_LOGINS` per client | R auth/mod.rs `authenticate` | auth::tests::the_client_limit_stops_after_twenty_failures | same |
+| L22 | cs:7045-7057 | The user (`=nick` too); global suspension before the password | R auth/mod.rs `authenticate` | auth::tests::each_result_has_gnuworlds_text | same |
+| L23 | cs:7059-7082 | The fingerprint, EXTERNAL, CERTONLY | R auth/mod.rs `authenticate` (LOGIN: no fingerprint) | auth::tests::each_result_has_gnuworlds_text | deviation (R4) |
+| L24 | cs:7084-7115 | The token's place; `enable_totp` off ignores it | R auth/mod.rs `authenticate` | auth::tests::totp_tokens, auth::tests::enable_totp_off_ignores_the_token | same (R11) |
+| L25 | cs:7117-7125 | IPR at login | R auth/mod.rs `authenticate` | auth::tests::a_failed_ipr_check_is_relayed | same |
+| L26 | cs:7127-7137 | The password: the words before the token, joined by one space | R auth/mod.rs `authenticate` | auth::tests::each_result_has_gnuworlds_text, auth::tests::totp_tokens | same |
+| L27 | cs:7138-7158 | The SCRAM record written when empty, before the token check, `last_updated_by` the client's mask | R auth/mod.rs `write_scram_record`; store/users.rs `set_scram_record` | auth::tests::totp_tokens | same; the write column by column: fixed (R7) |
+| L28 | cs:7177-7213 | MAXLOGINS (unsigned: 0 refuses all) and the same-IP (and ident) exception | R auth/mod.rs `maxlogins_allow` | auth::tests::maxlogins_lists_the_sessions_first, auth::tests::the_same_ip_exception | same |
+| L29 | cs:7026, 7215-7217 | `ipr_ts` stored on success | R auth/mod.rs `authenticate` | auth::ipr::tests::commands_are_checked_until_the_client_passes | fixed (R8) |
+| L30 | cs:7239-7385 | Each result's text, English | R auth/process.rs `failure_text` | auth::tests::each_result_has_gnuworlds_text, auth::tests::too_early_counts_nothing_and_shows_the_seconds_left, auth::tests::totp_tokens, auth::tests::the_client_limit_stops_after_twenty_failures, auth::tests::maxlogins_lists_the_sessions_first | same |
+| L31 | cs:7266-7307 | The failed-login alert to `priv_relay_channel`, with the check digit, once per `FAILED_LOGINS_RATE` (900 when 0) | R auth/process.rs `process_authentication`, `alert_due` | auth::tests::the_alert_fires_on_the_fifty_second_failure | same (R26) |
+| L32 | cs:7313-7333 | `(IPR)`, the relay line, the alert without the check digit or the 900 default | R auth/process.rs `process_authentication` | auth::tests::a_failed_ipr_check_is_relayed | same (R30) |
+| L33 | cs:7340-7360 | "Current Sessions: …" before the MAXLOGINS failure, the user's own name | R auth/process.rs `process_authentication` | auth::tests::maxlogins_lists_the_sessions_first | same |
+| L34 | cs:7391-7402 | The client's and user's counters, not for TOO_EARLY, AUTH_ERROR or the default | R auth/process.rs `process_authentication` | auth::tests::too_early_counts_nothing_and_shows_the_seconds_left, auth::tests::the_client_limit_stops_after_twenty_failures, auth::tests::totp_tokens | same (R27) |
+| L35 | cs:7405-7428 | A client logging in by command gets the notice; SASL gets the text back | R auth/process.rs `Processed` | auth::tests::each_result_has_gnuworlds_text | same |
+| L36 | cs:3189-3208 | `logPrivAdminMessage` | R dispatch.rs `log_priv_admin_message` | auth::tests::the_alert_fires_on_the_fifty_second_failure, commands::login::tests::admins_are_relayed_by_level | same (R28) |
+| L37 | - | One warning at load when TOTP users exist with `enable_totp` off | R auth/mod.rs `warn_totp_switch` | auth::tests::enable_totp_off_ignores_the_token | new (R11) |
+| L38 | doc/cservice.sql | The schema check covers `user_sec_history`, `userlog`, `notices` and `users.post_forms` | R store/schema.rs `NEEDED` | store::tests::first_missing_goes_in_order, store::tests::the_schema_check_passes_on_gnuworlds_schema_and_names_what_is_missing | same |
+
+### doCommonAuth and LOGIN (task 5)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L39 | cs:8380-8391 | The user of the client's own account first (LoC) | R auth/common.rs `do_common_auth` | commands::login::tests::a_live_connect_is_logged_in_and_a_burst_bound | same |
+| L40 | cs:8396-8409, 6555-6580 | The multi-login warning to the other sessions, cut at 511 bytes, counted | R auth/common.rs `notice_all_authed`, `cut` | commands::login::tests::a_second_session_warns_the_first | same (R20) |
+| L41 | cs:8411-8433 | `users_lastseen` made and set with the real mask and IP | R store/users.rs `login_lastseen` | commands::login::tests::a_login_as_gnuworld | same |
+| L42 | cs:8452, 9053-9075 | `user_sec_history` `LOGIN` | R store/users.rs `insert_sec_history` | commands::login::tests::a_login_as_gnuworld | same |
+| L43 | cs:8454-8470 | The success notice (2), the failed attempts (176), the user's count reset | R auth/common.rs `do_common_auth` | commands::login::tests::a_login_as_gnuworld, commands::login::tests::the_failed_attempts_are_told_and_reset | same |
+| L44 | cs:8472-8499 | The other sessions (180-182) | R auth/common.rs `list_other_sessions` | commands::login::tests::a_second_session_warns_the_first | same |
+| L45 | cs:8501-8523 | The admin relay line by level, or the greeting (9998) | R auth/common.rs `do_common_auth` | commands::login::tests::admins_are_relayed_by_level, commands::login::tests::a_login_as_gnuworld | same (R28) |
+| L46 | cs:8532-8534; src/server.cc 2583-2604 | The account: name, `users.id`, `makeAccountFlags`; not for LoC | R auth/common.rs `set_account` | commands::login::tests::a_login_as_gnuworld, commands::login::tests::a_live_connect_is_logged_in_and_a_burst_bound | same (R6); a refusal unbinds: deviation (R5) |
+| L47 | cs:8537-8539 | AUTOHIDE's `+x` | - | - | later (R21) |
+| L48 | cs:8545-8549 | The global suspension notice (reachable by a live connect only), then nothing more | R auth/common.rs `SUSPENDED_NOTICE` | commands::login::tests::a_suspended_user_is_told_and_nothing_more | same |
+| L49 | cs:8554-8561 | Bans on the client's channels | hook | - | later (phase 8) |
+| L50 | cs:8563-8685 | Auto-op, auto-voice, auto-invite | hook | - | later (phase 5) |
+| L51 | cs:8691-8765 | Supporter notices | hook | - | later (phase 12) |
+| L52 | cs:8791-8815 | The saved notices, oldest first, then deleted | R store/users.rs `notices`, `delete_notices` | commands::login::tests::a_login_as_gnuworld | fixed (R17: sent as written) |
+| L53 | LOGINCommand.cc 40-77 | LOGIN: usage, "already authenticated as" (1) failing, the chain | R commands/login.rs `login` | commands::login::tests::a_logged_in_client_is_told_as_whom, commands::login::tests::a_login_as_gnuworld | same |
+| L54 | - | LOGIN from a session with an account, or as a name the mesh refuses: AUTH_ERROR, nothing counted | R commands/login.rs `mesh_account_ok`, `auth_error` | commands::login::tests::accounts_the_network_will_not_take | deviation (R5) |
+| L55 | cs:4446-4473 | A live `+r` connect runs `doCommonAuth` (phase 2's A2); a burst binds silently | R accounts.rs `on_user_connected`, `is_live_connect` | commands::login::tests::a_live_connect_is_logged_in_and_a_burst_bound | same (R3) |
+| L56 | sqlUser.cc 149-174; cs:8432 | `F_LOGGEDIN` never written | R store/users.rs (column-wise writes) | commands::login::tests::a_login_as_gnuworld, auth::tests::totp_tokens | fixed (R7) |
+
+### NEWPASS, SUSPENDME, HELLO (task 6)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| L57 | NEWPASSCommand.cc 51-83 | Usage, not logged in, the name or nick (82), over 50 or under 6 bytes | R commands/account.rs `newpass` | commands::account::tests::newpass_refusals | same |
+| L58 | NEWPASSCommand.cc 87-156 | New stored password and SCRAM record, `last_updated_by`, 83, `NEWPASS` history; flags untouched | R commands/account.rs `newpass`; store/users.rs `set_password` | commands::account::tests::newpass_changes_the_password | same; the database first: fixed (R15) |
+| L59 | SUSPENDMECommand.cc 36-64 | Usage, not logged in, and one text for every refusal | R commands/account.rs `suspendme` | commands::account::tests::suspendme_refusals | same (R23) |
+| L60 | SUSPENDMECommand.cc 66-79 | GLOBAL_SUSPEND written, flags to every session, notice, `userlog` (1), relay line, history; fails | R commands/account.rs `suspendme`; store/users.rs `set_flags`, `insert_userlog` | commands::account::tests::suspendme_suspends_and_pushes_the_flags | same; a failed write: deviation (R16) |
+| L61 | HELLOCommand.cc 20-145; cs:264 | Only with `allow_hello`; the checks in order | R commands/account.rs `hello`, `email_ok`; store/users.rs `email_used` | commands::account::tests::hello_needs_its_switch, commands::account::tests::hello_refusals | same; the e-mail check: fixed (R12) |
+| L62 | HELLOCommand.cc 147-186; sqlUser.cc 328-350; cs:6979-6981 | The account, its generated password, the three notices, the IP blocked for `hello_block_period` | R commands/account.rs `hello`; store/users.rs `insert_user` | commands::account::tests::hello_makes_an_account, commands::account::tests::generated_passwords_always_log_in | fixed (R12, R13, R14); the block list pruned (R18) |
+
+### Notes
+
+- GNUWorld code that is not ported because nothing uses it: `AUTH_FAILED` is a result no check gives (kept as
+  `AuthResult::Failed` with its text, unreachable); `hasFP` (cs:1702-1712) is not in the login chain (CERT and SET use
+  it, phases 10 and 7; its `COUNT(*)` always gives one row); the
+  commented-out `setFailedLogins(0)`/`setLastFailedLoginTS(0)` inside the alert block (cs:8466-8467; the reset after
+  it is ported); the commented-out `setSupporterNoticedStatus(chanId)` (phase 12); `USE_NOTES`' notes count (D7); the
+  commented-out `elog` of NEWPASS's password (NEWPASSCommand.cc 133-134).
+- `F_LOGGEDIN` is not kept in memory either (GNUWorld sets it at cs:8433 and clears it at 4426; only `commit` writes it out).
+- Phase 2's A2 (`doCommonAuth` of a live `+r` connect, later) is L55.
+
+Status tally (L1-L62; 62 rows): new 2 (L1, L37), same 46 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L31, L32, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L59, L60, L61), fixed 6 (L5, L7, L29, L52, L56, L62), deviation 4 (L13, L20, L23, L54), later 4 (L47, L49, L50, L51). Untested: L47, L49, L50, L51 (nothing ported).

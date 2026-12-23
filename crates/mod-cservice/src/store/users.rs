@@ -183,3 +183,47 @@ pub async fn delete_notices(pool: &PgPool, user_id: i32) -> Result<(), sqlx::Err
         .await?;
     Ok(())
 }
+
+/// Whether an existing user has `email`, compared lower case on both sides (HELLOCommand.cc 137-145; GNUWorld
+/// lowers only the column, R12).
+pub async fn email_used(pool: &PgPool, email: &str) -> Result<bool, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar::<_, i32>("SELECT id FROM users WHERE lower(email) = lower($1) LIMIT 1")
+            .bind(email)
+            .fetch_optional(pool)
+            .await?
+            .is_some(),
+    )
+}
+
+/// The columns of a user HELLO makes (`sqlUser::Insert`, sqlUser.cc 328-350).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewUser<'a> {
+    /// `user_name`.
+    pub user_name: &'a str,
+    /// `password`, the stored form.
+    pub password: &'a str,
+    /// `last_updated_by`.
+    pub last_updated_by: &'a str,
+    /// `email`.
+    pub email: &'a str,
+    /// `scram_record`.
+    pub scram_record: &'a str,
+}
+
+/// `sqlUser::Insert` (sqlUser.cc 328-350): `language_id` 1, `flags` 0, `last_updated` and `signup_ts` now,
+/// `post_forms` five days from now; the new row's id.
+pub async fn insert_user(pool: &PgPool, user: &NewUser<'_>) -> Result<i32, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "INSERT INTO users (user_name, password, language_id, flags, last_updated_by, last_updated, post_forms, \
+         signup_ts, email, scram_record) VALUES ($1, $2, 1, 0, $3, {NOW}, ({NOW} + {}), {NOW}, $4, $5) RETURNING id",
+        crate::commands::account::POST_FORMS_AFTER
+    ))
+    .bind(user.user_name)
+    .bind(user.password)
+    .bind(user.last_updated_by)
+    .bind(user.email)
+    .bind(user.scram_record)
+    .fetch_one(pool)
+    .await
+}

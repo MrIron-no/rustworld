@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{info, login};
+use crate::commands::{account, info, login};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -205,11 +205,23 @@ pub static COMMANDS: &[CommandInfo] = &[
     ),
     c("UNBAN", "<#channel> <nicks | *!*user@*.host>", 5, 8),
     c("LBANLIST", "<#channel> <banmask>", 5, 8),
-    c("NEWPASS", "<new passphrase>", 8, 3),
+    landed(
+        "NEWPASS",
+        "<new passphrase>",
+        8,
+        3,
+        async_handler!(account::newpass),
+    ),
     c("JOIN", "<#channel>", 8, 5),
     c("PART", "<#channel>", 8, 5),
     c("CLEARMODE", "<#channel>", 4, 5),
-    c("SUSPENDME", "<password>", 15, 3),
+    landed(
+        "SUSPENDME",
+        "<password>",
+        15,
+        3,
+        async_handler!(account::suspendme),
+    ),
     c("MODE", "<#channel> <modes> [arguments]", 4, 5),
     c(
         "WHITELIST",
@@ -238,7 +250,13 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("STATS", "", 8, 10),
     c("ADDCOMMENT", "<username> <comment>", 10, 10),
     c("SHUTDOWN", "[reason]", 10, 10),
-    c("HELLO", "<username> <email> <email>", 10, 3),
+    landed(
+        "HELLO",
+        "<username> <email> <email>",
+        10,
+        3,
+        async_handler!(account::hello),
+    ),
 ];
 
 /// The commands registered with `config`: [`COMMANDS`], HELLO only with `allow_hello`.

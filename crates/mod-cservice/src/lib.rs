@@ -6,6 +6,9 @@
 //! Phase 2 (specs/2026-12-24-mod-cservice-phase-2.md): the full cache of GNUWorld's tables ([`cache`]), kept current
 //! by notify triggers and a reconcile ([`store::notify`], [`sync`]), with the web relay, and network sessions bound to
 //! their users with their account flags ([`accounts`]).
+//! Phase 3 (specs/2026-12-24-mod-cservice-phase-3.md): GNUWorld's login chain ([`auth`]: passwords, SCRAM records,
+//! TOTP, IP restriction, `authenticateUser`, `processAuthentication`, `doCommonAuth`), the admin level ([`access`]) and
+//! the commands LOGIN, NEWPASS, SUSPENDME and HELLO ([`commands`]).
 //!
 //! # Database
 //!
@@ -70,7 +73,8 @@ pub const SCOPE_NOTES: [(Scope, &str); 3] = [
     ),
     (
         Scope::AccountSet,
-        "the account flags of logged-in clients, from their users' flags (GNUWorld's sendAccountFlags)",
+        "the account of a client at LOGIN and the account flags of logged-in clients (GNUWorld's UserLogin and \
+         sendAccountFlags)",
     ),
 ];
 
@@ -126,6 +130,8 @@ pub struct Cservice {
     login_anchor: i64,
     /// The local time of the load, unix milliseconds (R3's live connects come after it).
     loaded_ms: u64,
+    /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
+    hello_blocks: std::collections::BTreeMap<String, i64>,
 }
 
 impl Cservice {
@@ -143,6 +149,7 @@ impl Cservice {
             star_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
             loaded_ms: 0,
+            hello_blocks: std::collections::BTreeMap::new(),
         }
     }
 

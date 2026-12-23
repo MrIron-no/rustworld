@@ -1,24 +1,24 @@
 //! `doCommonAuth` (cservice.cc 8379-8817): what a successful login does, in GNUWorld's order.
 //!
-//! 1. Every session already bound to the user gets the multi-login warning (8396-8408, `noticeAllAuthedClients`
+//! 1. Every session already bound to the user gets the multi-login warning (8396-8409, `noticeAllAuthedClients`
 //!    6555-6580: cut at 511 bytes, counted towards its output flood).
 //! 2. `users_lastseen`: a row made when there is none, then the last seen time, real `nick!ident@host` and numeric IP
-//!    (8411-8432).
-//! 3. The session is bound (8434-8449); `F_LOGGEDIN` is not kept (R7).
+//!    (8411-8433).
+//! 3. The session is bound (8435-8449); `F_LOGGEDIN` is not kept (R7).
 //! 4. `user_sec_history` gets a `LOGIN` row (8452).
 //! 5. "AUTHENTICATION SUCCESSFUL as %s" (response 2) in the user's language (8454-8455).
 //! 6. With `ALERT_FAILED_LOGINS` 1, the failed attempts since the last login (176); the user's count reset
 //!    (8458-8470).
 //! 7. For a second session, the list of the others (180-182, 8472-8501).
 //! 8. An admin's relay line (`logAdminMessage` below 900, `logPrivAdminMessage` from 900 with GNUWorld's stray `)`),
-//!    or the greeting (9998) for anyone else (8503-8526).
+//!    or the greeting (9998) for anyone else (8501-8523).
 //! 9. The network account (`AccountSet`: the user's name, `users.id` and `makeAccountFlags`, R6), unless the client
-//!    came with an account (`LoC`, 8535-8537). A refused account unbinds the session and stops here (R5).
-//! 10. AUTOHIDE's `+x` (8540-8542) is not done: it needs scope `user.opmode` (ledger, later).
-//! 11. A globally suspended user is told and nothing more is done (8548-8552; reachable only by a live `+r` connect).
-//! 12. Bans on the client's channels (8557-8564, phase 8), auto-op, auto-voice and auto-invite (8566-8687, phase 5)
-//!     and the supporter notices (8693-8763, phase 12) are later phases' hooks.
-//! 13. The saved notices, oldest first, each as a notice, then deleted (8792-8815).
+//!    came with an account (`LoC`, 8532-8534). A refused account unbinds the session and stops here (R5).
+//! 10. AUTOHIDE's `+x` (8537-8539) is not done: it needs scope `user.opmode` (ledger, later).
+//! 11. A globally suspended user is told and nothing more is done (8545-8549; reachable only by a live `+r` connect).
+//! 12. Bans on the client's channels (8554-8561, phase 8), auto-op, auto-voice and auto-invite (8563-8685, phase 5)
+//!     and the supporter notices (8691-8765, phase 12) are later phases' hooks.
+//! 13. The saved notices, oldest first, each as a notice, then deleted (8791-8815).
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Outcome, SessionId, State};
@@ -46,7 +46,7 @@ pub const GREETING: i32 = 9998;
 /// The room of `noticeAllAuthedClients`' buffer (cservice.cc 6562: `char buffer[512]`, one byte for the NUL).
 pub const NOTICE_ALL_ROOM: usize = 511;
 
-/// The notice to a globally suspended user at login (cservice.cc 8549-8550).
+/// The notice to a globally suspended user at login (cservice.cc 8546-8547).
 pub const SUSPENDED_NOTICE: &str = "..however your account has been suspended by a CService administrator. You will \
                                     be unable to use any channel access you may have.";
 
@@ -246,7 +246,7 @@ impl Cservice {
         true
     }
 
-    /// Step 7 (cservice.cc 8472-8501): the other sessions of `user`, to `session`.
+    /// Step 7 (cservice.cc 8472-8499): the other sessions of `user`, to `session`.
     fn list_other_sessions(
         &mut self,
         ctx: &Ctx,
@@ -295,7 +295,7 @@ impl Cservice {
         self.notice(ctx, session, &note);
     }
 
-    /// Step 9 (cservice.cc 8535-8537; `UserLogin`, src/server.cc 2583-2604): the network account of `session`, the
+    /// Step 9 (cservice.cc 8532-8534; `UserLogin`, src/server.cc 2583-2604): the network account of `session`, the
     /// user's name, `users.id` and `makeAccountFlags` (R6), sent and its outcome awaited. A refusal unbinds the
     /// session with a warning and returns `false` (R5); no answer in time is logged and the binding kept.
     async fn set_account(&mut self, ctx: &Ctx, session: SessionId, user: &User) -> bool {

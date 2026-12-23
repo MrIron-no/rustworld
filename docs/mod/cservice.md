@@ -10,12 +10,18 @@ its status, in [`specs/cservice-deviations.md`](../../specs/cservice-deviations.
 SHOWCOMMANDS (the level-0 view) and SHOWIGNORE. Every other command is answered as GNUWorld answers an unknown command
 (not at all) until its phase lands.
 
-**Phase 2** (this state): X holds every row of GNUWorld's users, registered channels, levels, bans, fingerprints, IP
+**Phase 2**: X holds every row of GNUWorld's users, registered channels, levels, bans, fingerprints, IP
 restrictions, noreg, whitelist and G-line tables in memory, sees each insert, update and delete by anyone (the web,
 cservice-api, psql, GNUWorld) within a second through triggers and LISTEN, or at the latest at the 10-minute reconcile
 ([The cache and its sync](#the-cache-and-its-sync)); relays the web notices; binds each network client logged in to an
-account to the user of that name and pushes its account flags ([Accounts](#accounts)). Commands still treat every
-client as not logged in, in English: the commands that read the cache land in phases 3 and 4.
+account to the user of that name and pushes its account flags ([Accounts](#accounts)).
+
+**Phase 3** (this state): LOGIN, NEWPASS, SUSPENDME and (switched on) HELLO, with GNUWorld's whole login chain: the
+login delay, the failed-login caps and alerts, global suspension, CERTONLY, TOTP (switched on), IP restrictions,
+MAXLOGINS, the lazily written SCRAM record, `users_lastseen`, `user_sec_history`, the multi-login warnings, the admin
+relay lines, the saved notices and the network account ([Logins](#logins)). Commands from a logged-in client are
+answered in its user's language, and admins (a level on `*`) are exempt from the flood limits. What a login does to
+channels (bans, auto-op, auto-voice, auto-invite) lands with phases 5 and 8.
 
 ## Setup
 
@@ -91,8 +97,8 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 ### Switches
 
 GNUWorld's build switches that the port keeps are keys, off by default as in GNUWorld's build: `enable_totp` (TOTP),
-`allow_hello` (HELLO), `allow_set_maxlogins` (SET MAXLOGINS) and `allow_set_totp` (SET TOTP). In phase 1 none of
-their features has landed yet.
+`allow_hello` (HELLO), `allow_set_maxlogins` (SET MAXLOGINS) and `allow_set_totp` (SET TOTP). `enable_totp` and
+`allow_hello` work from phase 3 ([Logins](#logins)); SET lands in phase 7.
 
 ### Keys not taken
 
@@ -113,6 +119,10 @@ the text.
 | `HELP [command]` | The help of the topic (HELP without one) from the `help` table, a SET option also without SET; else `There is no help available for that topic.` |
 | `SHOWCOMMANDS [#channel]` | The level-0 commands; to an IRC operator also the (empty) operators' line. The per-channel view needs logins (phase 4) |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
+| `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); `=nick` logs in as the user that nick is logged in as |
+| `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password and no notice to the other sessions, as GNUWorld |
+| `SUSPENDME <password>` | With the right password and at least one other session logged in to the account, suspends the account globally (its sessions stay logged in, their account flags show the suspension); every refusal is `Self-suspension failed.` |
+| `HELLO <user> <email> <email>` | With `allow_hello` only: a new account (2 to 12 letters and digits, an e-mail address not in use) with a generated password, told in a notice; one account per IP address (an IPv6 one by its /64) per `hello_block_period`, kept in memory |
 
 LOGIN, NEWPASS and SUSPENDME sent to plain `X` (not `X@<server>`) are answered
 `To use LOGIN, you must /msg X@<server>`. An empty line is answered `Incomplete command`. MOTD is not ported. CTCPs get
@@ -128,8 +138,10 @@ five times that, or above `output_flood` bytes, is told so (`Flood me will you? 
 anymore.` and GNUWorld's two others) and ignored: its ban mask (`*!ident@host`, `*!~*@host` for an unverified ident) is
 added to the ignore list for an hour, lifted by the expiry timer after that, and nothing from the client or from any
 client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. With `FLOOD_MESSAGES` 1 in the `variables`
-table, `relay_channel` gets `[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`. Admins are exempt once access levels
-land (phase 4).
+table, `relay_channel` gets `[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`; for LOGIN, NEWPASS and SUSPENDME
+the line names the command word only (GNUWorld's second word would be the password). A client logged in to an
+admin (a level above 0 on `*`, not suspended there, not NOADMIN, ALUMNI or globally suspended) is exempt from the
+points and output limits, not from the IP rule, as GNUWorld.
 
 A client is named as ircu shows it, as GNUWorld's `getNickUserHost()`: a client with `+x` and an account by its hidden
 host (`<account>.<hidden_host suffix of the network config>`), never its real host, in its ignore mask, SHOWIGNORE, the
@@ -209,6 +221,50 @@ next load. A DBA can install the same objects with
 removes the triggers and the schema, leaving GNUWorld's tables as they were (do it with X stopped, or X installs them
 again at its next load).
 
+## Logins
+
+`/msg X@<server> LOGIN <user> <password> [token]` runs GNUWorld's `authenticateUser` and `processAuthentication`. In
+GNUWorld's order: logins are refused for `login_delay` (360 s) after the module loads and after every network resync
+when `USE_LOGIN_DELAY` is 1 (GNUWorld counts from its uplink's link); a client with `MAX_FAILED_LOGINS` (20) failures
+is refused; the user must exist and not be globally suspended; a CERTONLY user is refused (see below); with
+`enable_totp` on, a TOTP user's last word is the token; the IP restriction check; the password; the SCRAM record
+written when the user has none; the token (RFC 6238, 30 s steps, one step either side); MAXLOGINS (with
+`LOGINS_FROM_SAME_IP` and `LOGINS_FROM_SAME_IP_AND_IDENT`). Each failure is GNUWorld's text, in English; all but the
+login delay and an internal error count for the client and the user. When a user's failures pass `FAILED_LOGINS` (50)
+the privileged relay channel is told, at most once per `FAILED_LOGINS_RATE` (900 s), with a check digit of the
+attempt; a failed IP restriction check is told to `relay_channel` every time.
+
+A successful login warns the user's other sessions, records `users_lastseen` and a `LOGIN` row of `user_sec_history`,
+answers `AUTHENTICATION SUCCESSFUL as <user>` in the user's language, tells the failed attempts since the last login
+(`ALERT_FAILED_LOGINS` 1), lists the other sessions, relays an admin's login (`relay_channel` below level 900,
+`priv_relay_channel` from 900) or sends the greeting, sets the network account (the user's name, its `users.id` and
+its account flags), and sends the user's saved notices (`notices`), deleting them.
+
+**Accounts the network will not take**: a session never changes its network account, and the mesh takes account names
+of 1 to 12 letters, digits and `` -_.[]\`^{}| `` only. LOGIN from a session that has an account already, or as a user
+whose name is outside that, is answered `AUTHENTICATION FAILED as <user> due to an error. Please contact a CService
+representative` and counts nothing. Should the network still refuse the account, the session is not logged in and a
+warning is logged.
+
+**No fingerprints**: the mesh does not carry TLS fingerprints, so LOGIN never knows one. A CERTONLY user cannot log in
+by LOGIN (`Password login disabled and fingerprint mismatch`), and the passwordless `LOGIN <user> [token]` of a client
+with a registered fingerprint is not possible. SASL EXTERNAL (phase 11) will use fingerprints.
+
+**TOTP**: with `enable_totp` off (the default, as GNUWorld's example), a TOTP user logs in with its password alone, and
+X logs one warning at load naming how many such users there are. A TOTP user without a key, or with one that is not
+base32, gets the internal error text.
+
+**IP restrictions**: a user is checked against its `ip_restrict` rows of type 1 when it is an admin (any level above 0
+on `*`), has TOTP_REQ_IPR, or has such a row; a TOTP user without TOTP_REQ_IPR is not checked. The rows that have
+not expired are tried, then the permanent ones (`expiry` 0); a value is an address or a CIDR block, IPv4 also matching
+the IPv4-mapped address. An admin with no row at all is refused (GNUWorld's `IPR_DEFAULT_REJECT`); a user whose only
+rows have expired passes, as GNUWorld. A match sets `last_used` on the user's rows of that value. A logged-in client
+that has not passed a check is checked before each command but LOGIN, and refused `Insufficient access for this
+command. (IPR)`.
+
+X writes only the columns a command changes (GNUWorld writes the whole `users` row back, and with it the obsolete
+logged-in flag 0x02, which cservice-api reads as a channel limit tier).
+
 ## Accounts
 
 A network client logged in to an account is **bound** to the user whose `user_name` is the account's name (without
@@ -216,7 +272,9 @@ ASCII case): every client with an account when X loads and after a network resyn
 account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
 is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
 after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
-name are bound to whoever holds the name now. Binding is all phase 2 does: the login side (notices, `user_sec_history`, ban checks) is phase 3's.
+name are bound to whoever holds the name now. A client that connects with an account after X has loaded (a live
+connect, not one of a network burst) is logged in as by LOGIN, without setting the account it already has: its
+other sessions are warned, the notices sent and the rows written. The others are bound silently.
 
 **Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,
 global suspension 0x004, fraud 0x008, certificate only 0x010, certificate disables TOTP 0x020, web disables TOTP
@@ -238,7 +296,7 @@ when it is missing) set to now, as GNUWorld's cache timer does, so an account in
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "account.set",    # cservice: the account flags of logged-in clients, from their users' flags (GNUWorld's sendAccountFlags)
+    "account.set",    # cservice: the account of a client at LOGIN and the account flags of logged-in clients (GNUWorld's UserLogin and sendAccountFlags)
     "pseudo",         # cservice: its pseudo-user X: the command replies and CTCP answers
     "server.notice",  # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
 ]
@@ -250,8 +308,9 @@ umodes = "idk"        # cservice: +idk on its pseudo-user
 ```
 
 `pseudo` is X itself; `server.notice` carries the flood warnings and the web notices to `relay_channel`, as
-GNUWorld's `logAdminMessage` sends them; `account.set` pushes the account flags of logged-in clients when their users'
-flags change, as GNUWorld's `sendAccountFlags`.
+GNUWorld's `logAdminMessage` sends them, and the login relay lines; `account.set` sets the account of a client that
+logs in (GNUWorld's `AC`) and pushes the account flags of logged-in clients when their users' flags change, as
+GNUWorld's `sendAccountFlags`.
 
 ## Differences from GNUWorld
 
@@ -268,3 +327,11 @@ removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers
 notifications reloaded in 200 ms batches; web notices relayed on insert rather than every 10 s, deleted by id; the
 fingerprints always reloaded; `cache_interval` with a narrower meaning; account flags also sent when an account is set
 after connecting; clients bound at load and resync, and bound again when their user appears or is renamed.
+
+Phase 3's are in the deviations file's phase 3 section: the login delay counted from the load and every resync; no
+fingerprint for LOGIN; LOGIN refused for a session that has an account or a name the mesh will not take; the flood
+relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
+stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; AUTOHIDE's
+`+x` at login not done yet. Kept as GNUWorld, to ask: expired-only IP restrictions pass; SUSPENDME's single text and
+two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
+failure; the client's failure count never reset by a success; the stray `)` of the privileged login line.
