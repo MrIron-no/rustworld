@@ -128,14 +128,23 @@ pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
     gnuworld_database_in(test, Encoding::Utf8).await
 }
 
+/// Where the differential login stage's generated block starts in `seed.sql`.
+const LOGIN_SEED: &[u8] = b"-- BEGIN login seed";
+
 /// [`gnuworld_database`] plus GNUWorld's `cservice.addme.sql` (the channels `*` and `#coder-com`, the user Admin) and
-/// the differential run's seed (`tools/cservice-diff/seed.sql`: alice, bob, carol, `#cs-a`, `#cs-b` and their levels).
+/// the differential run's seed (`tools/cservice-diff/seed.sql`: alice, bob, carol, `#cs-a`, `#cs-b` and their levels),
+/// up to its generated login block (`-- BEGIN login seed`, the differential login stage's users and lowered limits,
+/// which the unit tests do not use).
 pub(crate) async fn seeded_database(test: &str) -> Option<TestDb> {
     let addme = sql_dir().join("cservice.addme.sql");
     let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/cservice-diff/seed.sql");
     let (Ok(addme), Ok(seed)) = (std::fs::read(&addme), std::fs::read(&seed)) else {
         eprintln!("skipping {test}: cservice.addme.sql or seed.sql not readable");
         return None;
+    };
+    let seed = match seed.windows(LOGIN_SEED.len()).position(|w| w == LOGIN_SEED) {
+        Some(at) => seed[..at].to_vec(),
+        None => seed,
     };
     let db = gnuworld_database(test).await?;
     let mut conn = db.pool.acquire().await.unwrap();
