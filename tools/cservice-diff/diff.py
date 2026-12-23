@@ -330,15 +330,29 @@ def build_cases():
     ]
     chunked("login-plain", login, 5)
 
-    # Commands of later phases (P5) and MOTD (D19): X answers, X2 does not.
-    later = [
-        Step("MOTD", tags=["D19", "P5"], group="later-phase"),
-        Step("ACCESS #cs-a", tags=["P5"], group="later-phase"),
-        Step("VERIFY alice", tags=["P5"], group="later-phase"),
-        Step("INFO #cs-a", tags=["P5"], group="later-phase"),
-        Step("STATUS #cs-a", tags=["P5"], group="later-phase"),
+    # MOTD (D19, never ported): X answers, X2 does not.
+    chunked("later-phase", [Step("MOTD", tags=["D19", "P5"], group="later-phase")], 5)
+
+    # The phase 4 commands without a login (phase 1 to 3 answered them as unknown commands, P5): the not-logged-in
+    # answers, the usage texts and the unregistered-channel answers. The logged-in cases are the read stage's.
+    p4 = [
+        Step("ACCESS #cs-a", group="phase4-plain"),
+        Step("ACCESS #cs-a *", group="phase4-plain"),
+        Step("VERIFY alice", group="phase4-plain"),
+        Step("VERIFY", group="phase4-plain"),
+        Step("INFO #cs-a", group="phase4-plain"),
+        Step("INFO alice", group="phase4-plain"),
+        Step("CHANINFO #cs-a", group="phase4-plain"),
+        Step("CHANINFO", group="phase4-plain"),
+        Step("STATUS #cs-a", group="phase4-plain"),
+        Step("STATUS", group="phase4-plain"),
+        Step("ISREG #cs-a", group="phase4-plain"),
+        Step("ISREG #nosuchchannel", group="phase4-plain"),
+        Step("ISREG", group="phase4-plain"),
+        Step("FORCE #cs-a", group="phase4-plain"),
+        Step("UNFORCE #cs-a", group="phase4-plain"),
     ]
-    chunked("later-phase", later, 5)
+    chunked("phase4-plain", p4, 5)
 
     # CTCP: PING, ECHO, VERSION, TIME and the others, an unknown one, an empty one (5 points each).
     ctcp = [
@@ -1294,6 +1308,10 @@ class LoginStage:
             for l in (rw if isinstance(rw, list) else [rw]):
                 print(f"      X2: {l}")
 
+    def target(self, side, text):
+        """Where a line goes: LOGIN, NEWPASS and SUSPENDME need nick@server (the read stage overrides this)."""
+        return TARGET[side.svc]
+
     # -- one step on one side --------------------------------------------------------------------------------------
 
     def replies(self, side, marks):
@@ -1314,13 +1332,15 @@ class LoginStage:
             side.clients[label].quit()
             time.sleep(1.5)
             return f"{n}. {label}: quits", [], None
+        if text == "!connect":  # the client only connects (an unregistered or IRC operator client)
+            return f"{n}. {label}: connects", [], None
         marks = {l: c.mark() for l, c in side.clients.items()}
         t0 = time.time()
         t = text
         for lab in re.findall(r"<<(\w+)>>", t):
             t = t.replace(f"<<{lab}>>", side.clients[lab].nick if lab in side.clients else "nobodyhere")
         t = re.sub(r"<<TOTP:(\w+)>>", lambda m: totp_now(m.group(1)), t)
-        side.clients[label].send(f"PRIVMSG {TARGET[side.svc]} :{t}")
+        side.clients[label].send(f"PRIVMSG {self.target(side, t)} :{t}")
         time.sleep(self.args.min_wait)
         while time.time() < t0 + self.args.max_wait:
             newest = max([t0 + self.args.min_wait] + [ts for lab, c in side.clients.items() for ts, _ in c.since(marks.get(lab, 0))])
@@ -1537,18 +1557,21 @@ def main():
                    help="the run's accounts.txt (the passwords of alice, bob and carol for X's LOGIN; read only)")
     p.add_argument("--login", action="store_true", help="after the other stages, run the phase 3 login stage (README.md)")
     p.add_argument("--login-only", action="store_true", help="run only the phase 3 login stage")
+    p.add_argument("--read", action="store_true", help="after the other stages, run the phase 4 read stage (README.md)")
+    p.add_argument("--read-only", action="store_true", help="run only the phase 4 read stage")
     p.add_argument("--extras", action="store_true", help="with the login stage: run the X2-only scenarios (login delay, TOTP on; README.md)")
     p.add_argument("--json", help="write the results to this file")
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    if not args.sync_only and not args.login_only:
+    only_stage = args.sync_only or args.login_only or args.read_only
+    if not only_stage:
         r.run_cases(args.only)
-    if not args.no_flood and not args.only and not args.sync_only and not args.login_only:
+    if not args.no_flood and not args.only and not only_stage:
         r.flood_case("HELP")
         r.flood_case("SHOWIGNORE", 14)  # 3 points a line
         r.flood_case("HELP LOGIN", 12)  # a two-word command (the flood relay line names both words)
-    bad = r.summary() if not (args.sync_only or args.login_only) else 0
+    bad = r.summary() if not only_stage else 0
     if args.sync or args.sync_only:
         if not args.rw_log:
             sys.exit("--rw-log is needed by the sync stage")
@@ -1569,6 +1592,11 @@ def main():
         ls = LoginStage(args, r)
         bad += ls.run()
         r.results += ls.results
+    if args.read or args.read_only:
+        import readstage
+        rs = readstage.ReadStage(args, r)
+        bad += rs.run()
+        r.results += rs.results
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(r.results, fh, indent=1)

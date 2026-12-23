@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Helpers for the phase 3 login stage of the differential run, and the generator of its seed rows.
 
+The block also holds the phase 4 read stage's rows (users `rd_*`, channels `#rd-*`, their levels, lastseen rows, userlog
+and channellog rows; `READ_*` below); the unit tests' `seeded_database` stops before the block and does not load them.
+
 Python 3 standard library only. `python3 -I tools/cservice-diff/seedgen.py` prints the SQL block that sits at the end
 of `seed.sql` (between the `-- BEGIN login seed` and `-- END login seed` markers); `--check` compares it with the
 block in `seed.sql`. The helpers are also imported by `diff.py`:
@@ -101,6 +104,113 @@ USERS = {
     "lg_cs": {},                                           # the user name's case
     "lg_toolongname1": {},                                 # 15 characters: the mesh refuses an account this long (R5)
 }
+# Phase 4 read stage. `lastseen`: (days ago, hostmask, ip) for a users_lastseen row (a user without it has none);
+# `level` is the access on `*` (admins get the ALLOW IP restriction so they can log in).
+HM = "{n}!{n}@rd-{n}.example.test"
+READ_USERS = {
+    "rd_a1": {"level": 1, "ipr": [(ALLOW, None)], "lastseen": (1, "", "")},
+    "rd_a500": {"level": 500, "ipr": [(ALLOW, None)], "lastseen": (2, "", "")},
+    "rd_a800": {"level": 800, "ipr": [(ALLOW, None)], "lastseen": (3, "", "")},
+    "rd_a950": {"level": 950, "ipr": [(ALLOW, None)], "lastseen": (4, "", "")},
+    "rd_u0": {"lastseen": (5, "rdu0!rdident@rd-u0.example.test", "198.51.100.7")},     # plain, no access anywhere
+    "rd_own": {"lastseen": (6, "rdown!own@rd-own.example.test", "198.51.100.8")},
+    "rd_mgr": {"lastseen": (7, "rdmgr!mgr@rd-mgr.example.test", "198.51.100.9")},
+    "rd_op": {"lastseen": (8, "rdop!op@rd-op.example.test", "198.51.100.10")},
+    "rd_vo": {"lastseen": (9, "rdvo!vo@rd-vo.example.test", "198.51.100.11")},
+    "rd_inv": {"flags": 0x04, "lastseen": (10, "rdinv!inv@rd-inv.example.test", "198.51.100.12")},
+    "rd_fraud": {"flags": FRAUD, "lastseen": (11, "rdfraud!fr@rd-fraud.example.test", "198.51.100.13")},
+    "rd_cmt": {"lastseen": (12, "rdcmt!cmt@rd-cmt.example.test", "198.51.100.14")},
+    "rd_nols": {},                                                                       # no users_lastseen row
+    "rd_susp": {"lastseen": (13, "rdsusp!susp@rd-susp.example.test", "198.51.100.15")},  # a suspended level
+    "rd_gsusp": {"flags": GLOBAL_SUSPEND, "lastseen": (14, "rdgsusp!gs@rd-gsusp.example.test", "198.51.100.16")},
+    "rd_ai": {"lastseen": (15, "rdai!ai@rd-ai.example.test", "198.51.100.17")},          # AUTOINVITE
+    "rd_unsusp": {"lastseen": (16, "rdunsusp!us@rd-unsusp.example.test", "198.51.100.18")},   # was unsuspended
+    "rd_web": {"flags": GLOBAL_SUSPEND, "lastseen": (17, "rdweb!web@rd-web.example.test", "198.51.100.19")},  # [Web] suspension
+    "rd_oper": {"flags": 0x100, "lastseen": (18, "rdoper!op@rd-oper.example.test", "198.51.100.20")},   # F_OPER
+    "rd_noadm": {"level": 600, "flags": NOADMIN, "ipr": [(ALLOW, None)], "lastseen": (19, "", "")},
+    "rd_alumni": {"level": 600, "flags": ALUMNI, "ipr": [(ALLOW, None)], "lastseen": (19, "", "")},
+    "rd_c100": {"lastseen": (20, "", "")},   # coder channel (#coder-com) levels: the VERIFY bands (S4)
+    "rd_c199": {"lastseen": (20, "", "")},
+    "rd_c200": {"lastseen": (20, "", "")},
+    "rd_c399": {"lastseen": (20, "", "")},
+    "rd_c400": {"lastseen": (20, "", "")},
+    "rd_c498": {"lastseen": (20, "", "")},
+    "rd_c499": {"lastseen": (20, "", "")},
+    "rd_c1000": {"lastseen": (20, "", "")},
+    "rd_sc1": {"lastseen": (21, "rdsc1!sc@rd-sc1.example.test", "198.51.100.31")},   # SHOWCOMMANDS per level (#rd-lv<N>)
+    "rd_sc2": {"lastseen": (21, "rdsc2!sc@rd-sc2.example.test", "198.51.100.32")},
+    "rd_sc3": {"lastseen": (21, "rdsc3!sc@rd-sc3.example.test", "198.51.100.33")},
+}
+USERS.update(READ_USERS)
+SC_LEVELS = {"rd_sc1": [1, 25, 42, 50, 75, 100, 200], "rd_sc2": [400, 450, 500, 600, 750, 800, 900], "rd_sc3": [1000]}
+
+# Channels: name: dict(flags, description, url, keywords, comment, welcome, userflags, extra columns, registered days
+# ago; a purged channel has registered_ts 0). Levels: (channel, user, access, levels.flags, suspension) where the
+# suspension is None or (expires offset in seconds from now, suspend_level, by, reason).
+SUSP = 0x10
+READ_CHANNELS = {
+    "#rd-main": {"flags": 0x10000 | 0x80000 | 0x200000 | 0x01000000 | 0x02000000 | 0x200 | 0x800 | 0x08000000 | 0x00800000,
+                 "description": "Read stage main channel", "url": "http://rd.example.test/main", "keywords": "alpha beta gamma",
+                 "comment": "An administrative comment on the channel", "welcome": "Welcome to #rd-main, read the rules",
+                 "userflags": 1, "no_take": 2, "flood_pro": 5, "limit_offset": 5, "limit_period": 30, "limit_grace": 2,
+                 "limit_max": 50, "limit_joinmax": 4, "limit_joinsecs": 2, "limit_joinperiod": 200, "mass_deop_pro": 4,
+                 "days": 40},
+    "#rd-susp": {"flags": SUSP, "description": "A suspended channel", "days": 20},
+    "#rd-special": {"flags": 0x02 | 0x01, "description": "A special channel", "keywords": "special", "days": 90},
+    "#rd-purged": {"flags": 0, "description": "A purged channel", "days": None},
+    "#rd-flags": {"flags": 0x01 | 0x20 | 0x40 | 0x80 | 0x100 | 0x400 | 0x20000 | 0x00040000 | 0x04000000,
+                  "description": "Channel with the rarer flags", "welcome": "", "userflags": 2, "no_take": 1, "days": 5},
+    "#rd-noforce": {"flags": 0x00400000, "description": "NOFORCE: FORCE needs 1000", "days": 8},
+    "#rd-many": {"flags": 0, "description": "More than fifteen levels", "days": 30},
+    "#rd-15": {"flags": 0, "description": "Exactly fifteen levels", "days": 30},
+}
+FILLERS = ["lg_u0", "lg_a1", "lg_a899", "lg_a900", "lg_a950", "lg_fail", "lg_fail2", "lg_cap", "lg_susp", "lg_eq", "lg_eq2",
+           "lg_again", "lg_cert", "lg_ml1", "lg_ml2", "lg_ml3", "lg_totp", "lg_np1", "lg_np2", "lg_sm1"]
+READ_LEVELS = [
+    ("#rd-main", "rd_own", 500, 1, None), ("#rd-main", "rd_mgr", 450, 0x21, None), ("#rd-main", "rd_op", 200, 1, None),
+    ("#rd-main", "rd_vo", 100, 8, None), ("#rd-main", "rd_inv", 50, 0, None), ("#rd-main", "rd_fraud", 20, 0, None),
+    ("#rd-main", "rd_cmt", 30, 0, None), ("#rd-main", "rd_nols", 40, 0, None),
+    ("#rd-main", "rd_susp", 150, 1, (86400 * 30, 150, "rd_own", "Suspended for the read stage")),
+    ("#rd-main", "rd_unsusp", 120, 0, (-86400, 120, "rd_own", "An expired suspension")),
+    ("#rd-main", "rd_gsusp", 60, 0, None), ("#rd-main", "rd_ai", 75, 0x20, None),
+    ("#rd-main", "rd_u0", 1, 0, None), ("#rd-main", "rd_a800", 100, 8, None),   # a tie with rd_vo at 100
+    ("#rd-main", "rd_c100", 100, 0, None),
+    ("#rd-susp", "rd_own", 500, 0, None), ("#rd-susp", "rd_mgr", 400, 1, None),
+    ("#rd-special", "rd_own", 500, 0, None), ("#rd-special", "rd_op", 100, 1, None),
+    ("#rd-purged", "rd_own", 500, 0, None), ("#rd-purged", "rd_mgr", 300, 1, None),
+    ("#rd-flags", "rd_own", 500, 0, None), ("#rd-flags", "rd_vo", 200, 8, None),
+    # the coder channel #coder-com (loaded by GNUWorld's addme data): the VERIFY bands
+    ("#coder-com", "rd_c100", 100, 0, None), ("#coder-com", "rd_c199", 199, 0, None), ("#coder-com", "rd_c200", 200, 0, None),
+    ("#coder-com", "rd_c399", 399, 0, None), ("#coder-com", "rd_c400", 400, 0, None), ("#coder-com", "rd_c498", 498, 0, None),
+    ("#coder-com", "rd_c499", 499, 0, None), ("#coder-com", "rd_c1000", 1000, 0, None),
+]
+for _u, _lv in SC_LEVELS.items():
+    for _n in _lv:
+        READ_CHANNELS[f"#rd-lv{_n}"] = {"flags": 0, "description": f"SHOWCOMMANDS at {_n}", "days": 10}
+        READ_LEVELS.append((f"#rd-lv{_n}", _u, _n, 0, None))
+# 20 fillers on #rd-many (access 100 + 10 * (i // 2): pairs of equal levels, S11) and 15 on #rd-15
+# (levels equal in pairs at the top, but the 15th and 16th entries differ, so the cut at 15 does not fall inside a tie)
+MANY = [300, 300, 290, 290, 280, 280, 270, 270, 260, 260, 250, 250, 240, 230, 220, 210, 200, 190, 180, 170]
+FIFTEEN = [100, 100, 90, 90, 80, 80, 70, 60, 50, 50, 40, 30, 20, 10, 5]
+READ_LEVELS += [("#rd-many", u, MANY[i], (1 if i % 3 == 0 else 8 if i % 3 == 1 else 0), None) for i, u in enumerate(FILLERS)]
+READ_LEVELS += [("#rd-15", u, FIFTEEN[i], 0, None) for i, u in enumerate(FILLERS[:15])]
+# userlog: (user, event, message, seconds ago); 1 suspension, 2 unsuspension, 5 admin comment
+READ_USERLOG = [
+    ("rd_cmt", 5, "first admin comment", 86400 * 5), ("rd_cmt", 5, "second admin comment", 86400 * 4),
+    ("rd_cmt", 5, "third admin comment (with a ' quote)", 86400 * 3), ("rd_cmt", 5, "fourth admin comment, the oldest shown no more", 86400 * 2),
+    ("rd_gsusp", 1, "Abusing the services", 86400 * 7),
+    ("rd_web", 1, "[Web]: someadmin Spamming from the web form", 86400 * 6),
+    ("rd_unsusp", 2, "[Web]: otheradmin Apologised, restored", 86400 * 8),
+    ("rd_susp", 1, "An old suspension of the user (the user is not suspended now)", 86400 * 30),
+]
+# channellog: (channel, event, message, seconds ago)
+READ_CHANLOG = [
+    ("#rd-susp", 19, "Suspended for abuse of the channel", 86400 * 3),
+    ("#rd-purged", 8, "Purged: the channel was idle for 90 days", 86400 * 15),
+    ("#rd-purged", 8, "Purged again: no manager", 86400 * 2),
+    ("#rd-main", 9, "A comment for the channel log", 86400 * 4),
+]
+
 DEFAULT_PW = "Pw-{name}-1"
 
 
@@ -154,6 +264,48 @@ def sql():
             out.append(
                 "INSERT INTO notices (user_id, message, last_updated) SELECT u.id, "
                 f"{q(text)}, {now} - {100 - i} FROM users u WHERE u.user_name = {q(name)};")
+
+    out.append("")
+    out.append("-- phase 4 read stage: users_lastseen rows (a trigger of the schema makes one for every user: set them, and")
+    out.append("-- delete the rows of the users that are to have none)")
+    for name, u in READ_USERS.items():
+        if "lastseen" in u:
+            days, hm, ip = u["lastseen"]
+            out.append(
+                f"UPDATE users_lastseen SET last_seen = {now} - {days * 86400}, last_hostmask = {q(hm)}, last_ip = {q(ip)}, "
+                f"last_updated = {now} WHERE user_id = (SELECT id FROM users WHERE user_name = {q(name)});")
+        else:
+            out.append(f"DELETE FROM users_lastseen WHERE user_id = (SELECT id FROM users WHERE user_name = {q(name)});")
+    out.append("")
+    out.append("-- phase 4 read stage: channels")
+    for name, c in READ_CHANNELS.items():
+        cols = {"flags": c.get("flags", 0), "description": q(c.get("description", "")), "channel_ts": now,
+                "registered_ts": "0" if c["days"] is None else f"{now} - {c['days'] * 86400}", "last_updated": now}
+        for k in ("url", "keywords", "comment", "welcome"):
+            if k in c:
+                cols[k] = q(c[k])
+        for k in ("userflags", "no_take", "flood_pro", "limit_offset", "limit_period", "limit_grace", "limit_max",
+                  "limit_joinmax", "limit_joinsecs", "limit_joinperiod", "mass_deop_pro"):
+            if k in c:
+                cols[k] = c[k]
+        out.append(f"INSERT INTO channels (name, {', '.join(cols)}) VALUES ({q(name)}, {', '.join(str(v) for v in cols.values())});")
+    out.append("")
+    out.append("-- phase 4 read stage: levels")
+    for ch, user, access, flags, susp in READ_LEVELS:
+        se, sl, sb, sr = (f"{now} + ({susp[0]})", susp[1], q(susp[2]), q(susp[3])) if susp else ("0", 0, "NULL", "NULL")
+        out.append(
+            "INSERT INTO levels (channel_id, user_id, access, flags, suspend_expires, suspend_level, suspend_by, suspend_reason, "
+            f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, {se}, {sl}, {sb}, {sr}, "
+            f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
+            f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
+    out.append("")
+    out.append("-- phase 4 read stage: userlog and channellog")
+    for user, ev, msg, ago in READ_USERLOG:
+        out.append(f"INSERT INTO userlog (ts, user_id, event, message, last_updated) SELECT {now} - {ago}, u.id, {ev}, {q(msg)}, {now} "
+                   f"FROM users u WHERE u.user_name = {q(user)};")
+    for ch, ev, msg, ago in READ_CHANLOG:
+        out.append(f"INSERT INTO channellog (ts, channelid, event, message, last_updated) SELECT {now} - {ago}, c.id, {ev}, {q(msg)}, {now} "
+                   f"FROM channels c WHERE c.name = {q(ch)};")
     out.append("-- END login seed")
     return "\n".join(out) + "\n"
 
