@@ -1,7 +1,10 @@
 //! Dispatch against cservice.cc 761-909 (OnPrivateMessage), 181-262 (the registration) and 1248-1300 (OnCTCP).
 
 use super::*;
-use crate::testkit::{ALICE, BOB, Sent, module, module_with_db, notices_to, privmsg, send, sent};
+use crate::testkit::{
+    ALICE, BOB, CAROL, CAROL_HIDDEN, Sent, logged, module, module_with_db, notices_to, privmsg,
+    send, sent,
+};
 
 /// Every kept command's flood points as GNUWorld registers it (cservice.cc 181-262).
 #[test]
@@ -72,9 +75,9 @@ fn unported_commands_are_not_registered() {
     for name in [
         "SEARCH", "RANDOM", "NOTE", "NOTES", "W", "OPERJOIN", "OPERPART", "QUOTE", "MOTD",
     ] {
-        assert_eq!(lookup(name, true), None, "{name}");
+        assert!(lookup(name, true).is_none(), "{name}");
     }
-    assert_eq!(lookup("hello", false), None);
+    assert!(lookup("hello", false).is_none());
     assert_eq!(lookup("hello", true).map(|c| c.points), Some(10));
     assert_eq!(
         lookup("sHoWiGnOrE", false).map(|c| c.name),
@@ -183,7 +186,7 @@ async fn a_flood_is_relayed_when_flood_messages_is_one() {
 async fn per_ip_flood_through_dispatch() {
     let (mut m, ctx, log, net) = module("");
     send(&mut m, &ctx, &net, BOB, "FOO", 100);
-    m.flood.charge(ALICE, "192.0.2.1", 147);
+    m.flood.charge(ALICE, Some("192.0.2.1"), 147, 100);
     send(&mut m, &ctx, &net, BOB, "FOO", 101);
     assert!(sent(&log).await.is_empty());
     send(&mut m, &ctx, &net, BOB, "FOO", 102);
@@ -273,4 +276,117 @@ async fn only_privmsgs_to_x_are_read() {
     chan.target = InboundTarget::Channel("#c".into());
     m.on_message(&ctx, &net, &chan, 100, 100);
     assert!(sent(&log).await.is_empty());
+}
+
+/// GNUWorld's `getNickUserHost()` (iClient.h 186-188, 221): a `+x` client with an account is ignored, relayed and
+/// listed under its hidden host, never its real one.
+#[tokio::test]
+async fn a_hidden_client_is_known_by_its_hidden_host() {
+    let Some((mut m, ctx, log, net, _db)) = module_with_db("dispatch_hidden", "").await else {
+        return;
+    };
+    for _ in 0..11 {
+        send(&mut m, &ctx, &net, CAROL, "FOO", 100);
+    }
+    send(&mut m, &ctx, &net, CAROL, "FOO", 101);
+    let mask = format!("*!ca@{CAROL_HIDDEN}");
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToUser(
+                CAROL,
+                "Flood me will you? I'm not going to listen to you anymore.".into()
+            ),
+            Sent::ToChannel(
+                "#coder-com".into(),
+                format!("[X] MSG-FLOOD from carol!ca@{CAROL_HIDDEN} (PRIVMSG)")
+            ),
+        ]
+    );
+    assert!(m.flood().ignores().contains_key(&mask));
+    assert_eq!(m.flood().ignores().len(), 1);
+    send(&mut m, &ctx, &net, BOB, "SHOWIGNORE", 101);
+    let lines = notices_to(&log, BOB).await;
+    assert_eq!(lines[1], format!("{mask} for 0 minutes"));
+    assert!(lines.iter().all(|l| !l.contains("real.example")));
+}
+
+/// The command log record (cservice.cc 883-904): `<COMMAND> by <nick!ident@host>` under `module::cservice::commands`
+/// for a command run, with the hidden host; nothing for an unknown command, nothing with `log_commands = false`.
+#[tokio::test]
+async fn log_commands_records_each_command_run() {
+    let (mut m, ctx, log, net) = module("");
+    let _ = logged();
+    send(&mut m, &ctx, &net, ALICE, "help me", 100);
+    send(&mut m, &ctx, &net, CAROL, "SHOWIGNORE", 100);
+    send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+    let _ = sent(&log).await;
+    assert_eq!(
+        logged(),
+        [
+            (
+                "module::cservice::commands".to_owned(),
+                "HELP by alice!~al@host.example".to_owned()
+            ),
+            (
+                "module::cservice::commands".to_owned(),
+                format!("SHOWIGNORE by carol!ca@{CAROL_HIDDEN}")
+            ),
+        ]
+    );
+    let (mut m, ctx, _log, net) = module("log_commands = false");
+    send(&mut m, &ctx, &net, ALICE, "HELP", 100);
+    assert!(logged().is_empty());
+}
+
+/// StringTokenizer splits on spaces only (libgnuworld/StringTokenizer.cc 71-170): a line of a tab or a CR is a word,
+/// an unknown command (silent, 3 points), not `Incomplete command`.
+#[tokio::test]
+async fn words_are_split_on_spaces_only() {
+    let (mut m, ctx, log, net) = module("");
+    send(&mut m, &ctx, &net, ALICE, "\t", 100);
+    send(&mut m, &ctx, &net, ALICE, "\r", 100);
+    assert!(sent(&log).await.is_empty());
+    assert_eq!(m.flood().client(ALICE).points, 6);
+    assert_eq!(words("  HELP   set\tlang "), ["HELP", "set\tlang"]);
+}
+
+/// A registered command whose phase has not landed is flood-checked with the whole line (cservice.cc 832), so its
+/// relay comment is its first two words.
+#[tokio::test]
+async fn an_unlanded_commands_relay_comment_is_its_first_two_words() {
+    let Some((mut m, ctx, log, net, _db)) = module_with_db("dispatch_unlanded", "").await else {
+        return;
+    };
+    for _ in 0..12 {
+        send(&mut m, &ctx, &net, ALICE, "access #chan bob -min 100", 100);
+    }
+    let relay: Vec<Sent> = sent(&log)
+        .await
+        .into_iter()
+        .filter(|s| matches!(s, Sent::ToChannel(..)))
+        .collect();
+    assert_eq!(
+        relay,
+        [Sent::ToChannel(
+            "#coder-com".into(),
+            "[X] MSG-FLOOD from alice!~al@host.example (access #chan)".into()
+        )]
+    );
+}
+
+/// A sender the state lacks has no IP: its points count for no IP bucket.
+#[tokio::test]
+async fn a_sender_missing_from_the_state_has_no_ip_points() {
+    let (mut m, ctx, _log, net) = module("");
+    send(
+        &mut m,
+        &ctx,
+        &net,
+        rustworld_mesh::SessionId(77),
+        "FOO",
+        100,
+    );
+    assert_eq!(m.flood().client(rustworld_mesh::SessionId(77)).points, 3);
+    assert_eq!(m.flood().ip_points(""), 0);
 }

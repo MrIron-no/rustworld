@@ -12,7 +12,7 @@ fn alice() -> Sender<'static> {
     Sender {
         session: SessionId(1),
         nick_user_host: "alice!~al@host.example",
-        ip: "192.0.2.1",
+        ip: Some("192.0.2.1"),
         admin_level: 0,
     }
 }
@@ -21,7 +21,7 @@ fn bob() -> Sender<'static> {
     Sender {
         session: SessionId(2),
         nick_user_host: "bob!bob@other.example",
-        ip: "192.0.2.1",
+        ip: Some("192.0.2.1"),
         admin_level: 0,
     }
 }
@@ -41,7 +41,7 @@ fn ipv6_points_are_kept_per_64() {
     assert_eq!(ip_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
     assert_eq!(ip_key("192.0.2.1"), "192.0.2.1");
     let mut f = Flood::default();
-    f.charge(SessionId(1), "2001:db8:1:2::1", 4);
+    f.charge(SessionId(1), Some("2001:db8:1:2::1"), 4, 0);
     assert_eq!(f.ip_points("2001:db8:1:2::ffff"), 4);
 }
 
@@ -52,10 +52,10 @@ fn a_client_over_input_flood_is_ignored_with_gnuworlds_notice() {
     let mut f = Flood::default();
     let a = alice();
     assert_eq!(f.has_flooded(&a, "HELP", LIMITS, 1000, 1000), None);
-    f.charge(a.session, a.ip, 30);
+    f.charge(a.session, a.ip, 30, 0);
     // 30 is not above 30.
     assert_eq!(f.has_flooded(&a, "HELP", LIMITS, 1001, 1001), None);
-    f.charge(a.session, a.ip, 4);
+    f.charge(a.session, a.ip, 4, 0);
     let trip = f
         .has_flooded(&a, "HELP me now", LIMITS, 1002, 1002)
         .unwrap();
@@ -89,7 +89,7 @@ fn the_ignore_is_lifted_by_the_expiry_after_an_hour() {
     let mut f = Flood::default();
     let a = alice();
     f.has_flooded(&a, "X", LIMITS, 0, 0);
-    f.charge(a.session, a.ip, 31);
+    f.charge(a.session, a.ip, 31, 0);
     assert!(f.has_flooded(&a, "X", LIMITS, 1, 1).is_some());
     f.expire(3601);
     assert!(f.is_ignored(a.session, a.nick_user_host));
@@ -108,12 +108,12 @@ fn the_window_resets_after_flood_duration() {
     let mut f = Flood::default();
     let a = alice();
     f.has_flooded(&a, "X", LIMITS, 100, 100);
-    f.charge(a.session, a.ip, 31);
+    f.charge(a.session, a.ip, 31, 0);
     f.sent(a.session, 500);
     assert_eq!(f.has_flooded(&a, "X", LIMITS, 130, 130), None);
     let data = f.client(a.session);
     assert_eq!((data.points, data.output, data.window_start), (0, 0, 130));
-    assert_eq!(f.ip_points(a.ip), 0);
+    assert_eq!(f.ip_points(a.ip.unwrap()), 0);
 }
 
 /// Above five times `input_flood` on one IP (640), any client of that IP is ignored, with GNUWorld's other notice.
@@ -124,11 +124,11 @@ fn per_ip_flood_ignores_the_clients_friends() {
     f.has_flooded(&b, "X", LIMITS, 10, 10);
     for _ in 0..6 {
         f.has_flooded(&a, "X", LIMITS, 10, 10);
-        f.charge(a.session, a.ip, 26);
+        f.charge(a.session, a.ip, 26, 0);
         // Alice is reset by her own trips; keep her under her own limit.
         f.clients.get_mut(&a.session).unwrap().points = 0;
     }
-    assert_eq!(f.ip_points(a.ip), 156);
+    assert_eq!(f.ip_points(a.ip.unwrap()), 156);
     let trip = f.has_flooded(&b, "PRIVMSG", LIMITS, 11, 11).unwrap();
     assert_eq!(
         trip.notice,
@@ -167,7 +167,7 @@ fn an_admin_is_exempt() {
         ..alice()
     };
     f.has_flooded(&admin, "X", LIMITS, 0, 0);
-    f.charge(admin.session, admin.ip, 100);
+    f.charge(admin.session, admin.ip, 100, 0);
     f.sent(admin.session, 100_000);
     assert_eq!(f.has_flooded(&admin, "X", LIMITS, 1, 1), None);
     assert_eq!(f.has_output_flooded(&admin, LIMITS, 1, 1), None);
@@ -180,9 +180,73 @@ fn an_existing_ignore_keeps_its_end() {
     let mut f = Flood::default();
     let a = alice();
     f.has_flooded(&a, "X", LIMITS, 0, 0);
-    f.charge(a.session, a.ip, 31);
+    f.charge(a.session, a.ip, 31, 0);
     f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap();
-    f.charge(a.session, a.ip, 31);
+    f.charge(a.session, a.ip, 31, 0);
     f.has_flooded(&a, "X", LIMITS, 2, 2).unwrap();
     assert_eq!(f.ignores()["*!~*@host.example"].expires, 3601);
+}
+
+/// An IPv6 ignore mask is a /64 block: a client of that /64 matches it (ircu's SILENCE does); globs as before.
+#[test]
+fn ignore_masks_match_ipv6_blocks() {
+    assert!(mask_matches(
+        "*!v6@2001:db8:1:2::/64",
+        "x!v6@2001:db8:1:2:3:4:5:6"
+    ));
+    assert!(!mask_matches(
+        "*!v6@2001:db8:1:2::/64",
+        "x!v6@2001:db8:1:3::1"
+    ));
+    assert!(!mask_matches(
+        "*!v6@2001:db8:1:2::/64",
+        "x!other@2001:db8:1:2::1"
+    ));
+    assert!(mask_matches("*!~*@host.example", "alice!~al@host.example"));
+    assert!(!mask_matches("*!~*@host.example", "alice!al@host.example"));
+    let mut f = Flood::default();
+    let v6 = Sender {
+        session: SessionId(5),
+        nick_user_host: "v6!v6@2001:db8:1:2:3:4:5:6",
+        ip: Some("2001:db8:1:2:3:4:5:6"),
+        admin_level: 0,
+    };
+    f.has_flooded(&v6, "X", LIMITS, 0, 0);
+    f.charge(v6.session, v6.ip, 31, 0);
+    f.has_flooded(&v6, "X", LIMITS, 1, 1).unwrap();
+    assert!(f.is_ignored(SessionId(6), "w!v6@2001:db8:1:2::99"));
+}
+
+/// The IP points of an address charged `flood_duration` or more ago are dropped; newer ones are kept.
+#[test]
+fn stale_ip_points_are_pruned() {
+    let mut f = Flood::default();
+    f.charge(SessionId(1), Some("192.0.2.1"), 4, 100);
+    f.charge(SessionId(2), Some("192.0.2.2"), 4, 120);
+    f.prune_ip_points(130, 30);
+    assert_eq!(f.ip_points("192.0.2.1"), 0);
+    assert_eq!(f.ip_points("192.0.2.2"), 4);
+    f.charge(SessionId(3), None, 4, 130);
+    assert_eq!(f.client(SessionId(3)).points, 4);
+}
+
+/// As GNUWorld (2251-2254): the expiry clears the flag of the client the ignore was set for only; another client
+/// ignored on the same mask stays ignored.
+#[test]
+fn a_second_client_on_the_same_mask_stays_ignored() {
+    let mut f = Flood::default();
+    let a = alice();
+    let a2 = Sender {
+        session: SessionId(9),
+        nick_user_host: "alice2!~x@host.example",
+        ..alice()
+    };
+    for s in [&a, &a2] {
+        f.has_flooded(s, "X", LIMITS, 0, 0);
+        f.charge(s.session, None, 31, 0);
+        f.has_flooded(s, "X", LIMITS, 1, 1).unwrap();
+    }
+    f.expire(3602);
+    assert!(!f.client(a.session).ignored);
+    assert!(f.client(a2.session).ignored);
 }

@@ -127,12 +127,25 @@ impl Cservice {
         now.saturating_add(self.store.as_ref().map_or(0, Store::db_offset))
     }
 
-    /// Arms the expiry timer.
-    fn arm_expire(&mut self, ctx: &Ctx) {
+    /// Arms the expiry timer; the error when the host refuses it.
+    fn arm_expire(&mut self, ctx: &Ctx) -> Result<(), ModuleError> {
         let every = self.config.expire_interval.max(Duration::from_secs(1));
-        match ctx.set_timer(every) {
-            Ok(id) => self.expire_timer = Some(id),
-            Err(e) => tracing::warn!(error = %e, "cservice expiry timer not armed"),
+        let id = ctx
+            .set_timer(every)
+            .map_err(|e| ModuleError::Other(format!("arming the expiry timer: {e}")))?;
+        self.expire_timer = Some(id);
+        Ok(())
+    }
+
+    /// The expiry timer (`scheduleExpireCheck`, cservice.cc 2944-2953): the ended ignores lifted, the stale IP points
+    /// dropped, the timer armed again.
+    fn on_expire(&mut self, ctx: &Ctx, now: i64) {
+        self.flood.expire(self.current_time(now));
+        let flood_duration =
+            i64::try_from(self.config.flood_duration.as_secs()).unwrap_or(i64::MAX);
+        self.flood.prune_ip_points(now, flood_duration);
+        if let Err(e) = self.arm_expire(ctx) {
+            ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
         }
     }
 }
@@ -184,8 +197,7 @@ impl Module for Cservice {
                 "cservice database ready"
             );
             self.store = Some(store);
-            self.arm_expire(ctx);
-            Ok(())
+            self.arm_expire(ctx)
         })
     }
 
@@ -205,9 +217,7 @@ impl Module for Cservice {
                     self.flood.forget(*session);
                 }
                 NetEvent::Timer { id } if self.expire_timer == Some(*id) => {
-                    let now_db = self.current_time(Cservice::now());
-                    self.flood.expire(now_db);
-                    self.arm_expire(ctx);
+                    self.on_expire(ctx, Cservice::now());
                 }
                 _ => {}
             }

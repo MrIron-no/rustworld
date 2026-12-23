@@ -1,21 +1,31 @@
-//! Flood control and ignores, as GNUWorld's (cservice.cc 503-760).
+//! Flood control and ignores, as GNUWorld's (cservice.cc 504-760).
 //!
 //! Every client has GNUWorld's `networkData` flood fields ([`ClientData`]): its input flood points, when its flood
 //! window began (`messageTime`), the bytes sent to it (`outputCount`) and whether it is ignored. Points are also
 //! summed per IP address (`ipFloodMap`; an IPv6 address by its /64, `GetNumericIP(true)`).
 //!
-//! - [`Flood::has_flooded`] (`hasFlooded`, 579-678): once `flood_duration` has passed since the window began, the
+//! - [`Flood::has_flooded`] (`hasFlooded`, 582-676): once `flood_duration` has passed since the window began, the
 //!   window starts again with no points, no output and the IP's points cleared; inside it, a client above
 //!   `input_flood` points, or whose IP is above five times that, is ignored ([`Trip`]).
-//! - [`Flood::has_output_flooded`] (`hasOutputFlooded`, 703-759): the same window for the bytes sent; above
+//! - [`Flood::has_output_flooded`] (`hasOutputFlooded`, 705-759): the same window for the bytes sent; above
 //!   `output_flood` the client is ignored.
-//! - [`Flood::charge`] adds a command's points to the client and its IP (cservice.cc 822-844).
+//! - [`Flood::charge`] adds a command's points to the client and its IP (cservice.cc 825-826, 840-843).
+//!
+//! A client is known by the `nick!ident@host` ircu shows ([`rustworld_core::query::displayed_host`]: the hidden host
+//! for a `+x` client with an account), as GNUWorld's `getNickUserHost()`. A client the state lacks has no IP: its
+//! points count for no IP and the IP rule is skipped for it. The IP points of an address no client has been charged
+//! for in `flood_duration` are dropped on the expiry timer: any client of it would start a new window, clearing them,
+//! so nothing changes.
 //!
 //! An ignore lasts one hour (`currentTime() + 3600`, 620, 652, 744) and is lifted by the expiry timer
 //! ([`Flood::expire`], `expireSilence` 2236-2263), so it ends up to `expire_interval` later. GNUWorld also sets a
 //! SILENCE of the client's ban mask, which keeps any client matching it from reaching X; the mesh has no SILENCE, so
-//! X drops the messages of a client that matches an ignore mask itself ([`Flood::is_ignored`]). An admin is never
-//! ignored: the admin level is phase 4's (until then every client is level 0).
+//! X drops the messages of a client that matches an ignore mask itself ([`Flood::is_ignored`]; an IPv6 mask's /64
+//! matched as a block, as ircu does). An admin is never ignored: the admin level is phase 4's (until then every
+//! client is level 0).
+//!
+//! As GNUWorld, the expiry clears the ignored flag only of the client the ignore was set for: another client that was
+//! ignored on the same mask (its own trip found the mask there) stays ignored until it leaves.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -27,19 +37,19 @@ use rustworld_util::mask::glob_match;
 /// How long an ignore lasts before the expiry timer may lift it, in seconds (cservice.cc 620, 652, 744).
 pub const IGNORE_SECS: i64 = 3600;
 
-/// The notice to a client ignored for its points (cservice.cc 608-609).
+/// The notice to a client ignored for its points (cservice.cc 611-612).
 pub const MSG_FLOOD_NOTICE: &str = "Flood me will you? I'm not going to listen to you anymore.";
-/// The notice to a client ignored for its IP's points (647-648).
+/// The notice to a client ignored for its IP's points (649-650).
 pub const IP_FLOOD_NOTICE: &str =
     "Flood me will you? I'm not going to listen to you or your friends anymore.";
-/// The notice to a client ignored for the bytes sent to it (726-728).
+/// The notice to a client ignored for the bytes sent to it (734-736).
 pub const OUTPUT_FLOOD_NOTICE: &str =
     "I think I've sent you a little too much data, I'm going to ignore you for a while.";
 
 /// A client's flood fields (GNUWorld's `networkData`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientData {
-    /// Input flood points (`flood_points`, read and written as `unsigned short`, cservice.cc 503-527).
+    /// Input flood points (`flood_points`, read and written as `unsigned short`, cservice.cc 504-528).
     pub points: u16,
     /// When the flood window began, unix seconds (`messageTime`); 0 before the first message.
     pub window_start: i64,
@@ -75,8 +85,8 @@ pub struct Sender<'a> {
     pub session: SessionId,
     /// Its `nick!ident@host`.
     pub nick_user_host: &'a str,
-    /// Its IP address as the network gives it.
-    pub ip: &'a str,
+    /// Its IP address as the network gives it; `None` when the state lacks the client.
+    pub ip: Option<&'a str>,
     /// Its admin level (`getAdminAccessLevel`; 0 until phase 4).
     pub admin_level: i32,
 }
@@ -96,8 +106,8 @@ pub struct Limits {
 #[derive(Debug, Default)]
 pub struct Flood {
     clients: BTreeMap<SessionId, ClientData>,
-    /// `ipFloodMap`; an IP with no points has no entry.
-    ip_points: BTreeMap<String, u32>,
+    /// `ipFloodMap`, with when each was last charged (local unix seconds); an IP with no points has no entry.
+    ip_points: BTreeMap<String, (u32, i64)>,
     /// `silenceList`, by mask.
     ignores: BTreeMap<String, Ignore>,
 }
@@ -130,7 +140,28 @@ pub fn ban_mask(nick_user_host: &str) -> String {
     format!("{nick}{ident}@{host}")
 }
 
-/// GNUWorld's flood comment (cservice.cc 624-631): the first two words of `kind`, or the first.
+/// Whether `nick_user_host` matches the ignore `mask`, as ircu matches a SILENCE: the `nick!ident` part by glob,
+/// the host by glob or, for a mask host that is an address block (an IPv6 /64), as a block holding the host's
+/// address.
+pub fn mask_matches(mask: &str, nick_user_host: &str) -> bool {
+    let (Some((mask_nu, mask_host)), Some((nu, host))) =
+        (mask.rsplit_once('@'), nick_user_host.rsplit_once('@'))
+    else {
+        return glob_match(mask, nick_user_host);
+    };
+    if !glob_match(mask_nu, nu) {
+        return false;
+    }
+    if glob_match(mask_host, host) {
+        return true;
+    }
+    match (Cidr::parse(mask_host), host.parse::<IpAddr>()) {
+        (Ok(block), Ok(addr)) if mask_host.contains('/') => block.contains(addr),
+        _ => false,
+    }
+}
+
+/// GNUWorld's flood comment (cservice.cc 626-633): the first two words of `kind`, or the first.
 fn comment(kind: &str) -> String {
     let words: Vec<&str> = kind.split(' ').filter(|w| !w.is_empty()).collect();
     match words.as_slice() {
@@ -148,7 +179,7 @@ impl Flood {
 
     /// The points of the IP `ip`.
     pub fn ip_points(&self, ip: &str) -> u32 {
-        self.ip_points.get(&ip_key(ip)).copied().unwrap_or(0)
+        self.ip_points.get(&ip_key(ip)).map_or(0, |(p, _)| *p)
     }
 
     /// The ignores, by mask, in GNUWorld's order (`std::map` of the mask).
@@ -163,7 +194,7 @@ impl Flood {
             || self
                 .ignores
                 .keys()
-                .any(|mask| glob_match(mask, nick_user_host))
+                .any(|mask| mask_matches(mask, nick_user_host))
     }
 
     /// Forgets a client that left the network (GNUWorld frees its `networkData`).
@@ -175,7 +206,7 @@ impl Flood {
         self.clients.entry(session).or_default()
     }
 
-    /// Ignores `sender` from database time `now_db` (cservice.cc 614-622): its ban mask in the ignores, unless the
+    /// Ignores `sender` from database time `now_db` (cservice.cc 614-624): its ban mask in the ignores, unless the
     /// mask is there already (`std::map::insert`), and the client marked ignored.
     fn ignore(&mut self, sender: &Sender<'_>, now_db: i64) {
         self.ignores
@@ -187,7 +218,7 @@ impl Flood {
         self.data(sender.session).ignored = true;
     }
 
-    /// GNUWorld's `hasFlooded(theClient, kind)` (cservice.cc 579-678) at `now` (local unix seconds) and `now_db`
+    /// GNUWorld's `hasFlooded(theClient, kind)` (cservice.cc 582-676) at `now` (local unix seconds) and `now_db`
     /// (database time); `Some` when the client is ignored by it.
     pub fn has_flooded(
         &mut self,
@@ -197,13 +228,15 @@ impl Flood {
         now: i64,
         now_db: i64,
     ) -> Option<Trip> {
-        let key = ip_key(sender.ip);
+        let key = sender.ip.map(ip_key);
         let data = self.clients.entry(sender.session).or_default();
         if data.window_start.saturating_add(limits.flood_duration) <= now {
             data.points = 0;
             data.output = 0;
             data.window_start = now;
-            self.ip_points.remove(&key);
+            if let Some(key) = &key {
+                self.ip_points.remove(key);
+            }
             return None;
         }
         if u32::from(data.points) > limits.input_flood {
@@ -222,8 +255,11 @@ impl Flood {
                 ),
             });
         }
-        let ip_points = self.ip_points.get(&key).copied().unwrap_or(0);
-        if ip_points > limits.input_flood.saturating_mul(5) {
+        let ip_points = key
+            .as_ref()
+            .and_then(|k| self.ip_points.get(k))
+            .map_or(0, |(p, _)| *p);
+        if key.is_some() && ip_points > limits.input_flood.saturating_mul(5) {
             data.window_start = now;
             self.ignore(sender, now_db);
             return Some(Trip {
@@ -238,7 +274,7 @@ impl Flood {
         None
     }
 
-    /// GNUWorld's `hasOutputFlooded` (cservice.cc 703-759); `Some` when the client is ignored by it.
+    /// GNUWorld's `hasOutputFlooded` (cservice.cc 705-759); `Some` when the client is ignored by it.
     pub fn has_output_flooded(
         &mut self,
         sender: &Sender<'_>,
@@ -268,20 +304,30 @@ impl Flood {
         None
     }
 
-    /// Adds `points` to the client and to its IP (cservice.cc 825-826, 841-843).
-    pub fn charge(&mut self, session: SessionId, ip: &str, points: u16) {
+    /// Adds `points` to the client and to its IP, if it has one, at local time `now` (cservice.cc 825-826, 840-843).
+    pub fn charge(&mut self, session: SessionId, ip: Option<&str>, points: u16, now: i64) {
         let data = self.data(session);
         data.points = data.points.wrapping_add(points);
-        let ip = self.ip_points.entry(ip_key(ip)).or_insert(0);
-        *ip = ip.wrapping_add(u32::from(points));
+        if let Some(ip) = ip {
+            let entry = self.ip_points.entry(ip_key(ip)).or_insert((0, now));
+            entry.0 = entry.0.wrapping_add(u32::from(points));
+            entry.1 = now;
+        }
     }
 
-    /// Counts `bytes` sent to the client (`cservice::Notice`, cservice.cc 5947-5948).
+    /// Counts `bytes` sent to the client (`cservice::Notice`, cservice.cc 5946-5947).
     pub fn sent(&mut self, session: SessionId, bytes: usize) {
         let data = self.data(session);
         data.output = data
             .output
             .wrapping_add(u32::try_from(bytes).unwrap_or(u32::MAX));
+    }
+
+    /// Drops the IP points last charged `flood_duration` or more before local time `now` (see the module
+    /// documentation).
+    pub fn prune_ip_points(&mut self, now: i64, flood_duration: i64) {
+        self.ip_points
+            .retain(|_, (_, last)| last.saturating_add(flood_duration) > now);
     }
 
     /// GNUWorld's `expireSilence` (cservice.cc 2236-2263) at database time `now_db`: lifts every ignore that ended

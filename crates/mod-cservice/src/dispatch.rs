@@ -1,20 +1,26 @@
 //! Command dispatch, as GNUWorld's `cservice::OnPrivateMessage` (cservice.cc 761-909) and `cservice::OnCTCP`
-//! (1248-1300).
+//! (1248-1302).
 //!
 //! A PRIVMSG to the pseudo-user is read in GNUWorld's order:
 //!
 //! 1. a client that is ignored gets nothing ([`crate::flood`]);
-//! 2. an empty line is answered `Incomplete command`;
+//! 2. a line with no word is answered `Incomplete command` (772-775). Words are split on spaces only, as GNUWorld's
+//!    `StringTokenizer`: a line of a tab is a word, an unknown command;
 //! 3. LOGIN, NEWPASS and SUSPENDME on a plain path (not `X@<server>`) are refused with GNUWorld's text, before the
 //!    command is looked up and without flood points;
 //! 4. the command word, in any case, is looked up in [`COMMANDS`] (GNUWorld's registration, cservice.cc 181-262, less
-//!    what is not ported). An unknown word gets no answer and costs 3 points (811-827); so does a kept command whose
+//!    what is not ported). An unknown word gets no answer and costs 3 points (811-826); so does a kept command whose
 //!    phase has not landed yet. Each check of the flood ([`Flood::has_flooded`](crate::flood::Flood::has_flooded),
-//!    then the output flood) may ignore the client first;
+//!    with `PRIVMSG` for an unknown word and the whole line for a registered command, as 815 and 832; then the output
+//!    flood) may ignore the client first;
 //! 5. a known command is charged its points and run; when it succeeds and `log_commands` is on, it is logged (`HELP by
 //!    nick!ident@host`, under the sub-target `commands`).
 //!
 //! A CTCP (a PRIVMSG starting with `\1`) is GNUWorld's `OnCTCP`: 5 points, then GNUWorld's answers.
+//!
+//! The client is named as ircu shows it, `nick!ident@host` with the hidden host of a `+x` client with an account
+//! ([`rustworld_core::query::displayed_host`], GNUWorld's `getNickUserHost()`): in its ignore mask, in the relay
+//! lines and in the command log.
 //!
 //! Replies are notices from the pseudo-user; each counts towards the client's output flood (`cservice::Notice`,
 //! 5942-5952) and is sent a line at a time as GNUWorld's `sendText` (src/server.cc 2280-2318) does: a line break
@@ -22,10 +28,10 @@
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionId, Source, State};
-use rustworld_util::command::Tokens;
 use tracing::Level;
 
 use crate::Cservice;
+use crate::commands::info;
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -34,7 +40,7 @@ pub const COMMAND_TARGET: &str = "commands";
 /// The text room of one notice: GNUWorld's `IRC_MAX_LINE - 2` less its prefix to a client (`AAAAA O BBBBB :`).
 pub const NOTICE_ROOM: usize = 512 - 2 - 15;
 
-/// The commands that must be sent to `X@<server>` (cservice.cc 784).
+/// The commands that must be sent to `X@<server>` (cservice.cc 786-790).
 pub const SECURE_ONLY: [&str; 3] = ["LOGIN", "NEWPASS", "SUSPENDME"];
 
 /// The points of an unknown command (cservice.cc 825).
@@ -43,9 +49,9 @@ pub const UNKNOWN_POINTS: u16 = 3;
 /// The points of a CTCP (cservice.cc 1264).
 pub const CTCP_POINTS: u16 = 5;
 
-/// A command as GNUWorld registers it: its name, its syntax (`getInfo`, for `Usage`), its flood points and the port
-/// phase that brings it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A command as GNUWorld registers it: its name, its syntax (`getInfo`, for `Usage`), its flood points, the port
+/// phase that brings it and, once that phase has landed, its handler.
+#[derive(Debug, Clone, Copy)]
 pub struct CommandInfo {
     /// The name, upper case.
     pub name: &'static str,
@@ -55,23 +61,44 @@ pub struct CommandInfo {
     pub points: u16,
     /// The port phase that implements it.
     pub phase: u8,
+    /// What runs it; `None` until its phase lands.
+    pub handler: Option<Handler>,
 }
 
+/// A command whose phase has not landed.
 const fn c(name: &'static str, syntax: &'static str, points: u16, phase: u8) -> CommandInfo {
     CommandInfo {
         name,
         syntax,
         points,
         phase,
+        handler: None,
+    }
+}
+
+/// A command that has landed, run by `handler`.
+const fn landed(
+    name: &'static str,
+    syntax: &'static str,
+    points: u16,
+    phase: u8,
+    handler: Handler,
+) -> CommandInfo {
+    CommandInfo {
+        name,
+        syntax,
+        points,
+        phase,
+        handler: Some(handler),
     }
 }
 
 /// GNUWorld's registration (cservice.cc 181-262) less SEARCH (commented out), RANDOM, NOTE, NOTES, W, OPERJOIN,
 /// OPERPART and QUOTE (not ported, specs/cservice-deviations.md D5-D10) and MOTD (D19). The second CHANINFO
-/// registration (214) is a duplicate GNUWorld's map ignores. HELLO is GNUWorld's under `ALLOW_HELLO` and here under
+/// registration (219) replaces the first (`RegisterCommand` unregisters a name first, 85-87), with the same points. HELLO is GNUWorld's under `ALLOW_HELLO` and here under
 /// `allow_hello`.
 pub static COMMANDS: &[CommandInfo] = &[
-    c("SHOWCOMMANDS", "[#channel]", 3, 1),
+    landed("SHOWCOMMANDS", "[#channel]", 3, 1, info::showcommands),
     c("LOGIN", "<username> <password>", 30, 3),
     c(
         "ACCESS",
@@ -82,8 +109,8 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("CHANINFO", "<#channel>", 3, 4),
     c("ISREG", "<#channel>", 4, 4),
     c("VERIFY", "<nick>", 3, 4),
-    c("HELP", "[command]", 4, 1),
-    c("SHOWIGNORE", "", 3, 1),
+    landed("HELP", "[command]", 4, 1, info::help),
+    landed("SHOWIGNORE", "", 3, 1, info::showignore),
     c("SUPPORT", "#channel <YES|NO>", 15, 12),
     c("CERT", "<ADD|REM|LIST> [fingerprint] [note]", 10, 10),
     c("OP", "<#channel> [nick] [nick] ..", 3, 5),
@@ -194,8 +221,8 @@ pub struct Request<'a> {
     pub is_oper: bool,
     /// Its language: `None` while it is not logged in (always, until phase 2).
     pub language: Option<i32>,
-    /// The whole line.
-    pub tokens: Tokens<'a>,
+    /// The line's words, split on spaces as GNUWorld's `StringTokenizer` (the command word first).
+    pub words: Vec<&'a str>,
     /// The command run.
     pub command: &'static CommandInfo,
     /// The database time (GNUWorld's `currentTime()`).
@@ -233,15 +260,27 @@ pub fn notice_lines(text: &str, room: usize) -> Vec<String> {
     out
 }
 
-/// The sender of `msg` as the flood control sees it, from `net` (the nick of the message when the state lacks it).
-fn sender_of(net: &State, msg: &InboundMessage) -> (String, String, bool) {
+/// The words of `line` as GNUWorld's `StringTokenizer` gives them (libgnuworld/StringTokenizer.cc 71-170): split on
+/// spaces, empty words dropped.
+pub fn words(line: &str) -> Vec<&str> {
+    line.split(' ').filter(|w| !w.is_empty()).collect()
+}
+
+/// The sender of `msg`: its `nick!ident@host` as ircu shows it (GNUWorld's `getNickUserHost()`, iClient.h 186-188,
+/// 221), its IP and whether it is an IRC operator; the message's nick and no IP when the state lacks it.
+fn sender_of(net: &State, msg: &InboundMessage) -> (String, Option<String>, bool) {
     match net.users.get(&msg.from) {
         Some(u) => (
-            format!("{}!{}@{}", u.nick, u.ident, u.host),
-            u.ip.clone(),
+            format!(
+                "{}!{}@{}",
+                u.nick,
+                u.ident,
+                rustworld_core::query::displayed_host(net, u)
+            ),
+            Some(u.ip.clone()),
             u.oper.is_some(),
         ),
-        None => (msg.from_nick.clone(), String::new(), false),
+        None => (msg.from_nick.clone(), None, false),
     }
 }
 
@@ -255,7 +294,7 @@ impl Cservice {
         }
     }
 
-    /// GNUWorld's `Notice` to a client (cservice.cc 5942-5952): counted towards its output flood, then sent.
+    /// GNUWorld's `Notice` to a client (cservice.cc 5942-5950): counted towards its output flood, then sent.
     pub fn notice(&mut self, ctx: &Ctx, to: SessionId, text: &str) {
         self.flood.sent(to, text.len());
         self.send_raw(ctx, to, text);
@@ -292,7 +331,7 @@ impl Cservice {
         }
     }
 
-    /// Tells an ignored client why and relays it when `FLOOD_MESSAGES` is 1 (cservice.cc 607-637).
+    /// Tells an ignored client why and relays it when `FLOOD_MESSAGES` is 1 (cservice.cc 611-638, 649-670, 734-753).
     fn tripped(&mut self, ctx: &Ctx, net: &State, to: SessionId, trip: &Trip) {
         self.notice(ctx, to, trip.notice);
         if self.texts().variable_int("FLOOD_MESSAGES") == 1 {
@@ -325,15 +364,15 @@ impl Cservice {
         let sender = Sender {
             session: msg.from,
             nick_user_host: &nick_user_host,
-            ip: &ip,
+            ip: ip.as_deref(),
             admin_level: self.admin_level(msg.from),
         };
         if msg.text.starts_with('\u{1}') {
             self.on_ctcp(ctx, net, msg, &sender, now, now_db);
             return;
         }
-        let tokens = Tokens::new(&msg.text);
-        let Some(word) = tokens.upper(0) else {
+        let words = words(&msg.text);
+        let Some(word) = words.first().map(|w| w.to_ascii_uppercase()) else {
             self.notice(ctx, msg.from, "Incomplete command");
             return;
         };
@@ -347,13 +386,13 @@ impl Cservice {
             return;
         }
         let limits = self.limits();
-        let known = lookup(&word, self.config.allow_hello)
-            .and_then(|info| crate::commands::handler(info.name).map(|h| (info, h)));
-        let kind = if known.is_some() {
+        let registered = lookup(&word, self.config.allow_hello);
+        let kind = if registered.is_some() {
             msg.text.as_str()
         } else {
             "PRIVMSG"
         };
+        let known = registered.and_then(|info| info.handler.map(|h| (info, h)));
         if let Some(trip) = self.flood.has_flooded(&sender, kind, limits, now, now_db) {
             self.tripped(ctx, net, msg.from, &trip);
             return;
@@ -363,16 +402,17 @@ impl Cservice {
             return;
         }
         let Some((info, handler)) = known else {
-            self.flood.charge(msg.from, &ip, UNKNOWN_POINTS);
+            self.flood
+                .charge(msg.from, ip.as_deref(), UNKNOWN_POINTS, now);
             return;
         };
-        self.flood.charge(msg.from, &ip, info.points);
+        self.flood.charge(msg.from, ip.as_deref(), info.points, now);
         let request = Request {
             from: msg.from,
             nick_user_host: nick_user_host.clone(),
             is_oper,
             language: None,
-            tokens,
+            words,
             command: info,
             now_db,
         };
@@ -382,7 +422,7 @@ impl Cservice {
         }
     }
 
-    /// GNUWorld's `OnCTCP` (cservice.cc 1248-1300).
+    /// GNUWorld's `OnCTCP` (cservice.cc 1248-1302).
     fn on_ctcp(
         &mut self,
         ctx: &Ctx,
@@ -401,7 +441,7 @@ impl Cservice {
             self.tripped(ctx, net, msg.from, &trip);
             return;
         }
-        self.flood.charge(msg.from, sender.ip, CTCP_POINTS);
+        self.flood.charge(msg.from, sender.ip, CTCP_POINTS, now);
         if let Some(text) = ctcp_reply(&msg.text) {
             self.send_raw(ctx, msg.from, &text);
         }
@@ -425,7 +465,7 @@ fn ctcp_text(ctcp: &str, text: &str) -> String {
     }
 }
 
-/// The answer of GNUWorld's `OnCTCP` (cservice.cc 1266-1299) to the CTCP PRIVMSG `text`, or `None` for none. The CTCP
+/// The answer of GNUWorld's `OnCTCP` (cservice.cc 1266-1301) to the CTCP PRIVMSG `text`, or `None` for none. The CTCP
 /// and its message are cut as `msg_P` cuts them (libircu/msg_P.cc 240-265): the first piece between `\1`s, the third
 /// on.
 pub fn ctcp_reply(text: &str) -> Option<String> {

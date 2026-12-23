@@ -145,3 +145,45 @@ async fn motd_gets_no_answer() {
     assert!(notices_to(&log, ALICE).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 3);
 }
+
+/// HELP for a client whose language is French (none is logged in until phase 2, so the request is made here): its own
+/// help when French has the topic; English's when French lacks it (the fixed fallback, P2; GNUWorld would give French's
+/// INDEX, which the shipped data lacks, then English's topic: the same text here).
+#[tokio::test]
+async fn help_for_a_french_client() {
+    let Some((mut m, ctx, log, net, db)) = module_with_db("help_french", "").await else {
+        return;
+    };
+    let french = m.texts().help(Some(2), "SHOWIGNORE");
+    let english = m.texts().help(None, "SHOWIGNORE");
+    assert_ne!(french, english);
+    let request = |words: Vec<&'static str>| crate::dispatch::Request {
+        from: ALICE,
+        nick_user_host: "alice!~al@host.example".to_owned(),
+        is_oper: false,
+        language: Some(2),
+        words,
+        command: crate::dispatch::lookup("HELP", false).unwrap(),
+        now_db: 100,
+    };
+    let lines = |t: &str| crate::dispatch::notice_lines(t, crate::dispatch::NOTICE_ROOM);
+    assert!(super::info::help(
+        &mut m,
+        &ctx,
+        &net,
+        &request(vec!["HELP", "showignore"])
+    ));
+    assert_eq!(notices_to(&log, ALICE).await, lines(&french));
+    sqlx::query("DELETE FROM help WHERE language_id = 2 AND topic = 'SHOWIGNORE'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    m.store.as_mut().unwrap().reload_texts().await.unwrap();
+    assert!(super::info::help(
+        &mut m,
+        &ctx,
+        &net,
+        &request(vec!["HELP", "showignore"])
+    ));
+    assert_eq!(notices_to(&log, ALICE).await, lines(&english));
+}

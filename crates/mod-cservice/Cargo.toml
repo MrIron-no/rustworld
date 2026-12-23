@@ -20,6 +20,7 @@ tracing.workspace = true
 rustworld-core = { workspace = true, features = ["testkit"] }
 rustworld-mesh = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

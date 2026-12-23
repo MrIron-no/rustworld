@@ -21,7 +21,13 @@ pub(crate) const ALICE: SessionId = SessionId(1);
 /// `bob!bob@oper.example` (192.0.2.1, the same IP as alice), an IRC operator.
 pub(crate) const BOB: SessionId = SessionId(2);
 
-/// The network: X, alice, bob, and the relay channel `#coder-com`.
+/// `carol!ca@real.example` (192.0.2.9), `+x` and logged in as `carolacct`: ircu shows her as
+/// `carol!ca@carolacct.users.undernet.org` (the default hidden-host suffix: the test state has no network config).
+pub(crate) const CAROL: SessionId = SessionId(3);
+/// Carol's hidden host.
+pub(crate) const CAROL_HIDDEN: &str = "carolacct.users.undernet.org";
+
+/// The network: X, alice, bob, carol, and the relay channel `#coder-com`.
 pub(crate) fn network() -> Arc<State> {
     Arc::new(
         StateBuilder::new()
@@ -29,6 +35,9 @@ pub(crate) fn network() -> Arc<State> {
             .user(1, "alice", "~al", "host.example", "192.0.2.1")
             .user(2, "bob", "bob", "oper.example", "192.0.2.1")
             .oper(2, "admin")
+            .user(3, "carol", "ca", "real.example", "192.0.2.9")
+            .account(3, "carolacct", 33, 0)
+            .umodes(3, "+x")
             .member("#coder-com", 2, false, false)
             .build(),
     )
@@ -61,7 +70,11 @@ pub(crate) async fn module_with_db(
 
 /// A PRIVMSG from `from` to X (`secure`: as `X@<server>`).
 pub(crate) fn privmsg(from: SessionId, text: &str, secure: bool) -> InboundMessage {
-    let nick = if from == BOB { "bob" } else { "alice" };
+    let nick = match from {
+        BOB => "bob",
+        CAROL => "carol",
+        _ => "alice",
+    };
     InboundMessage {
         id: MessageId(1),
         from,
@@ -130,4 +143,62 @@ pub(crate) async fn notices_to(log: &HostLog, to: SessionId) -> Vec<String> {
             other => panic!("unexpected notice {other:?}"),
         })
         .collect()
+}
+
+/// The module's log records this thread logged since the last call: (target, text), for the targets of the test
+/// instance `cservice`.
+pub(crate) fn logged() -> Vec<(String, String)> {
+    capture::install();
+    capture::SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+/// A process-wide subscriber keeping each record of `module::cservice` on the thread that logged it.
+mod capture {
+    use std::cell::RefCell;
+    use std::sync::Once;
+
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Subscriber};
+    use tracing_subscriber::Registry;
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    thread_local! {
+        pub(super) static SEEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct Message(String);
+
+    impl Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "message" {
+                value.clone_into(&mut self.0);
+            }
+        }
+    }
+
+    struct Capture;
+
+    impl<S: Subscriber> Layer<S> for Capture {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            let target = event.metadata().target();
+            if target == "module::cservice" || target.starts_with("module::cservice::") {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                SEEN.with(|s| s.borrow_mut().push((target.to_owned(), message.0)));
+            }
+        }
+    }
+
+    /// Installs the subscriber, once.
+    pub(super) fn install() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let _ = tracing::subscriber::set_global_default(Registry::default().with(Capture));
+        });
+    }
 }

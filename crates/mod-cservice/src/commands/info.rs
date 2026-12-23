@@ -31,13 +31,10 @@ pub const LEVEL_OPER: &str = "\u{2}Level Oper\u{2}: ";
 /// HELP (HELPCommand.cc 33-61): the help of the topic (`HELP` when none; the words after HELP, upper case) in the
 /// client's language, else its INDEX, else the topic in English, else [`NO_HELP`].
 pub fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
-    let words: Vec<&str> = (1..req.tokens.len())
-        .filter_map(|i| req.tokens.get(i))
-        .collect();
-    let topic = if words.is_empty() {
-        "HELP".to_owned()
-    } else {
-        words.join(" ").to_ascii_uppercase()
+    // HELPCommand.cc 38-41: `st.assemble(1)`, the words after HELP joined by one space.
+    let topic = match req.words.get(1..) {
+        Some(rest) if !rest.is_empty() => rest.join(" ").to_ascii_uppercase(),
+        _ => "HELP".to_owned(),
     };
     let texts = m.texts();
     let mut msg = texts.help(req.language, &topic);
