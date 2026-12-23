@@ -17,21 +17,21 @@ pub const IGNORE_LIST_END: i32 = 120;
 /// `language::rpl_ignorelist` (responses.h 206).
 pub const RPL_IGNORELIST: i32 = 170;
 
-/// HELP's answer when there is no help (HELPCommand.cc 58).
+/// HELP's answer when there is no help (HELPCommand.cc 61).
 pub const NO_HELP: &str = "There is no help available for that topic.";
 
-/// SHOWCOMMANDS' level-0 line (SHOWCOMMANDSCommand.cc 47-48), without `motd*` (MOTD is not ported, D19).
+/// SHOWCOMMANDS' level-0 line (SHOWCOMMANDSCommand.cc 49-50), without `motd*` (MOTD is not ported, D19).
 pub const LEVEL_0: &str = "\u{2}Level    0\u{2}: access chaninfo info help* lbanlist login newpass showcommands \
                            showignore verify suspendme";
 
-/// SHOWCOMMANDS' line for IRC operators (SHOWCOMMANDSCommand.cc 50-54): GNUWorld's build has no `USE_OPERPARTJOIN`,
+/// SHOWCOMMANDS' line for IRC operators (SHOWCOMMANDSCommand.cc 52-56): GNUWorld's build has no `USE_OPERPARTJOIN`,
 /// and OPERJOIN and OPERPART are not ported (D8).
 pub const LEVEL_OPER: &str = "\u{2}Level Oper\u{2}: ";
 
-/// HELP (HELPCommand.cc 33-61): the help of the topic (`HELP` when none; the words after HELP, upper case) in the
+/// HELP (HELPCommand.cc 37-64): the help of the topic (`HELP` when none; the words after HELP, upper case) in the
 /// client's language, else its INDEX, else the topic in English, else [`NO_HELP`].
 pub fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
-    // HELPCommand.cc 38-41: `st.assemble(1)`, the words after HELP joined by one space.
+    // HELPCommand.cc 41-44: `st.assemble(1)`, the words after HELP joined by one space.
     let topic = match req.words.get(1..) {
         Some(rest) if !rest.is_empty() => rest.join(" ").to_ascii_uppercase(),
         _ => "HELP".to_owned(),
@@ -51,8 +51,8 @@ pub fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> boo
     true
 }
 
-/// SHOWCOMMANDS (SHOWCOMMANDSCommand.cc 56-79): with no channel, or from a client not logged in, the level-0 line,
-/// and the operators' line to an IRC operator. Nobody is logged in until phase 2, and the per-channel view (81-148)
+/// SHOWCOMMANDS (SHOWCOMMANDSCommand.cc 58-82): with no channel, or from a client not logged in, the level-0 line,
+/// and the operators' line to an IRC operator. Nobody is logged in until phase 2, and the per-channel view (84-143)
 /// needs phase 4's access levels.
 pub fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     m.notice(ctx, req.from, LEVEL_0);
@@ -62,7 +62,7 @@ pub fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>
     true
 }
 
-/// SHOWIGNORE (SHOWIGNORECommand.cc 32-66): the ignores, each with the minutes left as GNUWorld counts them
+/// SHOWIGNORE (SHOWIGNORECommand.cc 32-64): the ignores, each with the minutes left as GNUWorld counts them
 /// (`((expires - currentTime()) / 60) % 60`).
 pub fn showignore(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     let texts = m.texts();

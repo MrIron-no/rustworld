@@ -3,7 +3,7 @@
 use super::info::{LEVEL_0, LEVEL_OPER, NO_HELP};
 use crate::testkit::{ALICE, BOB, module, module_with_db, notices_to, send, sent};
 
-/// HELPCommand.cc 37-40, 45-50: no topic is HELP; the help is sent a line at a time (the help texts hold line breaks).
+/// HELPCommand.cc 41-44, 47-54: no topic is HELP; the help is sent a line at a time (the help texts hold line breaks).
 #[tokio::test]
 async fn help_without_a_topic_is_help_help() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("help_help", "").await else {
@@ -75,7 +75,7 @@ async fn help_with_no_texts_and_the_points_of_landed_commands() {
     assert_eq!(m.flood().client(ALICE).points, 7);
 }
 
-/// SHOWCOMMANDSCommand.cc 33-34, 56-62: the level-0 line (without the commands not ported), and the operators' line to
+/// SHOWCOMMANDSCommand.cc 49-56, 60-82: the level-0 line (without the commands not ported), and the operators' line to
 /// an operator; with a channel too, since nobody is logged in.
 #[tokio::test]
 async fn showcommands_level_zero_view() {
@@ -109,7 +109,7 @@ async fn showignore_with_no_ignores() {
     assert_eq!(notices_to(&log, ALICE).await, ["Ignore list is empty"]);
 }
 
-/// SHOWIGNORECommand.cc 48-63: the list, each ignore with `((expires - now) / 60) % 60` minutes.
+/// SHOWIGNORECommand.cc 48-61: the list, each ignore with `((expires - now) / 60) % 60` minutes.
 #[tokio::test]
 async fn showignore_lists_the_ignored_clients() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("showignore_list", "").await else {

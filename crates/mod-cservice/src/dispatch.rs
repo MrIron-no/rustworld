@@ -8,7 +8,7 @@
 //!    `StringTokenizer`: a line of a tab is a word, an unknown command;
 //! 3. LOGIN, NEWPASS and SUSPENDME on a plain path (not `X@<server>`) are refused with GNUWorld's text, before the
 //!    command is looked up and without flood points;
-//! 4. the command word, in any case, is looked up in [`COMMANDS`] (GNUWorld's registration, cservice.cc 181-262, less
+//! 4. the command word, in any case, is looked up in [`COMMANDS`] (GNUWorld's registration, cservice.cc 181-264, less
 //!    what is not ported). An unknown word gets no answer and costs 3 points (811-826); so does a kept command whose
 //!    phase has not landed yet. Each check of the flood ([`Flood::has_flooded`](crate::flood::Flood::has_flooded),
 //!    with `PRIVMSG` for an unknown word and the whole line for a registered command, as 815 and 832; then the output
@@ -93,7 +93,7 @@ const fn landed(
     }
 }
 
-/// GNUWorld's registration (cservice.cc 181-262) less SEARCH (commented out), RANDOM, NOTE, NOTES, W, OPERJOIN,
+/// GNUWorld's registration (cservice.cc 181-264) less SEARCH (commented out), RANDOM, NOTE, NOTES, W, OPERJOIN,
 /// OPERPART and QUOTE (not ported, specs/cservice-deviations.md D5-D10) and MOTD (D19). The second CHANINFO
 /// registration (219) replaces the first (`RegisterCommand` unregisters a name first, 85-87), with the same points. HELLO is GNUWorld's under `ALLOW_HELLO` and here under
 /// `allow_hello`.

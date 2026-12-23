@@ -442,7 +442,7 @@ pub struct Config {
     /// default, by spec decision 5, where GNUWorld's example names `gnuworld6.undernet.org`).
     pub chanfix_servername: Option<String>,
     /// How often the judge's traffic pass and the chanfix OPLIST requests run (`update_interval`, 69): GNUWorld's
-    /// `processDBUpdates` (cservice.cc 2622-2630, booked at 2937-2941) runs `checkTrafficPass` and
+    /// `processDBUpdates` (cservice.cc 2622-2632, booked at 2937-2941; the comment at 2974) runs `checkTrafficPass` and
     /// `UpdatePendingOpLists` besides its polling, which RustWorld replaces by LISTEN/NOTIFY (phase 12).
     pub update_interval: Duration,
     /// How often the reop pass runs (`connection_check_frequency`, 148): GNUWorld's timer (cservice.cc 2928-2935)

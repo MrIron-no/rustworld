@@ -46,7 +46,7 @@ queries and keeps them in memory, and measures the database server's clock: time
 |---|---|---|---|
 | `nick`, `ident`, `host`, `realname` | `nickname`, `username`, `hostname`, `userdescription` | `X`, `cservice`, `undernet.org`, `For help type: /msg X help` | The pseudo-user |
 | `umodes` | `mode` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
-| `log_commands` | `log_commands` | true | Log each command run: `HELP by nick!ident@host` under `module::<instance>::commands` |
+| `log_commands` | `log_commands` | true | Log each command run: `HELP by nick!ident@host` under `module::<instance>::commands` (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
 | `relay_channel` | `relay_channel` | `#coder-com` | Flood warnings, as server notices `[X] …`, when the `variables` row `FLOOD_MESSAGES` is 1 |
 | `priv_relay_channel`, `debug_channel` | the same | `#coder-com` | The privileged and debug relay channels (later phases) |
 | `coder_channel` | `coder_channel` | `#coder-com` | Its access levels give the coder access (phase 4) |
@@ -54,7 +54,9 @@ queries and keeps them in memory, and measures the database server's clock: time
 | `flood_duration` | `flood_duration` | `30` | The flood window ([Flood control](#flood-control)) |
 | `input_flood` | `input_flood` | 30 | Points allowed in the window |
 | `output_flood` | `output_flood` | 20480 | Bytes X may send a client in the window |
-| `expire_interval` | `expire_interval` | `3600` | How often expired ignores (later: bans, suspensions, G-lines) are removed |
+| `expire_interval` | `expire_interval` | `3600` | How often expired ignores (later also bans, suspensions, G-lines and whitelist entries) are removed |
+| `update_interval` | `update_interval` | `180` | How often the judge's traffic pass and the chanfix OPLIST requests run (phase 12); no polling (the database is followed by LISTEN/NOTIFY) |
+| `connection_check_frequency` | `connection_check_frequency` | `10` | How often the reop pass runs (phase 5); the core's pool does the reconnecting |
 | `channels_flood_period`, `floodpro_relaxtime` | the same | `30`, `300` | Channel flood protection (phase 9) |
 | `topic_duration` | `topic_duration` | `1800` | Shortest time between topics X sets in a channel that is not idle (phase 5) |
 | `pending_duration`, `pending_notif_duration` | the same | `180`, `1800` | Pending channel commits and notifications (phase 12) |
@@ -70,7 +72,7 @@ queries and keeps them in memory, and measures the database server's clock: time
 | `welcome_newchan_message`, `welcome_newchan_topic` | the same | GNUWorld's congratulations | A newly accepted channel's notice and topic; `""` for none (phase 12) |
 | `neverloggedin_users_expiretime`, `users_expire_days`, `day_seconds` | the same | `21600`, 60, `86400` | Account expiry (phase 12); `users_expire_days = 0` never; a day at least one second |
 | `required_supporters`, `judge_day_seconds`, `noreg_days_on_nosupport`, `require_review`, `decide_on_object`, `decide_on_complete`, `reviews_expire_time`, `pendings_expire_time`, `max_days`, `unique_joins`, `joins`, `min_supporters`, `min_supporters_joins`, `notify_days`, `support_days`, `reviewer_id`, `log_to_admin_console` | the same | 5, `3600`, 1, true, true, false, 100, 30, 2, 3, 5, 3, 1, 1, 1, 1, true | The judge (phase 12); `min_supporters` at most `required_supporters`, as GNUWorld clamps it |
-| `chanfix_servername` | `chanfix_servername` | `gnuworld6.undernet.org` | The chanfix server for OPLIST (phase 12); `""` for none |
+| `chanfix_servername` | `chanfix_servername` | unset | The chanfix server for OPLIST (phase 12); unset or `""`: none, OPLIST inert (GNUWorld's example names `gnuworld6.undernet.org`) |
 | `max_fingerprints` | `max_fingerprints` | 10 | Fingerprints per account (phase 10) |
 | `sasl_timeout` | `sasl_timeout` | `30` | SASL session timeout (phase 11) |
 
@@ -86,9 +88,8 @@ These GNUWorld keys are refused, the error naming the key and why: `sql_host`, `
 `sql_pass` (the database is `[core.database]`); `nickname`, `username`, `hostname`, `userdescription`, `mode` (the
 keys above); `w_server`, `w_nick` (W is not ported); `loc_message` (login-on-connect is not ported); `max_notes`,
 `note_duration`, `note_limit` (NOTE is not ported); `admin_logfile`, `command_logfile` (the file logs are not ported);
-`update_interval`, `webrelay_interval` (the database is followed by LISTEN/NOTIFY, not polled); `cache_interval`,
-`preload_user_days` (every account is cached); `connection_check_frequency`, `connection_retry_total` (the core's pool
-reconnects); `reject_app_on_userfraud` (GNUWorld reads it nowhere); `prometheus_enable`, `prometheus_ip`,
+`webrelay_interval` (web notices come by LISTEN/NOTIFY, not polled); `cache_interval`, `preload_user_days` (every
+account is cached); `connection_retry_total` (the core's pool reconnects); `reject_app_on_userfraud` (GNUWorld reads it nowhere); `prometheus_enable`, `prometheus_ip`,
 `prometheus_port` (metrics are the core's).
 
 ## Commands
@@ -115,8 +116,19 @@ unknown command 3; a CTCP 5), counted per client and per IP address (an IPv6 add
 five times that, or above `output_flood` bytes, is told so (`Flood me will you? I'm not going to listen to you
 anymore.` and GNUWorld's two others) and ignored: its ban mask (`*!ident@host`, `*!~*@host` for an unverified ident) is
 added to the ignore list for an hour, lifted by the expiry timer after that, and nothing from the client or from any
-client matching the mask is read meanwhile. With `FLOOD_MESSAGES` 1 in the `variables` table, `relay_channel` gets
-`[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`. Admins are exempt once access levels land (phase 4).
+client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. With `FLOOD_MESSAGES` 1 in the `variables`
+table, `relay_channel` gets `[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`. Admins are exempt once access levels
+land (phase 4).
+
+A client is named as ircu shows it, as GNUWorld's `getNickUserHost()`: a client with `+x` and an account by its hidden
+host (`<account>.<hidden_host suffix of the network config>`), never its real host, in its ignore mask, SHOWIGNORE, the
+relay lines and the command log. Words are split on spaces only, as GNUWorld's tokenizer: a line of only a tab is an
+unknown command, not `Incomplete command`.
+
+### Encoding
+
+GNUWorld's databases often hold Latin-1 texts (in a `SQL_ASCII` database). The module reads each text as the database's
+bytes and decodes it as UTF-8 where it is valid, else as Latin-1, and sends UTF-8.
 
 ## Network grant
 
@@ -144,5 +156,7 @@ sends them.
 
 All of them, with GNUWorld's source and their status, are in
 [`specs/cservice-deviations.md`](../../specs/cservice-deviations.md). The ones phase 1 shows: MOTD and the other
-commands not ported are unknown commands; no SILENCE is set on the network (X drops an ignored mask's messages
-itself); the VERSION reply; HELP's English fallback for a client whose language lacks a topic.
+commands not ported are unknown commands, though their help rows are still in GNUWorld's `help` table and HELP shows
+them; no SILENCE is set on the network (X drops an ignored mask's messages itself); the VERSION reply; HELP's English
+fallback for a client whose language lacks a topic; the texts sent as UTF-8; the command log as a text line only;
+every config key has a default; `chanfix_servername` unset by default.

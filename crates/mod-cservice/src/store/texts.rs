@@ -1,5 +1,5 @@
 //! The texts GNUWorld keeps in its database, held in memory: `variables` (`loadConfigData`, cservice.cc 6914-6931),
-//! `languages` and `translations` (`loadTranslationTable`, 2106-2135) and `help` (`loadHelpTable`, 2049-2057), read
+//! `languages` and `translations` (`loadTranslationTable`, 2106-2135) and `help` (`loadHelpTable`, 2049-2058), read
 //! with GNUWorld's own queries and looked up as GNUWorld does ([`Texts::response`], [`Texts::help`],
 //! [`Texts::variable`]). [`Texts::load`] is the one function that (re)reads them, for the load and for REHASH.
 //!
@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use sqlx::{PgPool, Row};
 
-/// GNUWorld's English, `languages.id` 1: the default language and the fallback (cservice.cc 2066, 2087).
+/// GNUWorld's English, `languages.id` 1: the default language and the fallback (cservice.cc 2067, 2088).
 pub const ENGLISH: i32 = 1;
 
 /// The text `getResponse` gives when neither the user's language, English nor the caller has one (cservice.cc
@@ -189,7 +189,7 @@ impl Texts {
         self.languages.get(code)
     }
 
-    /// GNUWorld's `getResponse` (cservice.cc 2064-2100): response `id` in `language` (the user's; `None` for a
+    /// GNUWorld's `getResponse` (cservice.cc 2064-2101): response `id` in `language` (the user's; `None` for a
     /// client not logged in, English), else in English, else `default` when it is not empty, else [`NO_RESPONSE`].
     /// The text is a printf template the caller fills ([`fill`]).
     pub fn response(&self, language: Option<i32>, id: i32, default: &str) -> String {

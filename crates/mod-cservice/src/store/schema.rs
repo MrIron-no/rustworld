@@ -13,7 +13,7 @@ pub const NEEDED: &[(&str, &[&str])] = &[
     // loadTranslationTable (cservice.cc 2106-2135).
     ("languages", &["id", "code", "name"]),
     ("translations", &["language_id", "response_id", "text"]),
-    // loadHelpTable (cservice.cc 2049-2057).
+    // loadHelpTable (cservice.cc 2049-2058).
     ("help", &["language_id", "topic", "contents"]),
 ];
 

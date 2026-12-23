@@ -1,4 +1,4 @@
-//! Dispatch against cservice.cc 761-909 (OnPrivateMessage), 181-262 (the registration) and 1248-1300 (OnCTCP).
+//! Dispatch against cservice.cc 761-909 (OnPrivateMessage), 181-264 (the registration) and 1248-1302 (OnCTCP).
 
 use super::*;
 use crate::testkit::{
@@ -6,14 +6,14 @@ use crate::testkit::{
     send, sent,
 };
 
-/// Every kept command's flood points as GNUWorld registers it (cservice.cc 181-262).
+/// Every kept command's flood points as GNUWorld registers it (cservice.cc 181-264).
 #[test]
 fn each_kept_command_costs_gnuworlds_points() {
     let expected: &[(&str, u16)] = &[
         ("SHOWCOMMANDS", 3), // 181
         ("LOGIN", 30),       // 182
         ("ACCESS", 5),       // 183-185
-        ("CHANINFO", 3),     // 186
+        ("CHANINFO", 3),     // 186, 219
         ("ISREG", 4),        // 187
         ("VERIFY", 3),       // 188
         ("HELP", 4),         // 191
@@ -68,8 +68,9 @@ fn each_kept_command_costs_gnuworlds_points() {
     assert_eq!(table, expected);
 }
 
-/// What is not ported is not registered: SEARCH (189, commented out), RANDOM, NOTE, NOTES, W, OPERJOIN, OPERPART,
-/// QUOTE and MOTD; HELLO only with `allow_hello`; the lookup is case-insensitive.
+/// What is not ported is not registered: SEARCH (189, commented out), MOTD (190), RANDOM (192), NOTE and NOTES
+/// (195-198), W (200-202), OPERJOIN and OPERPART (234-235), QUOTE (256); HELLO (264) only with `allow_hello`; the
+/// lookup is case-insensitive.
 #[test]
 fn unported_commands_are_not_registered() {
     for name in [

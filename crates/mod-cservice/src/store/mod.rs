@@ -40,7 +40,7 @@ impl Store {
     pub async fn open(pool: PgPool) -> Result<Store, StoreError> {
         schema::check(&pool).await?.map_err(StoreError::Schema)?;
         let texts = Texts::load(&pool).await?;
-        // cservice.cc 296: GNUWorld's query of the server's time.
+        // cservice.cc 297: GNUWorld's query of the server's time.
         let server: i32 = sqlx::query_scalar("SELECT date_part('epoch', CURRENT_TIMESTAMP)::int")
             .fetch_one(&pool)
             .await?;

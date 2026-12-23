@@ -13,7 +13,7 @@ realname = "For help type: /msg X help"
 umodes = "+idk"                         # empty, or + followed by letters from i k d w g I o
 
 # Log each command run (GNUWorld's command log record): "HELP by nick!ident@host" under module::<instance>::commands.
-log_commands = true                     # GNUWorld's example comment says "Default: no" but sets yes; yes it is
+log_commands = true                     # GNUWorld's example sets yes (its "Default: no" comment is stale)
 
 # Channels. relay_channel gets flood warnings as server notices ("[X] MSG-FLOOD from ..."), when the variables row
 # FLOOD_MESSAGES is 1. The others are read by later phases.

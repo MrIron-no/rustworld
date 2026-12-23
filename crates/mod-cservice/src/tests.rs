@@ -92,3 +92,18 @@ async fn a_client_that_quits_is_forgotten() {
     assert_eq!(m.flood().client(ALICE), crate::flood::ClientData::default());
     assert!(m.flood().is_ignored(ALICE, "alice!~al@host.example"));
 }
+
+/// An expiry timer the host refuses is an error, which fails the load (`init` returns it).
+#[test]
+fn a_refused_expiry_timer_is_an_error() {
+    let mut m = Cservice::new(Config::parse(&table("")).unwrap());
+    let (ctx, rx) = rustworld_core::Ctx::new_for_test("cservice", Default::default(), None);
+    assert!(m.arm_expire(&ctx).is_ok());
+    drop(rx);
+    match m.arm_expire(&ctx) {
+        Err(ModuleError::Other(msg)) => {
+            assert!(msg.starts_with("arming the expiry timer"), "{msg}")
+        }
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
