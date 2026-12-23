@@ -1,21 +1,335 @@
-//! `doCommonAuth` (cservice.cc 8379-8817): what a successful login does.
+//! `doCommonAuth` (cservice.cc 8379-8817): what a successful login does, in GNUWorld's order.
+//!
+//! 1. Every session already bound to the user gets the multi-login warning (8396-8408, `noticeAllAuthedClients`
+//!    6555-6580: cut at 511 bytes, counted towards its output flood).
+//! 2. `users_lastseen`: a row made when there is none, then the last seen time, real `nick!ident@host` and numeric IP
+//!    (8411-8432).
+//! 3. The session is bound (8434-8449); `F_LOGGEDIN` is not kept (R7).
+//! 4. `user_sec_history` gets a `LOGIN` row (8452).
+//! 5. "AUTHENTICATION SUCCESSFUL as %s" (response 2) in the user's language (8454-8455).
+//! 6. With `ALERT_FAILED_LOGINS` 1, the failed attempts since the last login (176); the user's count reset
+//!    (8458-8470).
+//! 7. For a second session, the list of the others (180-182, 8472-8501).
+//! 8. An admin's relay line (`logAdminMessage` below 900, `logPrivAdminMessage` from 900 with GNUWorld's stray `)`),
+//!    or the greeting (9998) for anyone else (8503-8526).
+//! 9. The network account (`AccountSet`: the user's name, `users.id` and `makeAccountFlags`, R6), unless the client
+//!    came with an account (`LoC`, 8535-8537). A refused account unbinds the session and stops here (R5).
+//! 10. AUTOHIDE's `+x` (8540-8542) is not done: it needs scope `user.opmode` (ledger, later).
+//! 11. A globally suspended user is told and nothing more is done (8548-8552; reachable only by a live `+r` connect).
+//! 12. Bans on the client's channels (8557-8564, phase 8), auto-op, auto-voice and auto-invite (8566-8687, phase 5)
+//!     and the supporter notices (8693-8763, phase 12) are later phases' hooks.
+//! 13. The saved notices, oldest first, each as a notice, then deleted (8792-8815).
 
 use rustworld_core::Ctx;
-use rustworld_mesh::{SessionId, State};
+use rustworld_mesh::{Action, Outcome, SessionId, State};
+use tracing::Level;
 
 use crate::Cservice;
+use crate::accounts::account_flags;
+use crate::cache::records::{User, user_flags};
+use crate::store::texts::{Arg, fill};
+use crate::store::users::{self, SecHistory};
+
+/// `language::auth_success` (responses.h 34).
+pub const AUTH_SUCCESS: i32 = 2;
+/// `language::auth_failed_logins` (responses.h 212).
+pub const AUTH_FAILED_LOGINS: i32 = 176;
+/// `language::following_clients_auth` (responses.h 216).
+pub const FOLLOWING_CLIENTS_AUTH: i32 = 180;
+/// `language::suspend_if_not_you` (responses.h 217).
+pub const SUSPEND_IF_NOT_YOU: i32 = 181;
+/// `language::account_unusable_suspendme` (responses.h 218).
+pub const ACCOUNT_UNUSABLE_SUSPENDME: i32 = 182;
+/// `language::greeting` (responses.h 271).
+pub const GREETING: i32 = 9998;
+
+/// The room of `noticeAllAuthedClients`' buffer (cservice.cc 6562: `char buffer[512]`, one byte for the NUL).
+pub const NOTICE_ALL_ROOM: usize = 511;
+
+/// The notice to a globally suspended user at login (cservice.cc 8549-8550).
+pub const SUSPENDED_NOTICE: &str = "..however your account has been suspended by a CService administrator. You will \
+                                    be unable to use any channel access you may have.";
+
+/// `text` cut to at most `room` bytes, at a character boundary (`vsnprintf`'s cut; the mesh carries UTF-8).
+pub fn cut(text: &str, room: usize) -> &str {
+    if text.len() <= room {
+        return text;
+    }
+    let mut end = room;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
 
 impl Cservice {
-    /// `doCommonAuth` for `session` and user `user_id` at local time `now` and database time `now_db`: the binding.
+    /// `noticeAllAuthedClients` (cservice.cc 6555-6580): `text`, cut at 511 bytes, to every session bound to user
+    /// `user_id`, counted towards each one's output flood.
+    pub(crate) fn notice_all_authed(&mut self, ctx: &Ctx, user_id: i32, text: &str) {
+        let text = cut(text, NOTICE_ALL_ROOM).to_owned();
+        let sessions = self
+            .cache
+            .user(user_id)
+            .map(|u| u.rt.sessions.clone())
+            .unwrap_or_default();
+        for s in sessions {
+            self.notice(ctx, s, &text);
+        }
+    }
+
+    /// `doCommonAuth(theClient, username)` (see the module documentation) for `session`, the user being the one its
+    /// network account names or else `user_id`, at local time `now` and database time `now_db`. `false` where
+    /// GNUWorld returns false (no user, a refused account, a failed query of saved notices).
     pub(crate) async fn do_common_auth(
         &mut self,
-        _ctx: &Ctx,
-        _net: &State,
+        ctx: &Ctx,
+        net: &State,
         session: SessionId,
         user_id: i32,
         now: i64,
-        _now_db: i64,
+        now_db: i64,
+    ) -> bool {
+        // 8380-8391: the client's own account first (`LoC`).
+        let by_account = net
+            .users
+            .get(&session)
+            .and_then(|u| u.account.as_deref())
+            .and_then(|a| self.cache.user_by_name(a))
+            .map(|u| u.record.id);
+        let loc = by_account.is_some();
+        let Some(user) = self
+            .cache
+            .user(by_account.unwrap_or(user_id))
+            .map(|u| u.record.clone())
+        else {
+            ctx.log_event(Level::ERROR, None, &format!("Unknown user: {user_id}"));
+            return false;
+        };
+        let Some(client) = net.users.get(&session) else {
+            return false;
+        };
+        let shown = Self::mask_of(net, session, false).unwrap_or_default();
+        let real = Self::mask_of(net, session, true).unwrap_or_default();
+        let (nick, ident, ip) = (client.nick.clone(), client.ident.clone(), client.ip.clone());
+        let me = self.config.nick.clone();
+        let uplink = ctx.member_name().to_owned();
+        // 1.
+        let multi = self
+            .cache
+            .user(user.id)
+            .is_some_and(|u| !u.rt.sessions.is_empty());
+        if multi {
+            let warning = format!(
+                "{shown} has just authenticated as you ({}). If this is not you, your account may have been \
+                 compromised. If you wish to suspend all your access as a precautionary measure, type \
+                 '\u{2}/msg {me}@{uplink} suspendme <password>'\u{2} and contact a CService representative to \
+                 resolve the problem. \u{2}** Note: You will NOT be able to use your account after you issue this \
+                 command **\u{2}",
+                user.user_name
+            );
+            self.notice_all_authed(ctx, user.id, &warning);
+        }
+        let pool = self.store.as_ref().map(|s| s.pool().clone());
+        // 2.
+        if let Some(pool) = &pool
+            && let Err(e) = users::login_lastseen(pool, user.id, now_db, &real, &ip).await
+        {
+            ctx.log_event(
+                Level::WARN,
+                None,
+                &format!("users_lastseen of {}: {e}", user.user_name),
+            );
+        }
+        // 3.
+        self.cache.bind(session, user.id, now);
+        // 4.
+        if let Some(pool) = &pool {
+            let row = SecHistory {
+                user_id: user.id,
+                user_name: &user.user_name,
+                command: "LOGIN",
+                ip: &ip,
+                hostmask: &real,
+                ident: &ident,
+            };
+            if let Err(e) = users::insert_sec_history(pool, &row).await {
+                ctx.log_event(
+                    Level::WARN,
+                    None,
+                    &format!("user_sec_history of {}: {e}", user.user_name),
+                );
+            }
+        }
+        // 5.
+        let lang = Some(user.language_id);
+        let text = self.texts().response(lang, AUTH_SUCCESS, "");
+        self.notice(ctx, session, &fill(&text, &[Arg::Str(&user.user_name)]));
+        // 6.
+        let failed = self.cache.user(user.id).map_or(0, |u| u.rt.failed_logins);
+        if self.texts().variable_int("ALERT_FAILED_LOGINS") == 1 && failed > 0 {
+            let text = self.texts().response(
+                lang,
+                AUTH_FAILED_LOGINS,
+                "There were %d failed login attempts since your last successful login.",
+            );
+            self.notice(ctx, session, &fill(&text, &[Arg::Int(i64::from(failed))]));
+        }
+        if let Some(u) = self.cache.user_mut(user.id) {
+            u.rt.failed_logins = 0;
+            u.rt.failed_login_ts = 0;
+        }
+        // 7.
+        if multi {
+            self.list_other_sessions(ctx, net, session, &user, &me, &uplink);
+        }
+        // 8.
+        let level = self.admin_access_level(Some(ctx), &user, false, now_db);
+        let totp = if user.has(user_flags::F_TOTP_ENABLED) {
+            "with TOTP "
+        } else {
+            ""
+        };
+        if level > 0 && level < 900 {
+            let line = format!(
+                "{nick} ({}) has authenticated {totp}at level {level}",
+                user.user_name
+            );
+            self.log_admin_message(ctx, net, &line);
+        } else if level >= 900 {
+            let line = format!(
+                "{nick} ({}) has authenticated {totp}at level {level})",
+                user.user_name
+            );
+            self.log_priv_admin_message(ctx, net, &line);
+        } else {
+            let greeting = self.texts().response(lang, GREETING, "");
+            if !greeting.is_empty() {
+                self.notice(ctx, session, &greeting);
+            }
+        }
+        // 9.
+        if !loc && !self.set_account(ctx, session, &user).await {
+            return false;
+        }
+        // 11.
+        if user.has(user_flags::F_GLOBAL_SUSPEND) {
+            self.notice(ctx, session, SUSPENDED_NOTICE);
+            return true;
+        }
+        // 12: hooks of phases 5, 8 and 12 (ledger rows L-later).
+        // 13.
+        let Some(pool) = pool else {
+            return true;
+        };
+        let saved = match users::notices(&pool, user.id).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                ctx.log_event(
+                    Level::WARN,
+                    None,
+                    &format!("saved notices of {}: {e}", user.user_name),
+                );
+                return false;
+            }
+        };
+        for text in &saved {
+            self.notice(ctx, session, text);
+        }
+        if let Err(e) = users::delete_notices(&pool, user.id).await {
+            ctx.log_event(
+                Level::WARN,
+                None,
+                &format!("deleting the saved notices of {}: {e}", user.user_name),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Step 7 (cservice.cc 8472-8501): the other sessions of `user`, to `session`.
+    fn list_other_sessions(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        session: SessionId,
+        user: &User,
+        me: &str,
+        uplink: &str,
     ) {
-        self.cache.bind(session, user_id, now);
+        let lang = Some(user.language_id);
+        let head = self.texts().response(
+            lang,
+            FOLLOWING_CLIENTS_AUTH,
+            "The following clients are also authenticated as %s:",
+        );
+        self.notice(ctx, session, &fill(&head, &[Arg::Str(&user.user_name)]));
+        let others: Vec<String> = self
+            .cache
+            .user(user.id)
+            .map(|u| u.rt.sessions.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| *s != session)
+            .filter_map(|s| Self::mask_of(net, s, false))
+            .collect();
+        for other in others {
+            self.notice(ctx, session, &format!("    {other}"));
+        }
+        let advice = self.texts().response(
+            lang,
+            SUSPEND_IF_NOT_YOU,
+            "if any of these clients are not you, your account may have been compromised. If you wish to suspend \
+             all your access as a precautionary measure, type '\u{2}/msg %s@%s suspendme <password>'\u{2} and \
+             contact a CService representative to resolve the problem.",
+        );
+        self.notice(
+            ctx,
+            session,
+            &fill(&advice, &[Arg::Str(me), Arg::Str(uplink)]),
+        );
+        let note = self.texts().response(
+            lang,
+            ACCOUNT_UNUSABLE_SUSPENDME,
+            "\u{2}** Note: You will NOT be able to use your account after you issue this command **\u{2}",
+        );
+        self.notice(ctx, session, &note);
+    }
+
+    /// Step 9 (cservice.cc 8535-8537; `UserLogin`, src/server.cc 2583-2604): the network account of `session`, the
+    /// user's name, `users.id` and `makeAccountFlags` (R6), sent and its outcome awaited. A refusal unbinds the
+    /// session with a warning and returns `false` (R5); no answer in time is logged and the binding kept.
+    async fn set_account(&mut self, ctx: &Ctx, session: SessionId, user: &User) -> bool {
+        let action = Action::AccountSet {
+            target: session,
+            account: user.user_name.clone(),
+            id: u64::try_from(user.id).unwrap_or_default(),
+            flags: account_flags(user.flags),
+        };
+        match ctx.submit_with_outcome(action, None).await {
+            Outcome::Confirmed => true,
+            Outcome::Refused(why) => {
+                self.cache.unbind(session);
+                ctx.log_event(
+                    Level::WARN,
+                    None,
+                    &format!(
+                        "the network refused account {} for the login: {why}; the session is not logged in",
+                        user.user_name
+                    ),
+                );
+                false
+            }
+            Outcome::TimedOut => {
+                ctx.log_event(
+                    Level::WARN,
+                    None,
+                    &format!(
+                        "no answer from the network to account {} in time",
+                        user.user_name
+                    ),
+                );
+                true
+            }
+        }
     }
 }

@@ -1,0 +1,359 @@
+//! LOGIN (LOGINCommand.cc 40-77) and `doCommonAuth` (cservice.cc 8379-8817), through the dispatch, against
+//! PostgreSQL with GNUWorld's schema and data and the differential seed.
+
+use std::sync::Arc;
+
+use rustworld_core::{Delivery, Module, NetEvent};
+use rustworld_mesh::{Action, Outcome, SessionId, State};
+
+use super::*;
+use crate::auth::common::{NOTICE_ALL_ROOM, cut};
+use crate::auth::tests::{NOW, passwords};
+use crate::testkit::{
+    ALICE, BOB, CAROL, Sent, logged, module_started, module_started_on, network, notices_to,
+    privmsg, sent, user_id,
+};
+
+/// GNUWorld's greeting (response 9998, English).
+const GREETING: &str = "Remember: Nobody from CService will ever ask you for your password, do NOT give out your \
+                        password to anyone claiming to be CService.";
+
+/// `text` from `from` to `X@<server>`, each a minute after the one before (from [`NOW`]), so that LOGIN's 30 points
+/// never reach `input_flood`.
+async fn secure(m: &mut Cservice, ctx: &Ctx, net: &State, from: SessionId, text: &str) {
+    thread_local! {
+        static CLOCK: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+    let at = NOW + 60 * CLOCK.with(|c| c.replace(c.get() + 1));
+    m.on_message(ctx, net, &privmsg(from, text, true), at, at)
+        .await;
+}
+
+/// The success path (8379-8817) of a user at level 0, in GNUWorld's order: the success notice (2), the greeting
+/// (9998), then the network account (`users.id`, `makeAccountFlags`: F_INVIS 0x04 maps to nothing, F_FRAUD 0x08 to
+/// 0x008); `users_lastseen` and `user_sec_history` written with the real mask and numeric IP; the saved notices
+/// sent oldest first, then deleted.
+#[tokio::test]
+async fn a_login_as_gnuworld() {
+    let setup = passwords(
+        "UPDATE users SET flags = 12 WHERE user_name = 'alice'; \
+         INSERT INTO notices (user_id, message, last_updated) SELECT id, 'second', 20 FROM users \
+         WHERE user_name = 'alice'; \
+         INSERT INTO notices (user_id, message, last_updated) SELECT id, 'first 100%', 10 FROM users \
+         WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, log, net, db)) = module_started("login_ok", "", &setup).await else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
+    let id = u64::try_from(alice).unwrap();
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToUser(ALICE, "AUTHENTICATION SUCCESSFUL as alice".into()),
+            Sent::ToUser(ALICE, GREETING.into()),
+            Sent::Account(ALICE, "alice".into(), id, 0x008),
+            Sent::ToUser(ALICE, "first 100%".into()),
+            Sent::ToUser(ALICE, "second".into()),
+        ]
+    );
+    assert_eq!(m.cache().bound_user(ALICE), Some(alice));
+    let seen: (i32, String, String) = sqlx::query_as(
+        "SELECT last_seen, last_hostmask, last_ip FROM users_lastseen WHERE user_id = $1",
+    )
+    .bind(alice)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        seen,
+        (
+            i32::try_from(NOW).unwrap(),
+            "alice!~al@host.example".into(),
+            "192.0.2.1".into()
+        )
+    );
+    let history: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT user_name, command, ip, hostmask, ident FROM user_sec_history WHERE user_id = $1",
+    )
+    .bind(alice)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        history,
+        [(
+            "alice".into(),
+            "LOGIN".into(),
+            "192.0.2.1".into(),
+            "alice!~al@host.example".into(),
+            "~al".into()
+        )]
+    );
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM notices")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let flags: i32 = sqlx::query_scalar("SELECT flags FROM users WHERE id = $1")
+        .bind(alice)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(flags, 12, "F_LOGGEDIN never written (R7)");
+}
+
+/// With `ALERT_FAILED_LOGINS` 1 (cservice.config.sql) the failed attempts are told after the success notice (176's
+/// default), and the user's count starts again (8458-8470).
+#[tokio::test]
+async fn the_failed_attempts_are_told_and_reset() {
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("login_failed_told", "", &passwords("")).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice nope").await;
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice nope again").await;
+    let _ = sent(&log).await;
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
+    let notices = notices_to_skipping_account(&log, ALICE).await;
+    assert_eq!(
+        notices[..2],
+        [
+            "AUTHENTICATION SUCCESSFUL as alice".to_owned(),
+            "There were 2 failed login attempts since your last successful login.".to_owned()
+        ]
+    );
+    let u = m.cache().user(alice).unwrap();
+    assert_eq!((u.rt.failed_logins, u.rt.failed_login_ts), (0, 0));
+}
+
+/// The notices to `to`, the account sets left out.
+async fn notices_to_skipping_account(
+    log: &rustworld_core::ctx::HostLog,
+    to: SessionId,
+) -> Vec<String> {
+    sent(log)
+        .await
+        .into_iter()
+        .filter_map(|s| match s {
+            Sent::ToUser(t, text) if t == to => Some(text),
+            Sent::Account(..) => None,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+/// A second session (8396-8408, 8472-8501): the one already bound gets the warning (cut at 511 bytes, counted for its
+/// output flood); the new one gets the list of the others (180-182) after its success notice. `LOGIN =bob` is the
+/// user bob's session is logged in as (`getUserRecord`, 1443-1456).
+#[tokio::test]
+async fn a_second_session_warns_the_first() {
+    let setup = passwords("UPDATE users SET maxlogins = 2 WHERE user_name = 'alice';");
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_second", "", &setup).await else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(BOB, alice, 1));
+    let before = m.flood().client(BOB).output;
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN =bob alicepass").await;
+    let warning = "alice!~al@host.example has just authenticated as you (alice). If this is not you, your account \
+                   may have been compromised. If you wish to suspend all your access as a precautionary measure, \
+                   type '\u{2}/msg X@test.member suspendme <password>'\u{2} and contact a CService representative \
+                   to resolve the problem. \u{2}** Note: You will NOT be able to use your account after you issue \
+                   this command **\u{2}";
+    let advice = m.texts().response(Some(1), 181, "");
+    let note = m.texts().response(Some(1), 182, "");
+    let all = sent(&log).await;
+    assert_eq!(all[0], Sent::ToUser(BOB, warning.into()));
+    assert_eq!(
+        all[1..6],
+        [
+            Sent::ToUser(ALICE, "AUTHENTICATION SUCCESSFUL as alice".into()),
+            Sent::ToUser(
+                ALICE,
+                "The following clients are also authenticated as alice:".into()
+            ),
+            Sent::ToUser(ALICE, "    bob!bob@oper.example".into()),
+            Sent::ToUser(ALICE, advice),
+            Sent::ToUser(ALICE, note),
+        ]
+    );
+    assert_eq!(
+        m.flood().client(BOB).output - before,
+        u32::try_from(warning.len()).unwrap()
+    );
+    assert_eq!(m.cache().user(alice).unwrap().rt.sessions, [BOB, ALICE]);
+    let long = "é".repeat(400);
+    assert_eq!(cut(&long, NOTICE_ALL_ROOM).len(), 510);
+    assert_eq!(cut("short", NOTICE_ALL_ROOM), "short");
+}
+
+/// The admin relay lines (8503-8526): level 1 and 899 to `relay_channel` (`logAdminMessage`), 900 to
+/// `priv_relay_channel` with GNUWorld's stray `)`, "with TOTP " for a TOTP user; no greeting for an admin.
+#[tokio::test]
+async fn admins_are_relayed_by_level() {
+    let setup = passwords(
+        "UPDATE users SET password = (SELECT password FROM users WHERE user_name = 'alice'), flags = 0 \
+         WHERE user_name = 'Admin'; \
+         INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry) \
+         SELECT id, 5, 1, 1, '192.0.2.0/24', 0 FROM users WHERE user_name = 'Admin';",
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_admin", "", &setup).await else {
+        return;
+    };
+    let admin = user_id(&m, "Admin");
+    let star = m.cache().channel_by_name("*").unwrap().record.id;
+    for (access, flags, line) in [
+        (1, 0, "[X] alice (Admin) has authenticated at level 1"),
+        (899, 0, "[X] alice (Admin) has authenticated at level 899"),
+        (
+            900,
+            0x400,
+            "[X] alice (Admin) has authenticated with TOTP at level 900)",
+        ),
+    ] {
+        m.cache.level_mut(admin, star).unwrap().record.access = access;
+        m.cache.user_mut(admin).unwrap().record.flags = flags;
+        m.cache.unbind(ALICE);
+        secure(&mut m, &ctx, &net, ALICE, "LOGIN Admin alicepass").await;
+        let all = sent(&log).await;
+        assert_eq!(
+            all[0],
+            Sent::ToUser(ALICE, "AUTHENTICATION SUCCESSFUL as Admin".into())
+        );
+        assert_eq!(
+            all[1],
+            Sent::ToChannel("#coder-com".into(), line.into()),
+            "{access}"
+        );
+        assert!(!all.contains(&Sent::ToUser(ALICE, GREETING.into())));
+    }
+}
+
+/// R5: a session that has a network account already (carol: `carolacct`), or a user whose name the mesh refuses as
+/// an account (over 12 characters), gets GNUWorld's `AUTH_ERROR` text and counts nothing; a refused `AccountSet`
+/// unbinds the session with a warning.
+#[tokio::test]
+async fn accounts_the_network_will_not_take() {
+    let setup = passwords(
+        "INSERT INTO users (user_name, password, email, language_id, last_updated, last_updated_by) \
+         SELECT 'averyveryverylongname', password, 'l@example.test', 1, 0, 'test' FROM users \
+         WHERE user_name = 'alice';",
+    );
+    let refuse = |a: &Action| match a {
+        Action::AccountSet { account, .. } if account == "bob" => Outcome::Refused("no".into()),
+        _ => Outcome::Confirmed,
+    };
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started_on("login_r5", "", &setup, network(), refuse).await
+    else {
+        return;
+    };
+    secure(&mut m, &ctx, &net, CAROL, "LOGIN carol carolpass").await;
+    assert_eq!(
+        notices_to(&log, CAROL).await,
+        [
+            "AUTHENTICATION FAILED as carol due to an error. Please contact a CService representative"
+        ]
+    );
+    assert_eq!(m.flood().auth(CAROL).failed_logins, 0);
+    secure(
+        &mut m,
+        &ctx,
+        &net,
+        ALICE,
+        "LOGIN AveryVeryVeryLongName alicepass",
+    )
+    .await;
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        [
+            "AUTHENTICATION FAILED as AveryVeryVeryLongName due to an error. Please contact a CService representative"
+        ]
+    );
+    assert_eq!(m.cache().bound_user(ALICE), None);
+    let _ = logged();
+    secure(&mut m, &ctx, &net, BOB, "LOGIN bob bobpass").await;
+    assert_eq!(m.cache().bound_user(BOB), None);
+    assert!(
+        logged()
+            .iter()
+            .any(|(_, t)| t.contains("the network refused account bob")),
+    );
+}
+
+/// A client already logged in is told as whom (response 1, LOGINCommand.cc 51-56), before any IP restriction check
+/// (LOGIN is not checked before the command, cservice.cc 849), and the command fails: it is not logged.
+#[tokio::test]
+async fn a_logged_in_client_is_told_as_whom() {
+    let setup = passwords(
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry) \
+         SELECT id, 5, 1, 1, '198.51.100.1', 0 FROM users WHERE user_name = 'bob';",
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_already", "", &setup).await
+    else {
+        return;
+    };
+    assert!(m.cache.bind(ALICE, user_id(&m, "bob"), 1));
+    let _ = logged();
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["Sorry, You are already authenticated as bob"]
+    );
+    assert!(!logged().iter().any(|(_, t)| t.starts_with("LOGIN by")));
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN").await;
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["SYNTAX: LOGIN <username> <password>"]
+    );
+}
+
+/// R3: a client that connects with an account after the load is logged in as `OnNick` does (its flags checked, then
+/// `doCommonAuth` as `LoC`: the notices, no account sent); one of a burst (connect time unknown or before the load)
+/// is bound silently.
+#[tokio::test]
+async fn a_live_connect_is_logged_in_and_a_burst_bound() {
+    let mut state = (*network()).clone();
+    for (session, nick, connected) in [(7u128, "dan", 5u64), (8, "erin", 0)] {
+        let mut u = state.users.get(&ALICE).unwrap().clone();
+        u.nick = nick.into();
+        u.account = Some("alice".into());
+        u.connected_ms = connected;
+        state.users.insert(SessionId(session), u);
+    }
+    let net = Arc::new(state);
+    let setup = passwords("UPDATE users SET maxlogins = 3 WHERE user_name = 'alice';");
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started_on("login_r3", "", &setup, net, |_: &Action| Outcome::Confirmed).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    let deliver = |session: u128| Delivery {
+        event: NetEvent::UserConnected {
+            session: SessionId(session),
+            nick: String::new(),
+        },
+        snapshot: Arc::clone(&net),
+        seq: None,
+    };
+    m.handle(&ctx, deliver(8)).await.unwrap();
+    assert_eq!(m.cache().bound_user(SessionId(8)), Some(alice));
+    assert!(sent(&log).await.is_empty());
+    m.handle(&ctx, deliver(7)).await.unwrap();
+    assert_eq!(m.cache().bound_user(SessionId(7)), Some(alice));
+    let all = sent(&log).await;
+    assert!(
+        !all.iter().any(|s| matches!(s, Sent::Account(..))),
+        "{all:?}"
+    );
+    assert!(all.contains(&Sent::ToUser(
+        SessionId(7),
+        "AUTHENTICATION SUCCESSFUL as alice".into()
+    )));
+    assert!(all.iter().any(|s| matches!(s, Sent::ToUser(SessionId(8), t) if t.contains("has just authenticated as you"))));
+}

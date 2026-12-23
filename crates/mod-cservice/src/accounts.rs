@@ -11,7 +11,9 @@
 //! session is phase 3's). An account name the mesh does not allow (`valid_account`; GNUWorld's names may be longer
 //! than 12) is never a session's account, so such a user is never bound.
 //!
-//! Binding only: GNUWorld's login side of a live `+r` connect (`doCommonAuth`, 4471) is phase 3's.
+//! A session that connects with an account after the module's load (a live `+r` connect) is logged in as GNUWorld's
+//! `OnNick` does (`doCommonAuth`, 4471: the notices, `users_lastseen`, `user_sec_history`, no account sent); one of a
+//! burst, or present at load or in a `Resync`, is bound silently (R3, [`Cservice::is_live_connect`]).
 //!
 //! # Account flags
 //!
@@ -91,13 +93,19 @@ impl Cservice {
         else {
             return;
         };
+        self.send_flags_of(ctx, net, session, user.record.flags);
+    }
+
+    /// `sendAccountFlags` (cservice.cc 9092-9102) of user flags `user_flags` for `session`: sent when they map to other
+    /// account flags than the session's.
+    fn send_flags_of(&self, ctx: &Ctx, net: &State, session: SessionId, user_flags: u32) {
         let Some(client) = net.users.get(&session) else {
             return;
         };
         let Some(account) = client.account.clone() else {
             return;
         };
-        let flags = account_flags(user.record.flags);
+        let flags = account_flags(user_flags);
         if client.account_meta.flags == flags {
             return;
         }
@@ -140,15 +148,45 @@ impl Cservice {
         }
     }
 
-    /// A session connected (`OnNick`, cservice.cc 4446-4473): bound if it has an account.
-    pub(crate) fn on_user_connected(
+    /// Whether `session` connected after the module's load (its `connected_ms` later than the load), so that its
+    /// account is a live `+r` connect rather than one of a burst (R3; GNUWorld: not `isBursting()`, cservice.cc
+    /// 4467-4470). A session of unknown connect time (0) counts as a burst.
+    pub fn is_live_connect(&self, net: &State, session: SessionId) -> bool {
+        net.users
+            .get(&session)
+            .is_some_and(|u| u.connected_ms != 0 && u.connected_ms > self.loaded_ms)
+    }
+
+    /// A session connected (`OnNick`, cservice.cc 4446-4473) at local time `now` and database time `now_db`: with an
+    /// account, its flags checked (4457-4463), then bound silently if it is part of a burst, or by `doCommonAuth` (as
+    /// a login with the account it has, `LoC`: no account sent) if it is a live connect (R3).
+    pub(crate) async fn on_user_connected(
         &mut self,
         ctx: &Ctx,
         net: &State,
         session: SessionId,
         now: i64,
+        now_db: i64,
     ) {
-        self.bind_session(ctx, net, session, now);
+        let user = net
+            .users
+            .get(&session)
+            .and_then(|u| u.account.as_deref())
+            .and_then(|a| self.cache.user_by_name(a))
+            .map(|u| (u.record.id, u.record.flags));
+        match user {
+            Some((id, flags))
+                if self.is_live_connect(net, session)
+                    && self.cache.bound_user(session).is_none() =>
+            {
+                self.send_flags_of(ctx, net, session, flags);
+                self.do_common_auth(ctx, net, session, id, now, now_db)
+                    .await;
+            }
+            _ => {
+                self.bind_session(ctx, net, session, now);
+            }
+        }
     }
 
     /// A session's account changed (`OnAccount`, cservice.cc 4393-4408).

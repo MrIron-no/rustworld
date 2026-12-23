@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::info;
+use crate::commands::{info, login};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -69,6 +69,21 @@ macro_rules! sync_handler {
             req: &'a Request<'a>,
         ) -> BoxFuture<'a, bool> {
             Box::pin(async move { $f(m, ctx, net, req) })
+        }
+        run as Handler
+    }};
+}
+
+/// An `async fn(&mut Cservice, &Ctx, &State, &Request) -> bool` command as a [`Handler`].
+macro_rules! async_handler {
+    ($f:path) => {{
+        fn run<'a>(
+            m: &'a mut Cservice,
+            ctx: &'a Ctx,
+            net: &'a State,
+            req: &'a Request<'a>,
+        ) -> BoxFuture<'a, bool> {
+            Box::pin($f(m, ctx, net, req))
         }
         run as Handler
     }};
@@ -130,7 +145,13 @@ pub static COMMANDS: &[CommandInfo] = &[
         1,
         sync_handler!(info::showcommands),
     ),
-    c("LOGIN", "<username> <password>", 30, 3),
+    landed(
+        "LOGIN",
+        "<username> <password>",
+        30,
+        3,
+        async_handler!(login::login),
+    ),
     c(
         "ACCESS",
         "[channel] [username] [-min n] [-max n] [-op] [-voice] [-none] [-modif]",
@@ -257,6 +278,8 @@ pub struct Request<'a> {
     pub words: Vec<&'a str>,
     /// The command run.
     pub command: &'static CommandInfo,
+    /// The local time (GNUWorld's `time(NULL)`), unix seconds.
+    pub now: i64,
     /// The database time (GNUWorld's `currentTime()`).
     pub now_db: i64,
 }
@@ -494,6 +517,7 @@ impl Cservice {
                 .map(|u| u.record.language_id),
             words,
             command: info,
+            now,
             now_db,
         };
         if handler(self, ctx, net, &request).await && self.config.log_commands {

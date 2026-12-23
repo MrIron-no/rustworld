@@ -107,6 +107,7 @@ async fn each_result_has_gnuworlds_text() {
                 }
             );
             assert_eq!(m.cache().bound_user(ALICE), Some(user_id(&m, "alice")));
+            let _ = sent(&log).await;
         } else {
             assert_eq!(processed, Processed::Failed(text.to_owned()));
             assert_eq!(notices_to(&log, ALICE).await, [text], "{user}");

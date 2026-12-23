@@ -45,14 +45,22 @@ pub(crate) fn network() -> Arc<State> {
 
 /// The module with `config`, on a test host whose network is [`network`].
 pub(crate) fn module(config: &str) -> (Cservice, Ctx, HostLog, Arc<State>) {
-    let net = network();
+    module_on(config, network(), |_: &Action| Outcome::Confirmed)
+}
+
+/// The module with `config` on a test host with network `net` answering each action with `answer`.
+pub(crate) fn module_on(
+    config: &str,
+    net: Arc<State>,
+    answer: impl Fn(&Action) -> Outcome + Send + Sync + 'static,
+) -> (Cservice, Ctx, HostLog, Arc<State>) {
     let m = Cservice::new(Config::parse(&toml::from_str(config).unwrap()).unwrap());
     let (ctx, log) = Ctx::new_for_test_answering(
         "cservice",
         m.manifest().scopes,
         Some(ME),
         Arc::clone(&net),
-        |_: &Action| Outcome::Confirmed,
+        answer,
     );
     (m, ctx, log, net)
 }
@@ -75,11 +83,25 @@ pub(crate) async fn module_started(
     config: &str,
     setup: &str,
 ) -> Option<(Cservice, Ctx, HostLog, Arc<State>, TestDb)> {
+    module_started_on(test, config, setup, network(), |_: &Action| {
+        Outcome::Confirmed
+    })
+    .await
+}
+
+/// [`module_started`] with network `net` and the host answering each action with `answer`.
+pub(crate) async fn module_started_on(
+    test: &str,
+    config: &str,
+    setup: &str,
+    net: Arc<State>,
+    answer: impl Fn(&Action) -> Outcome + Send + Sync + 'static,
+) -> Option<(Cservice, Ctx, HostLog, Arc<State>, TestDb)> {
     let db = seeded_database(test).await?;
     if !setup.is_empty() {
         sqlx::raw_sql(setup).execute(&db.pool).await.unwrap();
     }
-    let (mut m, ctx, log, net) = module(config);
+    let (mut m, ctx, log, net) = module_on(config, net, answer);
     m.start(&ctx, db.pool.clone(), None).await.unwrap();
     let _ = log.take().await;
     Some((m, ctx, log, net, db))
@@ -130,6 +152,8 @@ pub(crate) enum Sent {
     ToUser(SessionId, String),
     /// From the server to the channel.
     ToChannel(String, String),
+    /// An account set: the session, the account, its id and flags.
+    Account(SessionId, String, u64, u64),
 }
 
 /// The notices sent since the last call.
@@ -151,6 +175,12 @@ pub(crate) async fn sent(log: &HostLog) -> Vec<Sent> {
                 kind: MsgKind::Notice,
                 text,
             } => Sent::ToChannel(c, text),
+            Action::AccountSet {
+                target,
+                account,
+                id,
+                flags,
+            } => Sent::Account(target, account, id, flags),
             other => panic!("unexpected action {other:?}"),
         })
         .collect()

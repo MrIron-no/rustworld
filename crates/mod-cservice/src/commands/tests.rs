@@ -164,6 +164,7 @@ async fn help_for_a_french_client() {
         language: Some(2),
         words,
         command: crate::dispatch::lookup("HELP", false).unwrap(),
+        now: 100,
         now_db: 100,
     };
     let lines = |t: &str| crate::dispatch::notice_lines(t, crate::dispatch::NOTICE_ROOM);

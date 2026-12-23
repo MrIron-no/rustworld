@@ -124,6 +124,8 @@ pub struct Cservice {
     star_warning: crate::access::StarWarning,
     /// The database time the login delay counts from (R2): the load and every `Resync`.
     login_anchor: i64,
+    /// The local time of the load, unix milliseconds (R3's live connects come after it).
+    loaded_ms: u64,
 }
 
 impl Cservice {
@@ -140,6 +142,7 @@ impl Cservice {
             triggers: true,
             star_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
+            loaded_ms: 0,
         }
     }
 
@@ -260,6 +263,7 @@ impl Module for Cservice {
                     "cservice database ready"
                 );
             }
+            self.loaded_ms = rustworld_util::time::now_unix_ms();
             self.start_login_delay(self.current_time(Cservice::now()));
             self.warn_totp_switch(ctx);
             self.bind_all(ctx, &ctx.snapshot(), Cservice::now());
@@ -285,7 +289,10 @@ impl Module for Cservice {
                     self.on_session_gone(*session);
                 }
                 NetEvent::UserConnected { session, .. } => {
-                    self.on_user_connected(ctx, &d.snapshot, *session, Cservice::now());
+                    let now = Cservice::now();
+                    let now_db = self.current_time(now);
+                    self.on_user_connected(ctx, &d.snapshot, *session, now, now_db)
+                        .await;
                 }
                 NetEvent::AccountChange { session, account } => {
                     let account = account.as_deref();

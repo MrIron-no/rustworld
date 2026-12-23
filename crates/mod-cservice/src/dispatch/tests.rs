@@ -103,11 +103,14 @@ async fn secure_only_commands_are_refused_on_a_plain_path() {
         );
     }
     assert_eq!(m.flood().client(ALICE).points, 0);
-    // On the secure path LOGIN is looked up (its phase has not landed: an unknown command, no answer).
+    // On the secure path LOGIN is looked up and run (phase 3): no such user, its 30 points.
     m.on_message(&ctx, &net, &privmsg(ALICE, "LOGIN a b", true), 100, 100)
         .await;
-    assert!(sent(&log).await.is_empty());
-    assert_eq!(m.flood().client(ALICE).points, 3);
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["AUTHENTICATION FAILED as a"]
+    );
+    assert_eq!(m.flood().client(ALICE).points, 30);
 }
 
 /// 772-775: an empty line is answered and costs nothing.
