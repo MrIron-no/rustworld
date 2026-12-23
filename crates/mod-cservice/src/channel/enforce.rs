@@ -9,7 +9,7 @@ use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
 use tracing::Level;
 
-use super::{LEVEL_OP, act, net_channel, split_modes};
+use super::{LEVEL_OP, net_channel, split_modes};
 use crate::Cservice;
 use crate::cache::records::channel_flags;
 
@@ -63,8 +63,13 @@ impl Cservice {
         if self.opped_in(ctx, net, name, now_db).is_none() {
             return;
         }
-        let list = Self::members_where(net, name, |s, op, _| op && !Self::is_service(net, s));
+        let list = Self::all_ops(net, name);
         self.change_members(ctx, net, name, 'o', false, &list);
+    }
+
+    /// The members `deopAllOnChan` deops on network channel `name`: every op but channel services.
+    pub(crate) fn all_ops(net: &State, name: &str) -> Vec<SessionId> {
+        Self::members_where(net, name, |s, op, _| op && !Self::is_service(net, s))
     }
 
     /// `deopAllUnAuthedOnChan(theChan)` (cservice.cc 4618-4668): every opped member who is not logged in, or whose
@@ -73,6 +78,20 @@ impl Cservice {
         let Some(id) = self.opped_in(ctx, net, name, now_db) else {
             return;
         };
+        let list = self.unauthed_ops(ctx, net, name, id, now_db);
+        self.change_members(ctx, net, name, 'o', false, &list);
+    }
+
+    /// The members `deopAllUnAuthedOnChan` deops on network channel `name` of registered channel `id`: every op not
+    /// logged in or with an effective access under 100, but channel services.
+    pub(crate) fn unauthed_ops(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        name: &str,
+        id: i32,
+        now_db: i64,
+    ) -> Vec<SessionId> {
         let mut list = Vec::new();
         for s in Self::members_where(net, name, |_, op, _| op) {
             let low = match self.cache.bound_user(s) {
@@ -85,7 +104,7 @@ impl Cservice {
                 list.push(s);
             }
         }
-        self.change_members(ctx, net, name, 'o', false, &list);
+        list
     }
 
     /// `deopSuspendedOnChan(theChan, theUser)` (cservice.cc 4670-4705): every session of user `user_id` opped on the
@@ -133,7 +152,7 @@ impl Cservice {
         c.rt.last_topic = now_db;
         let name = c.record.name.clone();
         if let (Some(chan), Some(me)) = (net_channel(net, &name), ctx.my_pseudo()) {
-            act(
+            self.act(
                 ctx,
                 Action::Topic {
                     source: Source::PseudoAct(me),
@@ -179,47 +198,9 @@ impl Cservice {
             return;
         };
         if !mine.op {
-            let channel = chan.name.clone();
-            act(
-                ctx,
-                Action::Mode {
-                    source: Source::Server,
-                    channel: channel.clone(),
-                    modes: "+R".to_owned(),
-                    args: Vec::new(),
-                },
-            );
-            let nick = net
-                .users
-                .get(&me)
-                .map(|u| u.nick.clone())
-                .unwrap_or_default();
-            act(
-                ctx,
-                Action::Mode {
-                    source: Source::Server,
-                    channel: channel.clone(),
-                    modes: "+o".to_owned(),
-                    args: vec![nick],
-                },
-            );
-            if !record.channel_mode.is_empty() {
-                let (modes, args) = split_modes(&record.channel_mode);
-                act(
-                    ctx,
-                    Action::Mode {
-                        source: Source::PseudoAct(me),
-                        channel,
-                        modes,
-                        args,
-                    },
-                );
+            for action in Self::reop(ctx, net, &chan.name, me, &record.channel_mode) {
+                self.act(ctx, action);
             }
-            ctx.log_event(
-                Level::INFO,
-                None,
-                &format!("Performed reop for channel {}", chan.name),
-            );
         }
         self.do_auto_topic(ctx, net, id, now_db);
         if self.texts().variable_int(BAN_CHECK_ON_BURST) == 1 {
@@ -231,5 +212,50 @@ impl Cservice {
         if record.has(channel_flags::F_STRICTOP) {
             self.deop_all_unauthed_on_chan(ctx, net, name, now_db);
         }
+    }
+
+    /// `doTheRightThing`'s reop of X (`me`) on network channel `channel` (its step 1): the server's `+R` and `+o`,
+    /// X's `channel_mode` when it is set, and "Performed reop for channel %s" logged at INFO. The acts are returned.
+    pub(crate) fn reop(
+        ctx: &Ctx,
+        net: &State,
+        channel: &str,
+        me: SessionId,
+        channel_mode: &str,
+    ) -> Vec<Action> {
+        let nick = net
+            .users
+            .get(&me)
+            .map(|u| u.nick.clone())
+            .unwrap_or_default();
+        let mut acts = vec![
+            Action::Mode {
+                source: Source::Server,
+                channel: channel.to_owned(),
+                modes: "+R".to_owned(),
+                args: Vec::new(),
+            },
+            Action::Mode {
+                source: Source::Server,
+                channel: channel.to_owned(),
+                modes: "+o".to_owned(),
+                args: vec![nick],
+            },
+        ];
+        if !channel_mode.is_empty() {
+            let (modes, args) = split_modes(channel_mode);
+            acts.push(Action::Mode {
+                source: Source::PseudoAct(me),
+                channel: channel.to_owned(),
+                modes,
+                args,
+            });
+        }
+        ctx.log_event(
+            Level::INFO,
+            None,
+            &format!("Performed reop for channel {channel}"),
+        );
+        acts
     }
 }

@@ -226,3 +226,82 @@ async fn kick_masks() {
         )
     );
 }
+
+/// B3 (audit, security M2): the kicks go as one paced batch, each member once however many targets name it.
+#[tokio::test]
+async fn kicks_are_one_paced_batch() {
+    let Some((mut m, ctx, log, net, _id, _db)) = started("kick_paced", "").await else {
+        return;
+    };
+    let _ = log.take().await;
+    crate::testkit::ask(
+        &mut m,
+        &ctx,
+        &net,
+        ALICE,
+        "KICK #cs-a *!*@*.example,carol,*!ca@*,bob",
+    )
+    .await;
+    let (plain, paced) = log.take().await;
+    assert_eq!(plain, []);
+    assert_eq!(paced.len(), 1);
+    assert_eq!(paced[0].per_interval, super::KICK_BURST);
+    assert_eq!(paced[0].interval, super::KICK_INTERVAL);
+    assert_eq!(
+        paced[0].actions,
+        [
+            kicked(BOB, "(alice) No reason supplied"),
+            kicked(CAROL, "(alice) No reason supplied"),
+        ]
+    );
+}
+
+/// Re-audit (2026-12-23, security Low): one KICK kicks at most [`super::KICK_MAX_TARGETS`] members, the first found in
+/// the channel's order; GNUWorld has no cap (KICKCommand.cc 103-218, `kickMembers` in src/server.cc).
+#[tokio::test]
+async fn one_kick_is_capped() {
+    let mut b = rustworld_mesh::testkit::StateBuilder::new()
+        .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
+        .umodes(1000, "+k")
+        .user(1, "alice", "~al", "host.example", "192.0.2.1")
+        .member("#cs-a", 1000, true, false)
+        .member("#cs-a", 1, true, false);
+    let extra = super::KICK_MAX_TARGETS as u128 + 10;
+    for i in 0..extra {
+        let s = 10_000 + i;
+        b = b
+            .user(s, &format!("m{i}"), "m", "mass.example", "198.51.100.7")
+            .member("#cs-a", s, false, false);
+    }
+    let net = std::sync::Arc::new(b.build());
+    let Some((mut m, ctx, log, net, _id, _db)) =
+        crate::commands::chantest::started_on("kick_cap", "", net, |_: &Action| {
+            rustworld_mesh::Outcome::Confirmed
+        })
+        .await
+    else {
+        return;
+    };
+    let (ok, acts) = run(
+        &mut m,
+        &ctx,
+        &log,
+        &net,
+        ALICE,
+        "KICK #cs-a *!*@mass.example",
+    )
+    .await;
+    assert!(ok);
+    assert_eq!(acts.len(), super::KICK_MAX_TARGETS);
+    let first: Vec<SessionId> = (0..super::KICK_MAX_TARGETS as u128)
+        .map(|i| SessionId(10_000 + i))
+        .collect();
+    let kicked: Vec<SessionId> = acts
+        .iter()
+        .filter_map(|a| match a {
+            Action::Kick { target, .. } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kicked, first);
+}

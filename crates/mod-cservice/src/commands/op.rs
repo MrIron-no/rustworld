@@ -15,7 +15,8 @@ use rustworld_util::irc::casefold;
 use crate::Cservice;
 use crate::cache::records::{Channel, User, channel_flags, user_flags};
 use crate::channel::presence::BAN_NO_OP_LEVEL;
-use crate::channel::{LEVEL_OP, act, net_channel};
+use crate::channel::responses::{ISNT_ALLOWED_OPPED, USER_SUSPENDED, default_of};
+use crate::channel::{LEVEL_OP, net_channel};
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::verify::DONT_SEE_THEM;
 use crate::dispatch::Request;
@@ -51,14 +52,12 @@ pub const NOOP_SET: i32 = 84;
 pub const STRICTOP_NOT_AUTHED: i32 = 85;
 /// `language::strictop_insuf_access` (responses.h 122).
 pub const STRICTOP_INSUF_ACCESS: i32 = 86;
-/// `language::im_not_opped` (responses.h 207): OP's; English has no row, so its default is shown (T12).
+/// `language::im_not_opped` (responses.h 207): OP's, and DEOP's too (T12); English has no row, so its default shows.
 pub const IM_NOT_OPPED: i32 = 171;
 /// `level::voice` and `level::devoice` (levels.h 55-56).
 pub const LEVEL_VOICE: i32 = 25;
 /// `level::deop` (levels.h 64).
 pub const LEVEL_DEOP: i32 = 100;
-/// DEOP's own "I'm not opped" notice, hard-coded (DEOPCommand.cc 106, T12).
-pub const DEOP_NOT_OPPED: &str = "I'm not opped in %s";
 
 /// What the command does to its targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,12 +246,10 @@ fn members(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, kind: Ki
             return false;
         };
         if !x.op {
-            let text = if kind == Kind::Op {
-                m.texts()
-                    .response(lang, IM_NOT_OPPED, "I'm not opped in %s")
-            } else {
-                DEOP_NOT_OPPED.to_owned()
-            };
+            // OPCommand.cc 125; DEOP's text is hard-coded in GNUWorld (DEOPCommand.cc 106): one response (T12).
+            let text = m
+                .texts()
+                .response(lang, IM_NOT_OPPED, "I'm not opped in %s");
             m.notice(ctx, req.from, &fill(&text, &[Arg::Str(&p.chan.name)]));
             return false;
         }
@@ -298,7 +295,7 @@ fn members(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, kind: Ki
     let (letter, set) = kind.change();
     m.change_members(ctx, net, &p.net_name, letter, set, &kept);
     if p.chan.has(channel_flags::F_OPLOG) {
-        oplog(ctx, net, &p, &own_nick, kind, &kept);
+        oplog(m, ctx, net, &p, &own_nick, kind, &kept);
     }
     true
 }
@@ -361,9 +358,9 @@ fn check_target(
     Some(target)
 }
 
-/// OP's own checks of `target` (OPCommand.cc 199-252), each refusal told to the sender: a global suspension ("The user
-/// %s (%s) has been suspended by a CService Administrator."), STRICTOP's two (85 with the nick, 86 with the user), a
-/// ban at 75 or less ("%s isn't allowed to be opped on %s").
+/// OP's own checks of `target` (OPCommand.cc 199-252), each refusal told to the sender in its language: a global
+/// suspension ([`USER_SUSPENDED`]), STRICTOP's two (85 with the nick, 86 with the user), a ban at 75 or less
+/// ([`ISNT_ALLOWED_OPPED`]).
 fn op_target(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -380,10 +377,10 @@ fn op_target(
         .as_ref()
         .filter(|u| u.has(user_flags::F_GLOBAL_SUSPEND))
     {
-        let text = format!(
-            "The user {} ({nick}) has been suspended by a CService Administrator.",
-            u.user_name
-        );
+        let text = m
+            .texts()
+            .response(lang, USER_SUSPENDED, default_of(USER_SUSPENDED));
+        let text = fill(&text, &[Arg::Str(&u.user_name), Arg::Str(nick)]);
         m.notice(ctx, req.from, &text);
         return None;
     }
@@ -423,8 +420,14 @@ fn op_target(
     if m.is_banned_on_chan(net, p.chan.id, target)
         .is_some_and(|b| b.level <= BAN_NO_OP_LEVEL)
     {
-        let text = format!("{nick} isn't allowed to be opped on {chan_name}");
-        m.notice(ctx, req.from, &text);
+        let text = m
+            .texts()
+            .response(lang, ISNT_ALLOWED_OPPED, default_of(ISNT_ALLOWED_OPPED));
+        m.notice(
+            ctx,
+            req.from,
+            &fill(&text, &[Arg::Str(nick), Arg::Str(chan_name)]),
+        );
         return None;
     }
     Some(target)
@@ -432,7 +435,15 @@ fn op_target(
 
 /// The OPLOG line (`NoticeChannelOps`, src/client.cc 384-405): `<nick> (<user>) opped: <nick>, <nick>` (or deopped,
 /// voiced, devoiced) as a `WALLCHOPS` from X to the channel; not counted in the output flood.
-fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept: &[SessionId]) {
+fn oplog(
+    m: &Cservice,
+    ctx: &Ctx,
+    net: &State,
+    p: &Preamble,
+    own_nick: &str,
+    kind: Kind,
+    kept: &[SessionId],
+) {
     let nicks: Vec<&str> = kept
         .iter()
         .filter_map(|s| net.users.get(s).map(|u| u.nick.as_str()))
@@ -443,16 +454,16 @@ fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept:
         kind.verb(),
         nicks.join(", ")
     );
-    notice_channel_ops(ctx, &p.net_name, text);
+    notice_channel_ops(m, ctx, &p.net_name, text);
 }
 
 /// `NoticeChannelOps(channel, text)` (src/client.cc 384-405), the channel commands' OPLOG line: `text` as a
 /// `WALLCHOPS` from X to network channel `channel`; not counted in the output flood.
-pub(crate) fn notice_channel_ops(ctx: &Ctx, channel: &str, text: String) {
+pub(crate) fn notice_channel_ops(m: &Cservice, ctx: &Ctx, channel: &str, text: String) {
     let Some(me) = ctx.my_pseudo() else {
         return;
     };
-    act(
+    m.act(
         ctx,
         Action::Message {
             source: Source::Pseudo(me),

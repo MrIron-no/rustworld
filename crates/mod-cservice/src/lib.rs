@@ -51,6 +51,7 @@ pub mod commands;
 pub mod config;
 pub mod dispatch;
 pub mod flood;
+pub mod metrics;
 pub mod store;
 pub mod sync;
 #[cfg(test)]
@@ -131,8 +132,8 @@ pub fn manifest(config: &Config) -> Manifest {
             EventKind::Timer,
             EventKind::DbNotify,
             EventKind::Join,
+            EventKind::Part,
             EventKind::MemberStatus,
-            EventKind::ChannelModeChange,
         ]),
         scopes: SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
         network: NetworkNeeds {
@@ -186,6 +187,12 @@ pub struct Cservice {
     own_join: Option<(String, Option<rustworld_core::StateSeq>)>,
     /// The reop timer (`connection_check_frequency`), once armed.
     reop_timer: Option<u64>,
+    /// When the last sweep ran, local milliseconds ([`channel::sweep`]).
+    last_sweep_ms: Option<u64>,
+    /// Whether a sweep asked for inside the rate limit's window waits for the reop timer.
+    sweep_due: bool,
+    /// The channel acts refused while the current event is handled (logged once at its end).
+    refusals: crate::channel::Refusals,
 }
 
 impl Cservice {
@@ -210,6 +217,9 @@ impl Cservice {
             bursted: false,
             own_join: None,
             reop_timer: None,
+            last_sweep_ms: None,
+            sweep_due: false,
+            refusals: crate::channel::Refusals::default(),
         }
     }
 
@@ -271,9 +281,11 @@ impl Cservice {
         Ok(())
     }
 
-    /// The reop timer: `performReops` (T10), the timer armed again.
+    /// The reop timer: `performReops` (T10) and a sweep due ([`Cservice::reop_tick`]), the timer armed again.
     pub(crate) fn on_reop_timer(&mut self, ctx: &Ctx, net: &State) {
-        self.perform_reops(ctx, net, self.current_time(Cservice::now()));
+        let now_ms = rustworld_util::time::now_unix_ms();
+        let now_db = self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+        self.reop_tick(ctx, net, now_ms, now_db);
         if let Err(e) = self.arm_reop(ctx) {
             ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
         }
@@ -411,6 +423,11 @@ impl Module for Cservice {
                 NetEvent::Timer { id } if self.reop_timer == Some(*id) => {
                     self.on_reop_timer(ctx, &d.snapshot);
                 }
+                NetEvent::Part { channel, .. } => {
+                    // `OnPart`'s `handleChannelPart` (cservice.cc 5008-5014, 1304-1306) looks the channel up first: a
+                    // part marks it used (T5). The rest of `handleChannelPart` is phase 9's.
+                    self.touch_channel(channel, self.current_time(Cservice::now()));
+                }
                 NetEvent::Join {
                     channel, session, ..
                 } => {
@@ -453,16 +470,25 @@ impl Module for Cservice {
                     // R2: a (re)established link starts the login delay; a `Resync` alone (a module that fell
                     // behind) does not, so an overflowed inbox cannot hold logins back.
                     self.start_login_delay(self.current_time(Cservice::now()));
-                    self.burst_on_ready(ctx, &d.snapshot, self.current_time(Cservice::now()));
+                    let now_ms = rustworld_util::time::now_unix_ms();
+                    let now_db =
+                        self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+                    self.burst_on_ready(ctx, &d.snapshot, now_ms, now_db);
                 }
                 NetEvent::Resync => {
                     self.reconcile(ctx, &d.snapshot).await;
                     self.bind_all(ctx, &d.snapshot, Cservice::now());
                     self.flood
                         .retain_sessions(|s| d.snapshot.users.contains_key(s));
+                    // Member status events may have been dropped with the inbox: enforce again.
+                    let now_ms = rustworld_util::time::now_unix_ms();
+                    let now_db =
+                        self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+                    self.request_sweep(ctx, &d.snapshot, now_ms, now_db);
                 }
                 _ => {}
             }
+            self.log_refusals(ctx);
             Ok(())
         })
     }

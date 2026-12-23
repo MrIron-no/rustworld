@@ -77,6 +77,11 @@ fn service_act(seq: u64, by: Option<u128>, act: ServiceAct) -> Event {
 
 /// Server 9 as a service member whose grant holds `scopes`; user 3 is its pseudo-user in both states.
 fn with_service(old: &mut State, new: &mut State, scopes: &[Scope]) {
+    with_service_user(old, new, 3, scopes);
+}
+
+/// Server 9 as a service member whose grant holds `scopes`; user `pseudo` is its pseudo-user in both states.
+fn with_service_user(old: &mut State, new: &mut State, pseudo: u128, scopes: &[Scope]) {
     let mut c: NetConfig = netconfig(1);
     c.members = vec![NetMember {
         id: ServerId(9),
@@ -99,7 +104,7 @@ fn with_service(old: &mut State, new: &mut State, scopes: &[Scope]) {
     }];
     for s in [old, new] {
         s.network = Some(c.clone());
-        s.users.get_mut(&sid(3)).unwrap().owner = OriginId {
+        s.users.get_mut(&sid(pseudo)).unwrap().owner = OriginId {
             server: ServerId(9),
             incarnation: Incarnation(1),
         };
@@ -505,6 +510,56 @@ fn the_last_change_that_happened_wins() {
     assert_eq!(
         statuses(&old, &new, &hints),
         [(sid(3), true, false, Some(sid(2)), false, false)]
+    );
+}
+
+/// Among the changes that happened, an op's (or a granted service's) is preferred over a plain member's: a real op's
+/// `+o` and a plain member's redundant `+o` of the same target in one update name the op, in either order.
+#[test]
+fn an_ops_change_is_preferred_over_a_plain_members() {
+    let (old, new) = third((false, false), (true, false));
+    for hints in [
+        [
+            mode(1, 1, "#c", vec![op(3, true)]),
+            mode(2, 2, "#c", vec![op(3, true)]),
+        ],
+        [
+            mode(1, 2, "#c", vec![op(3, true)]),
+            mode(2, 1, "#c", vec![op(3, true)]),
+        ],
+    ] {
+        assert_eq!(
+            statuses(&old, &new, &hints),
+            [(sid(3), true, false, Some(sid(1)), false, false)]
+        );
+    }
+    // A service granted `channel.mode` (not a member, user 4) is preferred over a plain member too.
+    let with_four = |target_op: bool| {
+        users()
+            .user(4, "x", "i", "h", "10.0.0.4")
+            .member("#c", 1, true, false)
+            .member("#c", 2, false, false)
+            .member("#c", 3, target_op, false)
+            .build()
+    };
+    let (mut old2, mut new2) = (with_four(false), with_four(true));
+    with_service_user(&mut old2, &mut new2, 4, &[Scope::ChannelMode]);
+    let hints = [
+        mode(1, 4, "#c", vec![op(3, true)]),
+        mode(2, 2, "#c", vec![op(3, true)]),
+    ];
+    assert_eq!(
+        statuses(&old2, &new2, &hints),
+        [(sid(3), true, false, Some(sid(4)), false, false)]
+    );
+    // Between two plain members the last still wins.
+    let hints = [
+        mode(1, 2, "#c", vec![op(3, true)]),
+        mode(2, 3, "#c", vec![op(3, true)]),
+    ];
+    assert_eq!(
+        statuses(&old, &new, &hints),
+        [(sid(3), true, false, Some(sid(3)), false, false)]
     );
 }
 

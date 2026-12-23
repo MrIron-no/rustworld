@@ -184,7 +184,9 @@ pub async fn newpass(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>
 }
 
 /// SUSPENDME (SUSPENDMECommand.cc 36-79): with the right password and at least one other session, the user suspends
-/// itself globally; its sessions stay logged in. Fails in every case, as GNUWorld's (`return false`).
+/// itself globally; its sessions stay logged in. Fails in every case, as GNUWorld's (`return false`). A client at
+/// LOGIN's cap of failed logins (`MAX_FAILED_LOGINS`) is refused before its password is checked, and a wrong password
+/// counts towards the cap (R40).
 pub async fn suspendme(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
     if req.words.len() < 2 {
         m.notice(ctx, req.from, &req.command.usage());
@@ -194,6 +196,13 @@ pub async fn suspendme(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
         m.notice(ctx, req.from, NOT_LOGGED_IN);
         return false;
     };
+    // R40 (user decision 2026-12-23): LOGIN's cap on the client's failed logins (cs:7038-7043), checked first, so a
+    // capped client has no password checked; its wrong passwords count towards it.
+    let max = crate::auth::unsigned(m.texts().variable_int("MAX_FAILED_LOGINS"));
+    if max > 0 && m.flood.auth(req.from).failed_logins >= max {
+        m.notice(ctx, req.from, SUSPENDME_FAILED);
+        return false;
+    }
     let sessions = m.cache.user(user.id).map_or(0, |u| u.rt.sessions.len());
     let typed = req.words[1..].join(" ");
     if !password_matches(&user.password, &typed) {
@@ -204,6 +213,8 @@ pub async fn suspendme(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
         if let Some(u) = m.cache.user_mut(user.id) {
             u.rt.failed_logins = u.rt.failed_logins.wrapping_add(1);
         }
+        let a = m.flood.auth_mut(req.from);
+        a.failed_logins = a.failed_logins.wrapping_add(1);
         m.notice(ctx, req.from, SUSPENDME_FAILED);
         return false;
     }

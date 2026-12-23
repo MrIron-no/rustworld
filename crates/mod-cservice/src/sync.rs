@@ -460,6 +460,17 @@ impl Cservice {
         if origin != Origin::InitialLoad {
             // At the load the bindings are made from the snapshot afterwards (`bind_all`).
             self.account_changes(ctx, net, changes);
+            self.purged_channels(ctx, net, changes);
+        }
+    }
+
+    /// A channel purged (on the web, or its row deleted) is left as PURGE leaves it
+    /// ([`Cservice::leave_purged_channel`]): GNUWorld never sees such a purge (Q4).
+    fn purged_channels(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange]) {
+        for c in changes {
+            if let CacheChange::ChannelPurged { name, in_chan, .. } = c {
+                self.leave_purged_channel(ctx, net, name, *in_chan);
+            }
         }
     }
 

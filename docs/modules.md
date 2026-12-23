@@ -410,7 +410,10 @@ GNUWorld's `theChanUser` in `OnChannelModeO`:
 
 Only a mode change that happened counts: the member holds the letter so after the update and did not before. A mode
 ircu3 refused (a plain member's `-o` after an op's `+o`) or one that changed nothing (`+v` on a voiced member) is not
-named. When one update changes a member's op (or voice) more than once, the last such change decides. When both the
+named. When one update changes a member's op (or voice) more than once, the last such change decides, with one
+preference: a change by a server, by a user who held op on the channel before the update, or by a pseudo-user of a
+service granted `channel.mode` wins over a change by a plain member (one without op), so a plain member's redundant
+`+o` next to a real op's cannot take the credit; within each class the last wins. When both the
 op and the voice changed, `by` is the op's actor. A `CLEARMODE` clears the actor only for the letters `o` and `v` it
 names, and only if ircu3 accepted it from that user (an oper with `OPMODE`, or a service granted
 `channel.clearmode`). `-o+o` in one update changes nothing, so no event comes. `by` is one actor per event, where

@@ -11,8 +11,16 @@
 //! across a link loss keeps its channels, and nothing is joined again.
 //!
 //! X joins each AUTOJOIN channel with `BurstJoin` itself, opped, with the channel's TS and modes; `in_chan` and the
-//! join count are set at once, as GNUWorld does, and `doTheRightThing` runs when X's join comes back. A channel X is
-//! already on (after a hot upgrade) is not joined again: `doTheRightThing` runs at once.
+//! join count are set at once, as GNUWorld does, and `doTheRightThing` runs when X's join comes back; a channel held
+//! already (a second link-up) is not counted again. A channel X is already on (after a hot upgrade) is not joined
+//! again: `doTheRightThing` runs at once. A channel X is on that this load does not hold it in (not AUTOJOIN) is
+//! parted, as a restart would leave X out of it (T18).
+//!
+//! # The sweep
+//!
+//! After a `Resync`, or a `Ready` once this load has burst, the enforcement of `doTheRightThing` runs again on every
+//! channel X is in, without its auto-topic, rate-limited and paced ([`super::sweep`]), so the member status events a
+//! full inbox or a lost link dropped are made up for.
 //!
 //! # Member status (T11)
 //!
@@ -25,10 +33,11 @@ use rustworld_mesh::{Action, SessionId, Source, State};
 use rustworld_util::irc::casefold;
 use tracing::Level;
 
-use super::{LEVEL_OP, act, net_channel, split_modes, strip_modes};
+use super::{AutoMode, LEVEL_OP, auto_mode, net_channel, responses, split_modes, strip_modes};
 use crate::Cservice;
 use crate::access::ADMIN_CHANNEL;
-use crate::cache::records::{channel_flags, level_flags, user_flags};
+use crate::cache::records::{channel_flags, user_flags};
+use crate::store::texts::Arg;
 
 /// `sqlChannel::EV_IDLE` (sqlChannel.cc 91).
 pub const EV_IDLE: i32 = 11;
@@ -85,12 +94,15 @@ impl Cservice {
         }
     }
 
-    /// The burst's trigger at a `Ready` (T8): X already in the state, and this load not yet burst.
-    pub(crate) fn burst_on_ready(&mut self, ctx: &Ctx, net: &State, now_db: i64) {
-        if !self.bursted
-            && ctx
-                .my_pseudo()
-                .is_some_and(|me| net.users.contains_key(&me))
+    /// The burst's trigger at a `Ready` (T8): X already in the state, and this load not yet burst. Once it has burst,
+    /// a `Ready` (a link up again) asks for a sweep of X's channels instead, at local time `now_ms`
+    /// ([`Cservice::request_sweep`]).
+    pub(crate) fn burst_on_ready(&mut self, ctx: &Ctx, net: &State, now_ms: u64, now_db: i64) {
+        if self.bursted {
+            self.request_sweep(ctx, net, now_ms, now_db);
+        } else if ctx
+            .my_pseudo()
+            .is_some_and(|me| net.users.contains_key(&me))
         {
             self.burst_channels(ctx, net, now_db);
         }
@@ -121,8 +133,21 @@ impl Cservice {
             }
             let name = c.record.name.clone();
             if !c.record.has(channel_flags::F_AUTOJOIN) {
+                let in_chan = c.rt.in_chan;
                 if let Some(n) = netchan {
-                    act(ctx, plus_r(&n.name));
+                    self.act(ctx, plus_r(&n.name));
+                    // T18: after a hot upgrade X may still be on a channel this load does not hold it in (one it
+                    // joined by JOIN); a restart would not have joined it, so X leaves it.
+                    if let Some(me) = me.filter(|me| !in_chan && n.members.contains_key(me)) {
+                        self.act(
+                            ctx,
+                            Action::Part {
+                                session: me,
+                                channel: n.name.clone(),
+                                reason: String::new(),
+                            },
+                        );
+                    }
                 }
                 continue;
             }
@@ -131,8 +156,11 @@ impl Cservice {
                 c.record.has(channel_flags::F_FLOATLIM),
             );
             let ts = u64::try_from(c.record.channel_ts).ok().filter(|t| *t > 0);
-            c.rt.in_chan = true;
-            self.join_count += 1;
+            // A burst at a second link-up finds the channel held already: counted once.
+            let counted = std::mem::replace(&mut c.rt.in_chan, true);
+            if !counted {
+                self.count_join(ctx, 1);
+            }
             let Some(me) = me else {
                 continue;
             };
@@ -141,7 +169,7 @@ impl Cservice {
                 continue;
             }
             let (modes, args) = split_modes(&modes);
-            act(
+            self.act(
                 ctx,
                 Action::BurstJoin {
                     session: me,
@@ -185,9 +213,8 @@ impl Cservice {
     /// 4. the auto-topic, once `topic_duration` has passed since the last;
     /// 5. the join limit (phase 9);
     /// 6. nothing more for a client not logged in, 7. with an effective access of 0, 8. without a level row;
-    /// 9. AUTOVOICE: voiced (NOVOICE never read, T2), and nothing more;
-    /// 10. nothing more under NOOP, 11. or under STRICTOP below 100;
-    /// 12. AUTOOP: opped.
+    /// 9. the auto-mode ([`auto_mode`], the login's rule, T12): AUTOOP opped unless NOOP, or STRICTOP below 100; else
+    ///    AUTOVOICE voiced (NOVOICE never read, T2).
     pub fn handle_channel_join(
         &mut self,
         ctx: &Ctx,
@@ -203,7 +230,7 @@ impl Cservice {
             return;
         };
         if !netchan.modes.registered {
-            act(ctx, plus_r(&netchan.name));
+            self.act(ctx, plus_r(&netchan.name));
         }
         let Some(record) = self
             .cache
@@ -231,17 +258,10 @@ impl Cservice {
         let Some(flags) = self.cache.level(user_id, id).map(|l| l.record.flags) else {
             return;
         };
-        if flags & level_flags::F_AUTOVOICE != 0 {
-            self.change_members(ctx, net, channel, 'v', true, &[session]);
-            return;
-        }
-        if chan.has(channel_flags::F_NOOP)
-            || (chan.has(channel_flags::F_STRICTOP) && access < LEVEL_OP)
-        {
-            return;
-        }
-        if flags & level_flags::F_AUTOOP != 0 {
-            self.change_members(ctx, net, channel, 'o', true, &[session]);
+        match auto_mode(flags, chan.flags, access) {
+            Some(AutoMode::Op) => self.change_members(ctx, net, channel, 'o', true, &[session]),
+            Some(AutoMode::Voice) => self.change_members(ctx, net, channel, 'v', true, &[session]),
+            None => {}
         }
     }
 
@@ -261,15 +281,15 @@ impl Cservice {
     /// `seq`: `OnChannelModeO` (cservice.cc 4180-4330) for an op or a deop, of a channel X is in. A voice change only
     /// marks the channel used (`OnChannelModeV`, T2).
     ///
-    /// An op is undone under NOOP (but for a channel service), for a user suspended globally (the setter told "The
-    /// user %s (%s) has been suspended by a CService Administrator."), under STRICTOP for a client not logged in or
-    /// below 100 (but for a channel service), and for a client banned at 75 or less (but for a channel service; it is
-    /// told "You are not allowed to be opped on %s", the setter "%s isn't allowed to be opped on %s"). All but NOOP
-    /// make the setter bad. X's own op runs `doTheRightThing`. X's deop is relayed as "I've been deopped on %s!" and X
-    /// ops itself again.
+    /// An op is undone under NOOP (but for a channel service), for a user suspended globally (the setter told
+    /// [`responses::USER_SUSPENDED`]), under STRICTOP for a client not logged in or below 100 (but for a channel
+    /// service), and for a client banned at 75 or less (but for a channel service; it is told
+    /// [`responses::NOT_ALLOWED_OPPED`], the setter [`responses::ISNT_ALLOWED_OPPED`]). All but NOOP make the setter
+    /// bad. Each notice is in its recipient's language, GNUWorld's English text the default (T12). X's own op runs
+    /// `doTheRightThing`. X's deop is relayed as "I've been deopped on %s!" and X ops itself again.
     ///
     /// Then a bad setter that is not a channel service is deopped too; when there is anyone to deop, the setter is told
-    /// "The NOOP flag is set on %s" and "The STRICTOP flag is set on %s" as they are set, and the deops go as one act.
+    /// [`responses::WARN_NOOP`] and [`responses::WARN_STRICTOP`] as they are set, and the deops go as one act.
     /// MASSDEOPPRO is phase 9. Notices to X itself (its own acts) are not sent.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_member_status(
@@ -326,12 +346,9 @@ impl Cservice {
                 .filter(|u| u.has(user_flags::F_GLOBAL_SUSPEND))
             {
                 if let Some(s) = setter {
-                    let text = format!(
-                        "The user {} ({}) has been suspended by a CService Administrator.",
-                        user.user_name,
-                        nick(session)
-                    );
-                    self.notice(ctx, s, &text);
+                    let target = nick(session);
+                    let args = [Arg::Str(&user.user_name), Arg::Str(&target)];
+                    self.notice_response(ctx, s, responses::USER_SUSPENDED, &args);
                 }
                 deops.push(session);
                 bad = true;
@@ -354,15 +371,12 @@ impl Cservice {
             if banned && !service(session) {
                 deops.push(session);
                 bad = true;
-                let text = format!("You are not allowed to be opped on {}", chan.name);
-                self.notice(ctx, session, &text);
+                let args = [Arg::Str(&chan.name)];
+                self.notice_response(ctx, session, responses::NOT_ALLOWED_OPPED, &args);
                 if let Some(s) = setter {
-                    let text = format!(
-                        "{} isn't allowed to be opped on {}",
-                        nick(session),
-                        chan.name
-                    );
-                    self.notice(ctx, s, &text);
+                    let target = nick(session);
+                    let args = [Arg::Str(&target), Arg::Str(&chan.name)];
+                    self.notice_response(ctx, s, responses::ISNT_ALLOWED_OPPED, &args);
                 }
             }
             if Some(session) == me {
@@ -372,20 +386,19 @@ impl Cservice {
             self.log_admin_message(ctx, net, &format!("I've been deopped on {}!", chan.name));
             self.change_members(ctx, net, channel, 'o', true, &[session]);
         }
-        if let Some(s) = by.filter(|s| bad && !service(*s)) {
+        if let Some(s) = setter.filter(|s| bad && !service(*s)) {
             deops.push(s);
         }
         if deops.is_empty() {
             return;
         }
         if let Some(s) = setter {
+            let args = [Arg::Str(&chan.name)];
             if chan.has(channel_flags::F_NOOP) {
-                let text = format!("The NOOP flag is set on {}", chan.name);
-                self.notice(ctx, s, &text);
+                self.notice_response(ctx, s, responses::WARN_NOOP, &args);
             }
             if chan.has(channel_flags::F_STRICTOP) {
-                let text = format!("The STRICTOP flag is set on {}", chan.name);
-                self.notice(ctx, s, &text);
+                self.notice_response(ctx, s, responses::WARN_STRICTOP, &args);
             }
         }
         self.change_members(ctx, net, channel, 'o', false, &deops);
@@ -431,16 +444,24 @@ impl Cservice {
                 continue;
             };
             c.rt.in_chan = false;
-            let flags = c.record.flags & !channel_flags::F_AUTOJOIN;
+            let mut flags = c.record.flags & !channel_flags::F_AUTOJOIN;
             let name = c.record.name.clone();
-            if let Some(store) = &self.store
-                && let Err(e) = crate::store::channels::set_flags(store.pool(), id, flags).await
-            {
-                ctx.log_event(
-                    Level::WARN,
-                    None,
-                    &format!("writing the flags of channel {name}: {e}"),
-                );
+            if let Some(store) = &self.store {
+                match crate::store::channels::clear_flags(
+                    store.pool(),
+                    id,
+                    channel_flags::F_AUTOJOIN,
+                )
+                .await
+                {
+                    Ok(Some(written)) => flags = written,
+                    Ok(None) => {}
+                    Err(e) => ctx.log_event(
+                        Level::WARN,
+                        None,
+                        &format!("writing the flags of channel {name}: {e}"),
+                    ),
+                }
             }
             if let Some(c) = self.cache.channel_mut(id) {
                 c.record.flags = flags;

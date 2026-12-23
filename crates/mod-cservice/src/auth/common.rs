@@ -29,7 +29,8 @@ use tracing::Level;
 use crate::Cservice;
 use crate::accounts::account_flags;
 use crate::cache::records::{User, channel_flags, level_flags, user_flags};
-use crate::channel::net_channel;
+use crate::channel::responses::CANT_INVITE_BANNED;
+use crate::channel::{AutoMode, auto_mode, net_channel};
 use crate::commands::invite::{BAN_NO_INVITE_LEVEL, LEVEL_INVITE, invite_to};
 use crate::store::texts::{Arg, fill};
 use crate::store::users::{self, SecHistory};
@@ -292,8 +293,8 @@ impl Cservice {
     ///
     /// - a user not in the channel with AUTOINVITE and an access (`notify`) of 100 or more is invited, unless a ban
     ///   at 75 or more matches, which is told instead;
-    /// - a user in the channel is skipped under NOOP; else AUTOOP ops one not opped, or else AUTOVOICE voices one
-    ///   not voiced. STRICTOP is not checked (T12) and NOVOICE is not read (T2).
+    /// - a user in the channel gets the auto-mode of a join ([`auto_mode`], T12): AUTOOP ops one not opped, unless
+    ///   NOOP, or STRICTOP below 100; else AUTOVOICE voices one not voiced. NOVOICE is not read (T2).
     pub(crate) fn auto_modes_at_login(
         &mut self,
         ctx: &Ctx,
@@ -327,11 +328,7 @@ impl Cservice {
             if c.record.has(channel_flags::F_SUSPEND) {
                 continue;
             }
-            let (name, in_chan, noop) = (
-                c.record.name.clone(),
-                c.rt.in_chan,
-                c.record.has(channel_flags::F_NOOP),
-            );
+            let (name, in_chan, chan_flags) = (c.record.name.clone(), c.rt.in_chan, c.record.flags);
             let Some(chan) = net_channel(net, &name) else {
                 continue;
             };
@@ -350,23 +347,23 @@ impl Cservice {
                         .is_banned_on_chan(net, channel_id, session)
                         .is_some_and(|b| b.level >= BAN_NO_INVITE_LEVEL)
                     {
-                        let text = format!("Can't invite you to channel {name}, you are banned");
-                        self.notice(ctx, session, &text);
+                        let args = [Arg::Str(&name)];
+                        self.notice_response(ctx, session, CANT_INVITE_BANNED, &args);
                         continue;
                     }
-                    invite_to(ctx, net, &name, session);
+                    invite_to(self, ctx, net, &name, session);
                 }
                 continue;
             };
-            if noop {
-                continue;
-            }
-            if flags & level_flags::F_AUTOOP != 0 {
-                if !member.op {
+            let access = self.effective_access_level(ctx, user_id, channel_id, false, now_db);
+            match auto_mode(flags, chan_flags, access) {
+                Some(AutoMode::Op) if !member.op => {
                     self.change_members(ctx, net, &name, 'o', true, &[session]);
                 }
-            } else if flags & level_flags::F_AUTOVOICE != 0 && !member.voice {
-                self.change_members(ctx, net, &name, 'v', true, &[session]);
+                Some(AutoMode::Voice) if !member.voice => {
+                    self.change_members(ctx, net, &name, 'v', true, &[session]);
+                }
+                _ => {}
             }
         }
     }

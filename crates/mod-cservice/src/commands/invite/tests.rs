@@ -120,8 +120,9 @@ async fn invite_ban_notice() {
     );
 }
 
-/// INVITECommand.cc 58-75 (T12): the space form reads words 1 to 9 of the line (9 channels), the comma form, from a
-/// second word with a comma, the rest of the line split on commas, its pieces 0 to 9 (10 channels).
+/// INVITECommand.cc 58-75: the comma form, from a second word with a comma, reads the rest of the line split on
+/// commas, its pieces 0 to 9 (10 channels); the space form, where GNUWorld reads words 1 to 9 of the line (9
+/// channels), reads 10 as well (T12, user decision 2026-12-23).
 #[tokio::test]
 async fn invite_caps() {
     let Some((mut m, ctx, log, net, _id, _db)) = started("invite_caps", "").await else {
@@ -146,7 +147,7 @@ async fn invite_caps() {
     assert!(ok);
     assert_eq!(
         acts,
-        names[..9].iter().map(|n| not_reg(n)).collect::<Vec<_>>()
+        names[..10].iter().map(|n| not_reg(n)).collect::<Vec<_>>()
     );
     let (_, acts) = run(
         &mut m,

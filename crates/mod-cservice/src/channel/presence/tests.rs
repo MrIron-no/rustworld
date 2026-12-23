@@ -11,6 +11,7 @@ use rustworld_mesh::{MsgKind, MsgTarget, Outcome};
 
 use super::*;
 use crate::cache::load::Key;
+use crate::cache::records::level_flags;
 use crate::testkit::{ALICE, BOB, CAROL, ME, module_started_on, user_id};
 
 /// `dave`, a channel service (`+k`).
@@ -346,10 +347,34 @@ async fn a_join_in_gnuworlds_order() {
     );
     join(&mut m, ALICE, NOW);
     assert_eq!(acts(&log).await, [], "NOOP");
+    // T12: one rule with the login's. Both flags under NOOP voice; without NOOP they op.
+    m.cache.level_mut(carol, id).unwrap().record.flags =
+        level_flags::F_AUTOOP | level_flags::F_AUTOVOICE;
+    join(&mut m, CAROL, NOW);
+    assert_eq!(
+        acts(&log).await,
+        [mode(Source::PseudoAct(ME), "#cs-a", "+v", &["carol"])]
+    );
     m.cache.channel_mut(id).unwrap().record.flags = channel_flags::F_STRICTOP;
     m.cache.level_mut(bob, id).unwrap().record.access = 99;
     join(&mut m, BOB, NOW);
     assert_eq!(acts(&log).await, [], "STRICTOP below 100");
+    m.cache.level_mut(bob, id).unwrap().record.flags =
+        level_flags::F_AUTOOP | level_flags::F_AUTOVOICE;
+    join(&mut m, BOB, NOW);
+    assert_eq!(
+        acts(&log).await,
+        [mode(Source::PseudoAct(ME), "#cs-a", "+v", &["bob"])],
+        "STRICTOP below 100 voices a user with both"
+    );
+    m.cache.channel_mut(id).unwrap().record.flags = 0;
+    join(&mut m, CAROL, NOW);
+    assert_eq!(
+        acts(&log).await,
+        [mode(Source::PseudoAct(ME), "#cs-a", "+o", &["carol"])],
+        "both flags op"
+    );
+    m.cache.channel_mut(id).unwrap().record.flags = channel_flags::F_STRICTOP;
     m.cache.level_mut(bob, id).unwrap().record.access = 100;
     join(&mut m, BOB, NOW);
     join(&mut m, ALICE, NOW);
@@ -695,3 +720,6 @@ async fn a_channel_message_marks_the_channel_used() {
     deliver(&mut m, &ctx, &net, NetEvent::Message(msg), 1).await;
     assert!(m.cache.channel(id).unwrap().rt.last_used > 5);
 }
+
+mod fixes;
+mod sweep;

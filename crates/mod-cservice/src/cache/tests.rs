@@ -176,7 +176,8 @@ fn a_purged_channel_takes_its_levels_and_bans() {
         put(&mut c, Row::Channel(purged.clone())),
         [CacheChange::ChannelPurged {
             id: 10,
-            name: "#Foo".into()
+            name: "#Foo".into(),
+            in_chan: false
         }]
     );
     assert!(c.channel(10).is_none() && c.channel_by_name("#foo").is_none());
@@ -189,11 +190,14 @@ fn a_purged_channel_takes_its_levels_and_bans() {
         put(&mut c, Row::Channel(purged)).is_empty(),
         "not held, nothing to do"
     );
+    // The purge carries `in_chan`, so that X leaves a channel it was in.
+    c.channel_mut(11).unwrap().rt.in_chan = true;
     assert_eq!(
         c.apply(&Key::Channel(11), None),
         [CacheChange::ChannelPurged {
             id: 11,
-            name: "#a[".into()
+            name: "#a[".into(),
+            in_chan: true
         }]
     );
     assert_eq!(c.counts()[..4], [2, 0, 0, 0]);
@@ -503,7 +507,8 @@ fn the_reconcile_finds_deletions_and_changes() {
             },
             CacheChange::ChannelPurged {
                 id: 11,
-                name: "#a[".into()
+                name: "#a[".into(),
+                in_chan: false
             },
             CacheChange::ChannelRegistered { id: 12 },
             CacheChange::LevelChanged {
