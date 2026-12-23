@@ -1,4 +1,4 @@
-//! ACCESS (ACCESSCommand.cc 61-358) against the seeded database: #cs-a has alice 500 (AutoOp), bob 200 (AutoOp),
+//! ACCESS (ACCESSCommand.cc 61-360) against the seeded database: #cs-a has alice 500 (AutoOp), bob 200 (AutoOp),
 //! carol 100 (AutoVoice) and Admin 75; Admin has `*` 1000.
 
 use super::*;
@@ -15,7 +15,7 @@ fn setup(extra: &str) -> String {
     )
 }
 
-/// The lines of one user (ACCESSCommand.cc 281-312).
+/// The lines of one user (ACCESSCommand.cc 309-342).
 fn entry(user: &str, access: i32, flags: &str, automode: &str) -> [String; 3] {
     [
         format!("USER: {user} ACCESS: {access} {flags}"),
@@ -36,8 +36,8 @@ fn all_four() -> Vec<String> {
 }
 
 /// The usage (fewer than three words, 68-71, `ACCESS #chan` alone included, S12); not logged in; the whole list in
-/// GNUWorld's order with its end line (330); `L` for a user logged in now (S2); a pattern (`b*`), `=nick` (229-243),
-/// a pattern starting with `-` is `*` (225-227); no match (334).
+/// GNUWorld's order with its end line (354); `L` for a user logged in now (S2); a pattern (`b*`), `=nick` (260-273),
+/// a pattern starting with `-` is `*` (252-254); no match (356).
 #[tokio::test]
 async fn access_lists_and_patterns() {
     let Some((mut m, ctx, log, net, _db)) = module_started("access_list", "", &setup("")).await
@@ -88,8 +88,8 @@ async fn access_lists_and_patterns() {
     );
 }
 
-/// The options (122-201): `-min` and `-max` filter in the query, values over 1000 (or negative: unsigned) refused
-/// (24, 25); `-op`, `-voice`, `-none` and their mixes (264-279); `-modif` adds the last change (315-318); the words
+/// The options (116-212): `-min` and `-max` filter in the query, values over 1000 (or negative: unsigned) refused
+/// (24, 25); `-op`, `-voice`, `-none` and their mixes (293-307); `-modif` adds the last change (338-341); the words
 /// after `-modif` or `-op` are ignored, and the scan covers every word.
 #[tokio::test]
 async fn access_options() {
@@ -161,8 +161,8 @@ async fn access_options() {
     );
 }
 
-/// The suspended line with the time left computed exactly (S10(a)) and the reason (293-302), the unsuspended line
-/// of a reason with no expiry (303-309), and a user without a `users_lastseen` row left out (S10(c)).
+/// The suspended line with the time left computed exactly (S10(a)) and the reason (321-328), the unsuspended line
+/// of a reason with no expiry (329-334), and a user without a `users_lastseen` row left out (S10(c)).
 #[tokio::test]
 async fn access_suspensions_and_missing_lastseen() {
     let extra = format!(
@@ -197,7 +197,7 @@ async fn access_suspensions_and_missing_lastseen() {
     );
 }
 
-/// The cut at 15 (319-327): at 16 and at exactly 15 GNUWorld's two lines (S12); at 14 the end line; `-all` lifts it
+/// The cut at 15 (344-353): at 16 and at exactly 15 GNUWorld's two lines (S12); at 14 the end line; `-all` lifts it
 /// for an admin only.
 #[tokio::test]
 async fn access_stops_at_fifteen() {
@@ -247,8 +247,8 @@ async fn access_stops_at_fifteen() {
     );
 }
 
-/// The history search (79-92, 245-246): an admin may list a channel that is not registered, read from the database
-/// with its levels; anyone else is told it is not registered. `*` is for admins only (94-107).
+/// The history search (81-94, 274-275): an admin may list a channel that is not registered, read from the database
+/// with its levels; anyone else is told it is not registered. `*` is for admins only (96-108).
 #[tokio::test]
 async fn access_history_search_and_star() {
     let extra = "INSERT INTO channels (id, name, registered_ts, channel_ts, last_updated) \
@@ -289,7 +289,7 @@ async fn access_history_search_and_star() {
     assert_eq!(star[0], "USER: Admin ACCESS: 1000 L");
 }
 
-/// The option scan alone (122-201).
+/// The option scan alone (116-212).
 #[test]
 fn the_option_scan() {
     let o = options(

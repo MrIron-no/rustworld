@@ -16,12 +16,17 @@ cservice-api, psql, GNUWorld) within a second through triggers and LISTEN, or at
 ([The cache and its sync](#the-cache-and-its-sync)); relays the web notices; binds each network client logged in to an
 account to the user of that name and pushes its account flags ([Accounts](#accounts)).
 
-**Phase 3** (this state): LOGIN, NEWPASS, SUSPENDME and (switched on) HELLO, with GNUWorld's whole login chain: the
+**Phase 3**: LOGIN, NEWPASS, SUSPENDME and (switched on) HELLO, with GNUWorld's whole login chain: the
 login delay, the failed-login caps and alerts, global suspension, CERTONLY, TOTP (switched on), IP restrictions,
 MAXLOGINS, the lazily written SCRAM record, `users_lastseen`, `user_sec_history`, the multi-login warnings, the admin
 relay lines, the saved notices and the network account ([Logins](#logins)). Commands from a logged-in client are
 answered in its user's language, and admins (a level on `*`) are exempt from the flood limits. What a login does to
 channels (bans, auto-op, auto-voice, auto-invite) lands with phases 5 and 8.
+
+**Phase 4** (this state): GNUWorld's access computation ([Access levels](#access-levels)), FORCE and UNFORCE, the
+read commands ACCESS, CHANINFO, INFO, STATUS (with `STATUS *`), ISREG and VERIFY (with the coder-role answers),
+SHOWCOMMANDS' per-channel view, and the `adminlog` row of every successful command of an admin
+([The admin log](#the-admin-log)).
 
 ## Setup
 
@@ -117,7 +122,13 @@ the text.
 | Command | Answer |
 |---|---|
 | `HELP [command]` | The help of the topic (HELP without one) from the `help` table, a SET option also without SET; else `There is no help available for that topic.` |
-| `SHOWCOMMANDS [#channel]` | The level-0 commands; to an IRC operator also the (empty) operators' line. The per-channel view needs logins (phase 4) |
+| `SHOWCOMMANDS [#channel]` | The level-0 commands; to an IRC operator also the (empty) operators' line. With a registered channel, from a logged-in client, first the lines of its effective level on the channel and of its admin level, as GNUWorld lists them (commands of later phases included) |
+| `ACCESS <channel> <pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]` | The levels of the channel whose user name matches the pattern (`=nick` for the user a nick is logged in as), highest first: user, level and `L` when the user is logged in now; the automode; a suspension or an unsuspension reason; the last seen time; with `-modif` the last change. At most 15 (`-all` lifts it, for admins). Admins may name a purged channel (the history search); `*` is for admins only. Users without a `users_lastseen` row are left out, as GNUWorld |
+| `CHANINFO <#channel>`, `INFO <user>` | One command: a `#` anywhere names a channel. A user's view (the details by viewer: see [Access levels](#access-levels)), or a channel's owners, description, keywords, URL, welcome and flags; for admins the suspension and comment of a channel and, for one not registered, its last purge. The application view of an unregistered channel lands with the judge (phase 12) |
+| `STATUS <#channel>`, `STATUS *` | The channel's members, modes, flags, flood and limit settings, the logged-in users with their levels and, for admins, the forced levels; `*` for admins and coders: the service's counts and the `variables` |
+| `ISREG <#channel>` | `<channel> is registered.` or `<channel> is not registered.`; no login needed |
+| `VERIFY <nick>` | Whether the client is logged in and as whom, a service, an IRC operator, an admin (Representative 1-500, Administrator 501-949, Developer 950-1000, Alumni) or a coder on `coder_channel` (Representative 1-199, Contributer 200-399, Developer 400-498, Senior 499 and above); no login needed |
+| `FORCE <#channel>`, `UNFORCE <channel>` | An admin's temporary access on a channel, its admin level ([FORCE](#force)) |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); `=nick` logs in as the user that nick is logged in as |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password and no notice to the other sessions, as GNUWorld |
@@ -152,6 +163,40 @@ unknown command, not `Incomplete command`.
 
 GNUWorld's databases often hold Latin-1 texts (in a `SQL_ASCII` database). The module reads each text as the database's
 bytes and decodes it as UTF-8 where it is valid, else as Latin-1, and sends UTF-8.
+
+## Access levels
+
+Every command that needs a level on a channel reads GNUWorld's effective level, in GNUWorld's order: a user suspended
+globally has 0; a forced level ([FORCE](#force)) is the level; no level on the channel is 0; a suspended channel is 0;
+a suspended level (`suspend_expires` later than the database's time) is 0; on `*` the admin level; else the level's
+access. When the command asks for it (STATUS, SHOWCOMMANDS), each of the three refusals is told, in English, to every
+session logged in to the user: `Your account has been suspended.`, `The channel <channel> has been suspended by a
+cservice administrator.`, `Your access on <channel> has been suspended.` The admin level is the access on `*` (0 for a
+suspended level there, NOADMIN, ALUMNI except for VERIFY, or a global suspension); the coder level is the access on
+`coder_channel`. Without `*` or the coder channel X logs one error and treats everyone as level 0 (GNUWorld stops).
+Soft-deleted levels (`levels.deleted`) count, as in GNUWorld.
+
+INFO shows another user's flags, sessions, last seen time and, to IRC operators, the channels the user owns; to the
+user itself also its private flags, last mask and channels; to admins also the admin flags, comments, suspension
+reasons, e-mail, last IP and channels. Below admin level 800 the sessions and last mask of an admin or an IRC
+operator are shown with their hidden host (`<account>.<hidden_host>`) and a web suspension's admin is left out of its
+reason; from 800 the suspected other usernames (GNUWorld's `get_linked_users` function; X warns at load when it is
+missing) are added. An invisible user is shown to others in one line.
+
+### FORCE
+
+`FORCE <#channel>` gives an admin (admin level 1 or more) its admin level on a registered channel until the cache timer
+(`cache_interval`) clears every channel's forced levels, or `UNFORCE`. A NOFORCE channel needs admin level 1000. FORCE
+tells `relay_channel` `<nick> (<user>) is getting access on <channel>` and writes a `channellog` row (event 6). A
+second FORCE keeps the first level, and UNFORCE tells the current admin level, as GNUWorld. The forced levels are kept
+in memory only: a reload of the module (until phase 13) drops them.
+
+### The admin log
+
+Every command that succeeds, sent by a client logged in to a user with an admin level above 0, writes an `adminlog`
+row: the user, the command, its arguments joined by single spaces, the database's time and the client's real
+`nick!ident@host`. LOGIN, NEWPASS and SUSPENDME are never written. The arguments and the mask are cut to 255 bytes
+(the columns' width; GNUWorld's row would be lost). It does not depend on `log_commands`.
 
 ## The cache and its sync
 
@@ -345,3 +390,14 @@ two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web p
 failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; NEWPASS
 without the old password; SUSPENDME's uncounted password check; failure texts that name a suspension, IPR or
 CERTONLY; the unthrottled IPR relay line; the check digit over the token too.
+
+Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the coder-role
+answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory lines, the
+uptime and command rate from the load, 0.00% for an empty total, the variables by name); a missing coder channel
+logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and the
+welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
+`Never` without a userlog row; equal levels ordered by user name; the mode line without `+A` and `+U` (the mesh has
+none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-deleted levels count; FORCE memory only;
+users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
+third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
+keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.

@@ -1,7 +1,7 @@
 //! CHANINFO and INFO (CHANINFOCommand.cc 66-776): one handler for both, which shows a user when the argument has no
-//! `#` anywhere (86), else a channel. A login is needed (75-78).
+//! `#` anywhere (89), else a channel. A login is needed (75-78).
 //!
-//! The user view (86-462), in GNUWorld's order: `Information about` (42) or, for an invisible user seen by someone
+//! The user view (89-461), in GNUWorld's order: `Information about` (42) or, for an invisible user seen by someone
 //! who is neither an admin nor the user, the short view; the lines of users 1 and 42; the sessions (masks shown
 //! with the hidden host when the user is an admin or an IRC operator and the viewer is below admin level 800); the
 //! flags (134) and the last seen time (30); for admins the comments (`userlog` event 5, the last 3), the fraud line,
@@ -10,7 +10,7 @@
 //! operator; the suspected other usernames (`get_linked_users`) from admin level 800, skipped when the function
 //! fails.
 //!
-//! The channel view (464-776): an unregistered channel gets 7 and, for an admin, the last purge (S8: the
+//! The channel view (462-775): an unregistered channel gets 7 and, for an admin, the last purge (S8: the
 //! application view lands with the judge, phase 12); a registered one its owners, then (not for a SPECIAL channel
 //! unless the viewer is an admin) the description, the suspension (admins), the comment (admins), keywords, URL,
 //! welcome (S9) and TEMP.
@@ -53,11 +53,12 @@ pub const USER_EVENTS: (i32, i32, i32) = (1, 2, 5);
 pub const CHANNEL_EVENTS: (i32, i32) = (8, 19);
 /// `adminlevel::linkedusers` (levels.h).
 pub const LINKED_USERS_LEVEL: i32 = 800;
-/// The admin level from which the real hosts and the reasons of web suspensions are shown (CHANINFOCommand.cc 276,
-/// 338, 384).
+/// The admin level from which the real hosts and the reasons of web suspensions are shown (CHANINFOCommand.cc 272,
+/// 328, 377).
 pub const SEE_ALL_LEVEL: i32 = 800;
 
-/// The `[Web]: ` rewrite of a suspension reason (CHANINFOCommand.cc 338-347): its second word dropped.
+/// The `[Web]: ` rewrite of a suspension reason (CHANINFOCommand.cc 328-337,
+/// 350-359): its second word dropped.
 pub fn web_reason(reason: &str) -> String {
     if reason.len() > 7 && reason.starts_with("[Web]: ") {
         let words: Vec<&str> = reason.split(' ').filter(|w| !w.is_empty()).collect();
@@ -114,7 +115,7 @@ pub async fn chaninfo(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_
 }
 
 impl Cservice {
-    /// The flags line of INFO (CHANINFOCommand.cc 129-205); `None` when the auto-invite query fails.
+    /// The flags line of INFO (CHANINFOCommand.cc 135-210); `None` when the auto-invite query fails.
     async fn info_flags(&self, user: &User, own: bool, admin: i32) -> Option<String> {
         let mut f = String::new();
         let has = |flag| user.has(flag);
@@ -222,7 +223,7 @@ impl Cservice {
             return true;
         };
         let own = user.id == viewer.id;
-        // The raw level on `*`, for hiding hosts only (100-115).
+        // The raw level on `*`, for hiding hosts only (102-117).
         let staff = self
             .cache
             .channel_by_name(crate::access::ADMIN_CHANNEL)

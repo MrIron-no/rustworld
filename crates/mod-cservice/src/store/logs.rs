@@ -1,8 +1,8 @@
 //! The log tables and the on-demand reads of phase 4: `adminlog` (cservice.cc 866-880), `channellog`
 //! (`writeChannelLog` 5888-5906, `getLastChannelEvent` 5911-5935), `userlog` (`sqlUser::getLastEvent`, sqlUser.cc
-//! 302-322, and INFO's admin comments, CHANINFOCommand.cc 304-317), `users_lastseen` (`getLastSeen`,
+//! 302-322, and INFO's admin comments, CHANINFOCommand.cc 294-312), `users_lastseen` (`getLastSeen`,
 //! `getLastHostMask`, `getLastIP`, sqlUser.cc 220-285), a channel row by name whether registered or not
-//! (`sqlChannel::loadData`, sqlChannel.cc 118-153) and `get_linked_users` (CHANINFOCommand.cc 412-455).
+//! (`sqlChannel::loadData`, sqlChannel.cc 118-153) and `get_linked_users` (CHANINFOCommand.cc 409-455).
 //!
 //! Every value is a bind parameter; texts are read as the database's bytes and decoded as the texts are
 //! ([`crate::store::texts::decode`]).
@@ -73,7 +73,7 @@ pub async fn insert_channellog(
 }
 
 /// The latest `channellog` event `event` of channel `channel_id` at or before `ts`: its time and message
-/// (`getLastChannelEvent`'s query, cservice.cc 5922-5924; CHANINFO's suspension query, CHANINFOCommand.cc 694-697).
+/// (`getLastChannelEvent`'s query, cservice.cc 5922-5924; CHANINFO's suspension query, CHANINFOCommand.cc 719-722).
 pub async fn last_channel_event(
     pool: &PgPool,
     channel_id: i32,
@@ -168,7 +168,7 @@ pub async fn has_linked_users(pool: &PgPool) -> Result<bool, sqlx::Error> {
     .await
 }
 
-/// `SELECT * FROM get_linked_users(<id>)` (CHANINFOCommand.cc 412-420): the first row's count and user names, the
+/// `SELECT * FROM get_linked_users(<id>)` (CHANINFOCommand.cc 409-418): the first row's count and user names, the
 /// array as PostgreSQL writes it (`{a,b}`).
 pub async fn linked_users(
     pool: &PgPool,

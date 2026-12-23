@@ -9,6 +9,10 @@
 //! Phase 3 (specs/2026-12-24-mod-cservice-phase-3.md): GNUWorld's login chain ([`auth`]: passwords, SCRAM records,
 //! TOTP, IP restriction, `authenticateUser`, `processAuthentication`, `doCommonAuth`), the admin level ([`access`]) and
 //! the commands LOGIN, NEWPASS, SUSPENDME and HELLO ([`commands`]).
+//! Phase 4 (specs/2026-12-24-mod-cservice-phase-4.md): GNUWorld's effective access level, the coder level and FORCE
+//! ([`access`]), the read commands ACCESS, CHANINFO, INFO, STATUS, ISREG, VERIFY and SHOWCOMMANDS' per-channel view,
+//! FORCE and UNFORCE ([`commands`]), GNUWorld's text helpers ([`text`]) and the `adminlog` row of every command of an
+//! admin ([`dispatch`]).
 //!
 //! # Database
 //!

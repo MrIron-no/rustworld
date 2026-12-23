@@ -1,6 +1,6 @@
 //! The read commands' queries that GNUWorld runs on the database rather than its cache: ACCESS's access list
-//! (ACCESSCommand.cc 51-59, 200-205), CHANINFO's owners (CHANINFOCommand.cc 52-56, 666-669), STATUS' list of levels
-//! (STATUSCommand.cc 258-262) and `STATUS *`'s counts (cservice.cc 6712-6766).
+//! (ACCESSCommand.cc 51-59, 214-227), CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695), STATUS' list of levels
+//! (STATUSCommand.cc 269-275) and `STATUS *`'s counts (cservice.cc 6712-6766).
 //!
 //! Equal access levels come back ordered by user name (S11; GNUWorld's queries leave them unordered). The `deleted`
 //! columns are not read (S1).
@@ -60,7 +60,7 @@ type AccessColumns = (
     Option<Vec<u8>>,
 );
 
-/// ACCESS's query (ACCESSCommand.cc 51-59, 200-205): the levels of channel `channel_id` whose user has a
+/// ACCESS's query (ACCESSCommand.cc 51-59, 214-227): the levels of channel `channel_id` whose user has a
 /// `users_lastseen` row (an inner join: a user without one is left out, S10(c)), `min` and `max` applied when not 0,
 /// highest first.
 pub async fn access_rows(
@@ -108,7 +108,7 @@ pub async fn access_rows(
         .collect())
 }
 
-/// CHANINFO's owners (CHANINFOCommand.cc 52-56, 666-669): the users with access 500 on channel `channel_id` and a
+/// CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695): the users with access 500 on channel `channel_id` and a
 /// `users_lastseen` row, with their `last_seen`, by user name (S11).
 pub async fn owners(pool: &PgPool, channel_id: i32) -> Result<Vec<(String, i64)>, sqlx::Error> {
     let rows: Vec<(Option<Vec<u8>>, Option<i32>)> = sqlx::query_as(concat!(
@@ -127,7 +127,7 @@ pub async fn owners(pool: &PgPool, channel_id: i32) -> Result<Vec<(String, i64)>
         .collect())
 }
 
-/// STATUS' list (STATUSCommand.cc 258-262): every user with a level on channel `channel_id` and the access, highest
+/// STATUS' list (STATUSCommand.cc 269-275): every user with a level on channel `channel_id` and the access, highest
 /// first, equal ones by user name (S11).
 pub async fn levels_by_access(
     pool: &PgPool,

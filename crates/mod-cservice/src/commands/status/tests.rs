@@ -100,7 +100,7 @@ async fn status_refusals() {
     assert_eq!(lines[0], "Channel #cs-a has 2 users (1 operators)");
 }
 
-/// STATUS of #cs-a (STATUSCommand.cc 98-345) as its manager (500), as carol (100) and as an admin with level 75: the
+/// STATUS of #cs-a (STATUSCommand.cc 98-359) as its manager (500), as carol (100) and as an admin with level 75: the
 /// member and operator counts, the modes from 200 (or for an admin), X not in it, MassDeopPro, the flags by viewer
 /// (admins' first; OPLOG and NOTAKE from 500), FLOODPRO from 450, FLOATLIM, JOINLIM, the active join mode,
 /// USERFLAGS, the logged-in users (nicks shown when in the channel, all to an admin) and the forced levels to admins.
@@ -180,7 +180,7 @@ async fn status_lines_by_viewer() {
     );
 }
 
-/// The FLOODPRO line's variants (STATUSCommand.cc 210-234): FLOODPROGLINE, and the level NONE.
+/// The FLOODPRO line's variants (STATUSCommand.cc 203-228): FLOODPROGLINE, and the level NONE.
 #[test]
 fn floodpro_variants() {
     let mut chan = Channel {
@@ -207,7 +207,7 @@ fn floodpro_variants() {
     assert_eq!(percent(1, 0), "0.00");
 }
 
-/// The `Auth:` list is sent before a line would pass 400 bytes (STATUSCommand.cc 318-321).
+/// The `Auth:` list is sent before a line would pass 400 bytes (STATUSCommand.cc 333-336).
 #[tokio::test]
 async fn the_auth_list_is_flushed_at_400() {
     let Some((mut m, ctx, log, net, _db)) = started("status_auth", "", 36).await else {

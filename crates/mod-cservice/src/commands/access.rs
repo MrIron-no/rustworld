@@ -1,19 +1,19 @@
-//! ACCESS (ACCESSCommand.cc 61-358): a channel's access list, read from the database as GNUWorld does.
+//! ACCESS (ACCESSCommand.cc 61-360): a channel's access list, read from the database as GNUWorld does.
 //!
 //! `ACCESS <channel> <user pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]`:
 //!
 //! - The channel is the cached one; an admin may name a channel that is not registered (purged), which is then read
-//!   from the database (the history search, 79-92). `*` is shown to admins only (94-107).
-//! - Every word of the line is scanned for options (122-201): `-min` and `-max` take the next word that is not an
+//!   from the database (the history search, 81-94). `*` is shown to admins only (96-108).
+//! - Every word of the line is scanned for options (116-212): `-min` and `-max` take the next word that is not an
 //!   option, read with `atoi` and compared as unsigned against 1000 (so a negative value is refused); `-modif`, `-op`,
 //!   `-voice` and `-none` set the scan type without ever resetting it, so the words after them are ignored; `-all`
 //!   (for admins only) lifts the cut at 15.
 //! - Only the third word is the pattern (S12): a pattern starting with `-` is `*`; `=nick` is the user that nick is
-//!   logged in as (229-243). The pattern is GNUWorld's `match` ([`gnuworld_match`]).
-//! - The automode filters (264-279): with `-none`, users with an automode not asked for are left out; with only
+//!   logged in as (252-273). The pattern is GNUWorld's `match` ([`gnuworld_match`]).
+//! - The automode filters (293-307): with `-none`, users with an automode not asked for are left out; with only
 //!   `-op` and/or `-voice`, users with no automode or one not asked for.
-//! - Each user gets its lines (281-319); the list stops at 15 results unless `-all` (the cut also applies at exactly
-//!   15, S12), and ends with GNUWorld's lines (325-335).
+//! - Each user gets its lines (309-342); the list stops at 15 results unless `-all` (the cut also applies at exactly
+//!   15, S12), and ends with GNUWorld's lines (344-357).
 
 use rustworld_core::Ctx;
 use rustworld_mesh::State;
@@ -54,7 +54,7 @@ pub const NO_MATCH: i32 = 34;
 pub const SUSP_REASON: i32 = 193;
 /// `language::unsusp_reason` (responses.h 230).
 pub const UNSUSP_REASON: i32 = 194;
-/// The history search's header (ACCESSCommand.cc 246).
+/// The history search's header (ACCESSCommand.cc 275).
 pub const HISTORY_HEADER: &str = "\u{2}   *** Access history search results ***\u{2}";
 
 /// The options of an ACCESS line.
@@ -80,7 +80,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BadLevel(pub i32);
 
-/// The option scan of ACCESSCommand.cc 122-201 over every word (the command and the channel too); `admin` takes
+/// The option scan of ACCESSCommand.cc 116-212 over every word (the command and the channel too); `admin` takes
 /// `-all`.
 pub fn options(words: &[&str], admin: bool) -> Result<Options, BadLevel> {
     let mut o = Options::default();
@@ -122,7 +122,7 @@ pub fn options(words: &[&str], admin: bool) -> Result<Options, BadLevel> {
     Ok(o)
 }
 
-/// The automode filter of ACCESSCommand.cc 264-279: whether a level with `flags` is shown.
+/// The automode filter of ACCESSCommand.cc 293-307: whether a level with `flags` is shown.
 pub fn automode_shown(o: &Options, flags: u32) -> bool {
     let (op, voice) = (
         flags & level_flags::F_AUTOOP != 0,
@@ -262,7 +262,7 @@ impl Cservice {
         }
     }
 
-    /// The lines of one user in ACCESS (ACCESSCommand.cc 281-319).
+    /// The lines of one user in ACCESS (ACCESSCommand.cc 309-342).
     fn access_entry(
         &mut self,
         ctx: &Ctx,

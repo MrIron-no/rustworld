@@ -1,5 +1,7 @@
-//! The commands that have landed. Phase 1: HELP, SHOWCOMMANDS (its level-0 view) and SHOWIGNORE ([`info`]). Phase 3:
-//! LOGIN ([`login`]), NEWPASS, SUSPENDME and HELLO ([`account`]). Each is the handler of its row of [`crate::dispatch::COMMANDS`].
+//! The commands that have landed. Phase 1: HELP, SHOWCOMMANDS and SHOWIGNORE ([`info`]). Phase 3: LOGIN ([`login`]),
+//! NEWPASS, SUSPENDME and HELLO ([`account`]). Phase 4: ACCESS ([`access`]), CHANINFO and INFO ([`chaninfo`]), STATUS
+//! ([`status`]), ISREG and VERIFY ([`verify`]), FORCE and UNFORCE ([`force`]), SHOWCOMMANDS' per-channel view, and
+//! what they share ([`common`]). Each is the handler of its row of [`crate::dispatch::COMMANDS`].
 
 pub mod access;
 pub mod account;

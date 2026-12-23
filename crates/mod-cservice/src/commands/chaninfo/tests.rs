@@ -54,7 +54,7 @@ async fn started(
     .await
 }
 
-/// INFO as the user itself (CHANINFOCommand.cc 86-462): the usage, a login needed, an unknown user (73, succeeds),
+/// INFO as the user itself (CHANINFOCommand.cc 89-461): the usage, a login needed, an unknown user (73, succeeds),
 /// the view: its sessions, its flags with the private ones (TOTP and its disabled methods, LANG, AUTOHIDE, MAXLOGINS,
 /// INVITE from a live auto-invite level), the last seen time, the last mask (no IP below admin), its channels (the
 /// auto-invite one in bold).
@@ -94,7 +94,7 @@ async fn info_as_self() {
     );
 }
 
-/// INFO as another user, as an IRC operator, and of an invisible user (CHANINFOCommand.cc 214-248): no private flags
+/// INFO as another user, as an IRC operator, and of an invisible user (CHANINFOCommand.cc 212-243): no private flags
 /// and no details for another user; the owned channels (500) to an operator; the short view of an invisible user,
 /// which fails, with its owned channels to an operator; `OFFLINE` without a session.
 #[tokio::test]
@@ -143,7 +143,7 @@ async fn info_as_others_and_invisible() {
     );
 }
 
-/// INFO by an admin below 800 (CHANINFOCommand.cc 270-400): the admin flags, the masks of staff with the hidden host,
+/// INFO by an admin below 800 (CHANINFOCommand.cc 267-403): the admin flags, the masks of staff with the hidden host,
 /// the last 3 comments newest first, the fraud line, the suspension reason with `[Web]: ` rewritten and its time,
 /// the e-mail, `Not Available` for a staff member's last mask, the channels; no linked users.
 #[tokio::test]
@@ -187,7 +187,7 @@ async fn info_by_an_admin_below_800() {
     );
 }
 
-/// INFO by an admin at 800 and over (CHANINFOCommand.cc 276, 338, 384, 410-458): the real masks, the reason as
+/// INFO by an admin at 800 and over (CHANINFOCommand.cc 272, 328, 377, 409-458): the real masks, the reason as
 /// written, the last IP, the unsuspension line, the suspected other usernames (wrapped), and nothing for them when
 /// `get_linked_users` fails; INFO of users 1 and 42 (their lines); a suspension with no userlog row is `Never` (S10(d)).
 #[tokio::test]
@@ -248,7 +248,7 @@ async fn info_by_an_admin_at_800() {
     );
 }
 
-/// CHANINFO of a registered channel (CHANINFOCommand.cc 662-776): the owners at 500, the description, the keywords
+/// CHANINFO of a registered channel (CHANINFOCommand.cc 677-775): the owners at 500, the description, the keywords
 /// (172, the default text), the URL, the welcome (S9) and TEMP; a SPECIAL channel stops after the owners for a
 /// non-admin; an admin sees the suspension (channellog event 19) and the comment; `#` anywhere is a channel.
 #[tokio::test]
@@ -303,7 +303,7 @@ async fn chaninfo_of_registered_channels() {
     );
 }
 
-/// CHANINFO of a channel that is not registered (CHANINFOCommand.cc 646-660; the application view is S8's later):
+/// CHANINFO of a channel that is not registered (CHANINFOCommand.cc 655-674; the application view is S8's later):
 /// 7, and for an admin the last purge (`getLastChannelEvent`, its `ctime` in UTC, S10(b); sent as written, S9).
 #[tokio::test]
 async fn chaninfo_of_an_unregistered_channel() {

@@ -70,13 +70,13 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | F13 | cs:642-672 | The IP above five times `input_flood`: the friends' notice, ignored | R flood.rs `has_flooded` | flood::tests::per_ip_flood_ignores_the_clients_friends, dispatch::tests::per_ip_flood_through_dispatch | same |
 | F14 | src/ip.cc 82-87, libgnuworld/misc.cc 413-443 | IP points by address, IPv6 by its /64 | R flood.rs `ip_key` | flood::tests::ipv6_points_are_kept_per_64 | same (P8: IPv6 text) |
 | F15 | cs:705-759, 5942-5950 | Output flood by the bytes of every notice; above `output_flood` the notice, ignored | R flood.rs `has_output_flooded`, `sent`; dispatch.rs `notice` | flood::tests::output_flood_by_bytes, dispatch::tests::output_flood_by_bytes_through_dispatch | same |
-| F16 | cs:602-606, 726-730 | Admins exempt | R flood.rs (`admin_level`), dispatch.rs `admin_level` (0 until phase 4) | flood::tests::an_admin_is_exempt | later (phase 4 levels) |
+| F16 | cs:602-606, 726-730 | Admins exempt | R flood.rs (`admin_level`), dispatch.rs `admin_level` (the admin level from phase 3, L14) | flood::tests::an_admin_is_exempt | same (closed in phase 4: the level is phase 3's L12, L14) |
 | F17 | cs:614-624, 645-656, 740-749; libgnuworld/misc.cc 451-469 | The ignore: `createBanMask` of the client, an hour of database time, an existing mask kept | R flood.rs `ignore`, `ban_mask` | flood::tests::ban_masks_are_create_ban_mask, flood::tests::an_existing_ignore_keeps_its_end | same |
 | F18 | cs:618, 647, 742 (`Silence`), 2242 (`UnSilence`) | The mask silenced on the network; ircu matches an IPv6 /64 mask as a block | R flood.rs `is_ignored`, `mask_matches` (X drops a matching client's messages) | flood::tests::a_client_over_input_flood_is_ignored_with_gnuworlds_notice, flood::tests::ignore_masks_match_ipv6_blocks | deviation (P3) |
 | F19 | cs:2236-2263, 2944-2953 | `expireSilence` on the expiry timer, every `expire_interval`, lifting ignores that ended | R flood.rs `expire`, lib.rs `on_expire` | flood::tests::the_ignore_is_lifted_by_the_expiry_after_an_hour, dispatch::tests::a_flooding_client_is_ignored_then_let_through | same |
 | F20 | cs:634-638, 666-670, 751-753, 3164-3184 | `logAdminMessage` of the flood to `relay_channel` when FLOOD_MESSAGES is 1, with the first two words of the line | R dispatch.rs `tripped`, `log_admin_message`; flood.rs `comment` | dispatch::tests::a_flood_is_relayed_when_flood_messages_is_one, dispatch::tests::an_unlanded_commands_relay_comment_is_its_first_two_words | same |
 | F21 | cs:883-904 | The command log record when `log_commands` | R dispatch.rs `on_message` (`COMMAND_TARGET`) | dispatch::tests::log_commands_records_each_command_run | deviation (P7) |
-| F22 | cs:846-861 (IPR), 866-880 (adminlog) | IP restriction of admins; the admin log row | - | - | later (phases 3, 4) |
+| F22 | cs:846-861 (IPR), 866-880 (adminlog) | IP restriction of admins; the admin log row | R dispatch.rs `passes_ipr` (phase 3, L19), `admin_log` (phase 4, V17) | auth::ipr::tests::commands_are_checked_until_the_client_passes, commands::force::tests::adminlog_rows | same (closed in phase 4; the 255-byte cut: fixed, S6) |
 | F23 | cs:1248-1302, src/client.cc 268-286, libircu/msg_P.cc 229-292 | CTCP: ignored clients nothing; flood check; 5 points; GNUWorld's answers, not counted as output | R dispatch.rs `on_ctcp`, `ctcp_reply` | dispatch::tests::ctcps_get_gnuworlds_answers, dispatch::tests::ctcp_replies | same (VERSION: P4) |
 | F24 | src/server.cc 2280-2318 | A text sent a line at a time, a long line broken at a space | R dispatch.rs `notice_lines` | dispatch::tests::texts_are_cut_as_send_text | same |
 | F25 | src/client.cc 484, libircu/msg_P.cc 295-317 | Only private messages to X are commands | R dispatch.rs `on_message` | dispatch::tests::only_privmsgs_to_x_are_read | same |
@@ -96,7 +96,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | H3 | HELPCommand.cc 55-61 | Else the topic in English, else `There is no help available for that topic.` | R commands/info.rs `help` | commands::tests::help_on_an_unknown_topic, commands::tests::help_with_no_texts_and_the_points_of_landed_commands | same |
 | H4 | MOTDCommand.cc | MOTD | - | commands::tests::motd_gets_no_answer | gone (D19) |
 | H5 | SHOWCOMMANDSCommand.cc 49-56, 58-82 | Level-0 line, the operators' line to an IRC operator; also with a channel from a client not logged in | R commands/info.rs `showcommands`, `LEVEL_0`, `LEVEL_OPER` | commands::tests::showcommands_level_zero_view | same, without `motd*` (D19) |
-| H6 | SHOWCOMMANDSCommand.cc 84-143 | The per-channel view by access level | - | - | later (phase 4) |
+| H6 | SHOWCOMMANDSCommand.cc 84-143 | The per-channel view by access level | R commands/info.rs `showcommands`, `level_lines` (phase 4, V22) | commands::tests::showcommands_per_level | same (closed in phase 4) |
 | H7 | SHOWIGNORECommand.cc 42-46 | No ignores: response 119 | R commands/info.rs `showignore` | commands::tests::showignore_with_no_ignores, commands::tests::help_with_no_texts_and_the_points_of_landed_commands | same |
 | H8 | SHOWIGNORECommand.cc 48-61 | The list: responses 118, 170 (`((expires - now) / 60) % 60` minutes), 120 | R commands/info.rs `showignore` | commands::tests::showignore_lists_the_ignored_clients, dispatch::tests::a_hidden_client_is_known_by_its_hidden_host | same |
 | H9 | doc/cservice.help.sql | The help rows of MOTD, OPERJOIN, OPERPART, QUOTE, SEARCH and SET KEYWORDS left in the shared data; HELP shows them | - (data untouched) | - | deviation (P12, to ask) |
@@ -123,7 +123,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 41 (C2, C3, C8, T2-T7, T9, T10, T13, F1, F4-F9,
 F11-F15, F17, F19, F20, F23-F27, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 13 (C1,
 C4-C7, C10, C11, T14, F3, F18, F21, F28, H9; C10 and C11 complete in later phases), fixed 1 (T8), gone 3 (T11, F2, H4),
-later 4 (F10, F16, F22, H6; T10 became same in phase 2). Untested: none.
+later 4 (F10, F16, F22, H6; T10 became same in phase 2; F16, F22 and H6 became same in phase 4). Untested: none.
 
 ## Phase 2: cache, notify sync and accounts (2026-12-24)
 
@@ -220,7 +220,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 | A8 | cs:2884-2887 | A changed user's flags sent to every client bound to it | R accounts.rs `account_changes` | accounts::tests::a_web_flag_change_reaches_every_bound_session | same |
 | A9 | cs:2387-2422; sqlUser.cc 200-218 | Users bound for over a day: `users_lastseen` made if missing, `last_seen` set to now (one INSERT and one UPDATE for all of them; a user deleted meanwhile left out, so it cannot fail the batch) | R accounts.rs `refresh_lastseen`, lib.rs `on_cache_timer` | accounts::tests::the_lastseen_refresh_makes_and_updates_rows, accounts::tests::the_lastseen_refresh_skips_a_deleted_user | same; the day's start: deviation (Q10) |
 | A10 | cs:2428-2436 | Idle users evicted from the cache | - | - | gone (D1) |
-| A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | - | - | later (phases 4, 5; Q8) |
+| A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | R commands/force.rs `clear_forces` (phase 4, V16); the parting later | commands::force::tests::the_cache_timer_clears_every_force | FORCE: same (closed in phase 4); idle parting: later (phase 5; Q8) |
 | A12 | example.conf 129; cs:2955-2960 | `cache_interval` kept (3600): the refresh's timer | R config.rs | config::tests::defaults_are_gnuworlds_example, config::tests::the_example_file_is_the_defaults | deviation (Q8) |
 | A13 | - | Scope `account.set` with its note; the grant block | R lib.rs `SCOPE_NOTES` | tests::the_manifest_declares_the_pseudo_user; rustworld grant.rs the_docs_quote_the_commands_output | new |
 | A14 | util irc.rs 47-53 | A name the mesh does not allow as an account is never a session's account, so never bound | (nothing needed) | - | same (nothing to test) |
@@ -235,7 +235,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 - In GNUWorld's schema a user cannot be deleted while it has levels (`levels_users_id_ref`); its fingerprints go by
   `ON DELETE CASCADE`, and the cascade fires the fingerprints' trigger.
 
-Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test).
+Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11; A11's FORCE part became same in phase 4), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test; A11's FORCE part is tested from phase 4).
 
 ## Phase 3: LOGIN and accounts (2026-12-24)
 
@@ -361,3 +361,82 @@ Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the dev
   `lower(email) = lower($1)` uses it; nothing is added to the schema.
 
 Status tally (L1-L67; 67 rows): new 4 (L1, L37, L66, L67), same 46 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L31, L32, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L59, L60, L61), fixed 7 (L5, L7, L29, L52, L56, L62, L63), deviation 6 (L13, L20, L23, L54, L64, L65), later 4 (L47, L49, L50, L51). Untested: L47, L49, L50, L51 (nothing ported).
+
+## Phase 4: access computation and read commands (2026-12-24)
+
+Spec: specs/2026-12-24-mod-cservice-phase-4.md. Deviations S1-S17 are in the deviations file's phase 4 section.
+
+### Access and helpers (task 1)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| V1 | cs:1936-2008 | `getEffectiveAccessLevel` in GNUWorld's order: global suspension, forced level, no level, suspended channel, suspended level (`>` the database time), the admin level on `*`, the access | R access.rs `effective_access_level` | access::tests::effective_access_follows_gnuworlds_steps, access::tests::force_and_global_suspension_come_first | same |
+| V2 | cs:1945, 1969-1971, 1984-1986, 6555-6580 | Its three notices, hard-coded English, to every bound session, at every call with `notify`, only for a user with sessions | R access.rs `effective_access_level`, auth/common.rs `notice_all_authed` | access::tests::effective_access_follows_gnuworlds_steps, access::tests::force_and_global_suspension_come_first | same |
+| V3 | cs:1401-1411 | `isForced` | R access.rs `is_forced` | access::tests::force_and_global_suspension_come_first | same |
+| V4 | cs:1907-1927 | `getCoderAccessLevel`: the access on `coder_channel`, 0 for a global suspension; no coder channel: GNUWorld exits | R access.rs `coder_access_level` | access::tests::the_coder_level_is_the_access_on_the_coder_channel | same; the missing channel: deviation (S5) |
+| V5 | libgnuworld/misc.cc 521-537 | `prettyDuration` on the local clock | R text.rs `pretty_duration` | text::tests::pretty_duration_is_gnuworlds | same |
+| V6 | libgnuworld/match.cc 32-57, 96-205; match_table.h | `match`: an address against an address, `*` and `?`, `\` escaping only `*` and `?`, ircu's `ToLower` (rfc1459 and Latin-1); a name never matches a `nick!user@host` | R text.rs `gnuworld_match` (a variant: `rustworld_util::glob_match` folds the same classes but escapes every character) | text::tests::gnuworld_match_cases | same; the address parse: technical (S16) |
+| V7 | src/Channel.cc 467-526 | `getModeString`: GNUWorld's letter order, the key in clear and a space, the limit with none | R text.rs `mode_string` | text::tests::the_mode_string_is_gnuworlds | same; no `A`/`U`: deviation (S14) |
+| V8 | cs:8836-8883 | `outputChannelAccesses`: highest first, auto-invite in bold, a line before 450 bytes, always a last line | R commands/common.rs `output_channel_accesses` (the cache: the query's rows, the registered channels' levels) | access::tests::channel_accesses_are_flushed_at_450 | same; equal levels by name (S11) |
+| V9 | cs:5888-5906 | `writeChannelLog`: `[X]: <displayed mask> (<user or Not Logged In>) <message>` at the database time | R commands/common.rs `write_channel_log`; store/logs.rs `insert_channellog` | commands::force::tests::force_gives_the_admin_level, store::logs::tests::adminlog_and_channellog_rows | same (the displayed mask: S12) |
+| V10 | cs:5911-5935; sqlUser.cc 220-322; sqlChannel.cc 118-153 | `getLastChannelEvent` (with `ctime`), `getLastEvent`, `getLastSeen`, `getLastHostMask`, `getLastIP`, a channel row by name registered or not | R store/logs.rs; text.rs `ctime` | store::logs::tests::the_reads_of_phase_4, text::tests::ctime_is_cs_ctime | same; `ctime` in UTC (S10(b)) |
+| V11 | CHANINFOCommand.cc 277-281 | A session's hidden host whatever its modes (`getAccount() + getHiddenHostSuffix()`) | crates/core/src/query.rs `hidden_host` | rustworld-core query::tests::the_hidden_host_is_shown_without_x_too | same |
+| V12 | doc/cservice.sql 342, 420-450, 784-796 | The schema check covers `adminlog` and `channellog`; a missing `get_linked_users` is a warning | R store/schema.rs `NEEDED`; sync.rs `start`; store/logs.rs `has_linked_users` | store::tests::the_schema_check_passes_on_gnuworlds_schema_and_names_what_is_missing, store::logs::tests::get_linked_users_is_looked_for, store::logs::tests::a_missing_get_linked_users_is_a_warning | new |
+
+### FORCE, UNFORCE and the admin log (task 2)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| V13 | FORCECommand.cc 35-84 | FORCE's refusals in order: usage (true), not logged in, admin level under 1 (3), no `#` (89), not registered (7), NOFORCE below 1000 (208) | R commands/force.rs `force` | commands::force::tests::force_refusals | same |
+| V14 | FORCECommand.cc 88-106 | The entry (`map::insert`), the relay line, 63 with the current level, the `EV_FORCE` channellog row | R commands/force.rs `force` | commands::force::tests::force_gives_the_admin_level, commands::force::tests::force_refusals | same (a second FORCE keeps the first: S12) |
+| V15 | UNFORCECommand.cc 32-96 | UNFORCE: no `#` check, the entry removed (144 with the current admin level) or 145; succeeds | R commands/force.rs `unforce` | commands::force::tests::unforce_removes_the_entry | same (S12) |
+| V16 | cs:2440-2457, 2955-2960 | The cache timer clears every channel's forced levels, with GNUWorld's DEBUG lines; the levels kept across row reloads | R commands/force.rs `clear_forces`; lib.rs `on_cache_timer` | commands::force::tests::the_cache_timer_clears_every_force | same (S3) |
+| V17 | cs:845, 862-880 | The `adminlog` row: a client bound before the command, its user's admin level after it, not LOGIN, NEWPASS or SUSPENDME; the command, `st.assemble(1)`, `currentTime()`, the real mask | R dispatch.rs `admin_log`; store/logs.rs `insert_adminlog` | commands::force::tests::adminlog_rows | same; the 255-byte cut: fixed (S6) |
+| V18 | cs:863 | `totalCommands` counts the commands that succeed | R dispatch.rs `on_message`; lib.rs `total_commands` | commands::status::tests::status_star | same |
+
+### ACCESS, ISREG, VERIFY, SHOWCOMMANDS (task 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| V19 | ACCESSCommand.cc 68-107 | ACCESS: three words (`ACCESS #chan` alone the usage), a login, the channel (an admin's history search of an unregistered one), `*` for admins | R commands/access.rs `access` | commands::access::tests::access_lists_and_patterns, commands::access::tests::access_history_search_and_star | same (S12) |
+| V20 | ACCESSCommand.cc 116-227 | The option scan over every word; `-min`/`-max` unsigned against 1000 (24, 25); options 3-6 never reset the scan; `-all` for admins; the query's conditions | R commands/access.rs `options`; store/reads.rs `access_rows` | commands::access::tests::access_options, commands::access::tests::the_option_scan | same |
+| V21 | ACCESSCommand.cc 250-357 | The pattern (the third word, `-` is `*`, `=nick`), the automode filters, each user's lines (26, 27, 29 and 193 or 194, 30, 28 with `-modif`), the cut at 15 and the end lines (31-34) | R commands/access.rs `access`, `access_entry`, `automode_shown`, `user_status_flags` | commands::access::tests::access_lists_and_patterns, commands::access::tests::access_options, commands::access::tests::access_suspensions_and_missing_lastseen, commands::access::tests::access_stops_at_fifteen | same; `L`: deviation (S2); the time left: fixed (S10(a)); no `users_lastseen` row: as GNUWorld (S10(c)); equal levels by name (S11); the cut at 15 (S12) |
+| V22 | SHOWCOMMANDSCommand.cc 58-143 | The per-channel view: 7 for an unregistered channel (fails); the lines by effective level (with notices) and admin level, the `+`s, PANIC at 42, then the level-0 and operators' lines | R commands/info.rs `showcommands`, `level_lines` | commands::tests::showcommands_per_level, commands::tests::showcommands_level_zero_view | same (S12; without `motd*`, D19) |
+| V23 | ISREGCommand.cc 32-55 | ISREG: the registered name (64) or the name given (65); no login | R commands/verify.rs `isreg` | commands::verify::tests::isreg_answers | same |
+| V24 | VERIFYCommand.cc 31-81 | VERIFY: not found (5), `+k` (159), not logged in (147 for an operator, else 148), the displayed mask, ` and an IRC operator` (164); no login | R commands/verify.rs `verify` | commands::verify::tests::verify_before_the_levels | same |
+| V25 | VERIFYCommand.cc 83-155 | The admin level with `verify`; no admin and no coder level (149, fails); alumni (183); 1-500 (150), 501-949 (151), 950-1000 (152) | R commands/verify.rs `verify` | commands::verify::tests::verify_bands | same |
+| V26 | VERIFYCommand.cc 87-102, 157-200 (commented out; `cLevel = 0` at 102) | The coder answers on the effective level on `coder_channel`, without notices: 1-199 (160), 200-399 (161), 400-498 (162), 499 and above (163) | R commands/verify.rs `coder_band`, `verify` | commands::verify::tests::verify_bands, commands::verify::tests::the_coder_bands | deviation (D16, S4) |
+
+### CHANINFO, INFO and STATUS (task 4)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| V27 | CHANINFOCommand.cc 66-99 | One handler: usage, a login, `#` anywhere is a channel; an unknown user (73) succeeds | R commands/chaninfo.rs `chaninfo` | commands::chaninfo::tests::info_as_self | same |
+| V28 | CHANINFOCommand.cc 102-210 | INFO's flags: who sees which, TOTP and its disabled methods, LANG, AUTOHIDE, MAXLOGINS, INVITE (`deleted = 0`, S1), NONE | R commands/chaninfo.rs `info_flags` | commands::chaninfo::tests::info_as_self, commands::chaninfo::tests::info_by_an_admin_below_800 | same; an unknown language: fixed (S13) |
+| V29 | CHANINFOCommand.cc 212-243 | An invisible user to others: one line, the flags, the owned channels to an operator; fails | R commands/chaninfo.rs `user_info` | commands::chaninfo::tests::info_as_others_and_invisible | same |
+| V30 | CHANINFOCommand.cc 245-291 | `Information about`, users 1 and 42, the sessions (staff's hidden hosts below 800), OFFLINE, the flags, LAST SEEN | R commands/chaninfo.rs `user_info` | commands::chaninfo::tests::info_as_self, commands::chaninfo::tests::info_as_others_and_invisible, commands::chaninfo::tests::info_by_an_admin_below_800, commands::chaninfo::tests::info_by_an_admin_at_800 | same (`LAST SEEN: Never ago.`: S12) |
+| V31 | CHANINFOCommand.cc 293-373 | For admins: the last 3 comments, fraud, the suspension or unsuspension with the `[Web]: ` rewrite below 800, the e-mail | R commands/chaninfo.rs `user_info`, `web_reason` | commands::chaninfo::tests::info_by_an_admin_below_800, commands::chaninfo::tests::info_by_an_admin_at_800, commands::chaninfo::tests::web_reasons_and_linked_lines | same; no userlog row: fixed (S10(d)) |
+| V32 | CHANINFOCommand.cc 374-459 | The last mask (Not Available for staff below 800), the last IP for admins, the channels, the owned channels to an operator, the suspected usernames from 800 (skipped when the function fails) | R commands/chaninfo.rs `user_info`, `linked_lines` | commands::chaninfo::tests::info_as_self, commands::chaninfo::tests::info_by_an_admin_below_800, commands::chaninfo::tests::info_by_an_admin_at_800 | same |
+| V33 | CHANINFOCommand.cc 466-654 | An unregistered channel's application view | - | - | later (S8, phase 12) |
+| V34 | CHANINFOCommand.cc 655-674 | An unregistered channel: 7, and the last purge for admins | R commands/chaninfo.rs `channel_info` | commands::chaninfo::tests::chaninfo_of_an_unregistered_channel | same; sent as written (S9) |
+| V35 | CHANINFOCommand.cc 677-775 | The owners, SPECIAL stops non-admins, the description, the suspension (event 19: word 2, words 5 on), comment, keywords, URL, welcome, TEMP | R commands/chaninfo.rs `channel_info`; store/reads.rs `owners` | commands::chaninfo::tests::chaninfo_of_registered_channels | same; the welcome line: fixed (S9) |
+| V36 | STATUSCommand.cc 40-96 | STATUS' refusals: usage, a login, `*` for admins and coders, not registered, level 1 or an admin level or an operator | R commands/status.rs `status` | commands::status::tests::status_refusals | same |
+| V37 | STATUSCommand.cc 98-266 | Members and ops, the modes from 200, in the channel, MassDeopPro, the flags in order and by viewer, FLOODPRO, FLOATLIM, JOINLIM, the active join mode, USERFLAGS | R commands/status.rs `status`, `status_flags`, `floodpro_line` | commands::status::tests::status_lines_by_viewer, commands::status::tests::floodpro_variants | same (NOVOICE and the open NOTAKE: S12; USERFLAGS as written: S9) |
+| V38 | STATUSCommand.cc 267-359 | The `Auth:` list from the database's levels, nicks shown when in the channel or to an admin, sent before 400 bytes; the forced levels to admins | R commands/status.rs `status`; store/reads.rs `levels_by_access` | commands::status::tests::status_lines_by_viewer, commands::status::tests::the_auth_list_is_flushed_at_400 | same; equal levels by name (S11) |
+| V39 | cs:6712-6893 | `STATUS *`: the counts, the network totals, the commands, the uptime, the variables | R commands/status.rs `coder_stats`; store/reads.rs `coder_counts` | commands::status::tests::status_star | deviation (S7) |
+
+### Notes
+
+- GNUWorld code not ported because nothing uses it: the commented-out file `adminLog` (cs:792-805, D17); STATUS'
+  commented-out `DB TS` line (STATUSCommand.cc 362-368); CHANINFO's commented-out `Real Name` line and supporters
+  check (in the application view, phase 12); `getAccessLevel` (cs:2015-2022), which no phase 4 command calls. The
+  `incStat("COMMANDS." + Command)` counters (cs:864) are STATS' (phase 10).
+- ACCESS, CHANINFO's owners and STATUS' `Auth:` list read the database, as GNUWorld does (they need
+  `users_lastseen`, or GNUWorld's order); `outputChannelAccesses` reads the cache (the same rows).
+- VERIFY with no coder channel answers as GNUWorld (level 0, nothing logged); `STATUS *` logs it (S5).
+- The flood points of the phase's commands are phase 1's (F-rows): ACCESS 5, CHANINFO and INFO 3, ISREG 4, VERIFY 3,
+  STATUS 4, FORCE and UNFORCE 8.
+
+Status tally (V1-V39; 39 rows): same 35 (V1-V11, V13-V25, V27-V32, V34-V38), new 1 (V12), deviation 2 (V26, V39),
+later 1 (V33). V4, V6, V7, V10, V17, V21, V28, V31, V34 and V35 also carry a deviation or a fix in their status.
+Untested: V33 (nothing ported).

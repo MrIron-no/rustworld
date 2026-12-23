@@ -185,7 +185,7 @@ impl Texts {
     }
 
     /// The code of the first language (in code order) whose id is `id`, as INFO looks it up (CHANINFOCommand.cc
-    /// 120-126).
+    /// 127-133).
     pub fn language_code(&self, id: i32) -> Option<&str> {
         self.languages
             .iter()

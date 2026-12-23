@@ -1,6 +1,6 @@
 //! STATUS (STATUSCommand.cc 39-370) and `STATUS *` (`doCoderStats`, cservice.cc 6712-6893).
 //!
-//! STATUS `<#channel>` needs a login and level 1 on the channel, an admin level or an IRC operator (88-96). It shows,
+//! STATUS `<#channel>` needs a login and level 1 on the channel, an admin level or an IRC operator (85-96). It shows,
 //! in GNUWorld's order: the members and operators of the network channel (132) and its modes (133, from level 200,
 //! for an admin or an operator), whether X is in it, MassDeopPro, the flags (134; some for admins only, OPLOG and
 //! NOTAKE from level 500), the FLOODPRO, FLOATLIM and JOINLIM lines, the active join mode (219), USERFLAGS (sent as
@@ -31,10 +31,10 @@ pub const STATUS_MODE: i32 = 133;
 pub const STATUS_JOINLIM: i32 = 219;
 /// `level::status`, `level::status2`, `level::set::floodpro` and `level::set::oplog`/`notake` (levels.h).
 pub const LEVELS: (i32, i32, i32, i32) = (1, 200, 450, 500);
-/// STATUS' `Auth:` line is sent before it would pass this many bytes (STATUSCommand.cc 318).
+/// STATUS' `Auth:` line is sent before it would pass this many bytes (STATUSCommand.cc 333).
 pub const AUTH_FLUSH: usize = 400;
 
-/// STATUS' flags (STATUSCommand.cc 145-205): those for admins first, then those anyone sees, OPLOG and NOTAKE by
+/// STATUS' flags (STATUSCommand.cc 146-197): those for admins first, then those anyone sees, OPLOG and NOTAKE by
 /// level, NOTAKE with its revenge (its parenthesis left open for another value, S12).
 pub fn status_flags(chan: &Channel, level: i32, admin: bool) -> String {
     let mut f = String::new();
@@ -78,7 +78,7 @@ pub fn status_flags(chan: &Channel, level: i32, admin: bool) -> String {
     f
 }
 
-/// STATUS' FLOODPRO line (STATUSCommand.cc 210-234).
+/// STATUS' FLOODPRO line (STATUSCommand.cc 203-228).
 pub fn floodpro_line(chan: &Channel, rt: &ChannelRuntime) -> String {
     let mut s = String::new();
     let level = rt.floodpro_level;
