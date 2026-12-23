@@ -2504,6 +2504,7 @@ dependencies = [
  "rustworld-mesh",
  "rustworld-util",
  "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",

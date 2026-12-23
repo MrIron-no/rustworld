@@ -3,6 +3,7 @@
 //! [`Store::open`] checks the schema ([`schema`]) and loads what the module keeps in memory: in phase 1 the texts
 //! ([`texts`]). Nothing here writes to or alters GNUWorld's tables.
 
+pub mod notify;
 pub mod schema;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
