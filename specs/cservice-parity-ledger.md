@@ -440,3 +440,14 @@ Spec: specs/2026-12-24-mod-cservice-phase-4.md. Deviations S1-S17 are in the dev
 Status tally (V1-V39; 39 rows): same 35 (V1-V11, V13-V25, V27-V32, V34-V38), new 1 (V12), deviation 2 (V26, V39),
 later 1 (V33). V4, V6, V7, V10, V17, V21, V28, V31, V34 and V35 also carry a deviation or a fix in their status.
 Untested: V33 (nothing ported).
+
+### Audit fixes (2026-12-24)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| V40 | cs:866-868 | The `adminlog` decision on its own: LOGIN, NEWPASS and SUSPENDME never, also when they succeed; a user with no admin level after the command never | R dispatch.rs `admin_log_user` | commands::force::tests::the_adminlog_decision, commands::force::tests::adminlog_rows (each of the three succeeding, counted by `totalCommands`, with no row) | same |
+| V41 | cs:5891-5892 | `writeChannelLog` of a client not logged in: `Not Logged In` | R commands/common.rs `write_channel_log` | commands::force::tests::a_channellog_row_of_a_client_not_logged_in | same |
+| V42 | CHANINFOCommand.cc 272 | INFO hides the host of an F_OPER user (no `*` level) below admin level 800 | R commands/chaninfo.rs `session_lines` | commands::chaninfo::tests::info_hides_an_f_oper_users_host | same |
+| V43 | STATUSCommand.cc 300-307 | With the network channel missing, an admin sees every logged-in user's nicks, anyone else none | R commands/status.rs `auth_lines` | commands::status::tests::auth_nicks_without_the_network_channel | same |
+
+Status tally (V40-V43; 4 rows): same 4. Phase 4 in all (V1-V43; 43 rows): same 39, new 1, deviation 2, later 1.

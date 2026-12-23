@@ -50,10 +50,22 @@ pub const IS_ALSO_AN_IRCOP: i32 = 164;
 /// `language::is_cservice_alumni` (responses.h 219).
 pub const IS_CSERVICE_ALUMNI: i32 = 183;
 
-/// `level::admin::base`, `helper`, `admin` and `coder` (levels.h).
-pub const ADMIN_BANDS: (i32, i32, i32, i32) = (1, 500, 949, 1000);
-/// `level::coder::base`, `contrib`, `devel` and `senior` (levels.h), the thresholds of S4.
-pub const CODER_BANDS: (i32, i32, i32, i32) = (1, 200, 400, 499);
+/// `level::admin::base` (levels.h).
+pub const ADMIN_BASE: i32 = 1;
+/// `level::admin::helper` (levels.h): the top of the Representatives.
+pub const ADMIN_HELPER: i32 = 500;
+/// `level::admin::admin` (levels.h): the top of the Administrators.
+pub const ADMIN_ADMIN: i32 = 949;
+/// `level::admin::coder` (levels.h): the top of the Developers.
+pub const ADMIN_CODER: i32 = 1000;
+/// `level::coder::base` (levels.h), S4's Representative threshold.
+pub const CODER_BASE: i32 = 1;
+/// `level::coder::contrib` (levels.h), S4's Contributer threshold.
+pub const CODER_CONTRIB: i32 = 200;
+/// `level::coder::devel` (levels.h), S4's Developer threshold.
+pub const CODER_DEVEL: i32 = 400;
+/// `level::coder::senior` (levels.h), S4's Senior threshold.
+pub const CODER_SENIOR: i32 = 499;
 
 /// ISREG `<#channel>`: 64 with the registered name, or 65 with the name given; always succeeds.
 pub async fn isreg(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
@@ -79,21 +91,20 @@ pub async fn isreg(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>)
 
 /// The coder band of S4 for `level`, if any.
 pub fn coder_band(level: i32) -> Option<(i32, &'static str)> {
-    let (base, contrib, devel, senior) = CODER_BANDS;
     match level {
-        l if l >= senior => Some((
+        l if l >= CODER_SENIOR => Some((
             IS_CODER_SENIOR,
             "%s is an Official Coder-Com Senior%s and logged in as %s",
         )),
-        l if l >= devel => Some((
+        l if l >= CODER_DEVEL => Some((
             IS_CODER_DEVEL,
             "%s is an Official Coder-Com Developer%s and logged in as %s",
         )),
-        l if l >= contrib => Some((
+        l if l >= CODER_CONTRIB => Some((
             IS_CODER_CONTRIB,
             "%s is an Official Coder-Com Contributer%s and logged in as %s",
         )),
-        l if l >= base => Some((
+        l if l >= CODER_BASE => Some((
             IS_CODER_REP,
             "%s is an Official Coder-Com Representative%s and logged in as %s",
         )),
@@ -171,23 +182,22 @@ pub async fn verify(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         );
         return false;
     }
-    let (base, helper, admin, coder_top) = ADMIN_BANDS;
-    let band = if level >= base && user.has(user_flags::F_ALUMNI) {
+    let band = if level >= ADMIN_BASE && user.has(user_flags::F_ALUMNI) {
         Some((
             IS_CSERVICE_ALUMNI,
             "%s is a member of the CService Alumni%s and logged in as %s",
         ))
-    } else if (base..=helper).contains(&level) {
+    } else if (ADMIN_BASE..=ADMIN_HELPER).contains(&level) {
         Some((
             IS_CSERVICE_REP,
             "%s is an Official CService Representative%s and logged in as %s",
         ))
-    } else if level > helper && level <= admin {
+    } else if level > ADMIN_HELPER && level <= ADMIN_ADMIN {
         Some((
             IS_CSERVICE_ADMIN,
             "%s is an Official CService Administrator%s and logged in as %s",
         ))
-    } else if level > admin && level <= coder_top {
+    } else if level > ADMIN_ADMIN && level <= ADMIN_CODER {
         Some((
             IS_CSERVICE_DEV,
             "%s is an Official CService Developer%s and logged in as %s",

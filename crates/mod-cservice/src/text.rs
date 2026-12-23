@@ -73,14 +73,11 @@ fn to_lower(c: char) -> char {
 
 /// Nemesi's `match(mask, string)` (libgnuworld/match.cc 96-205) as a test: two addresses compare as an address and a
 /// block (`ipmask_parse`, `ipmask_check`); otherwise `*` and `?` are wildcards, `\` escapes only a following `*` or
-/// `?` (any other `\` is itself), and characters compare through ircu's `ToLower`.
+/// `?` (any other `\` is itself), and characters compare through ircu's `ToLower`. GNUWorld works on bytes, the port
+/// on characters: they differ only for a non-ASCII name (a `?` takes one character, not one byte; S16).
 fn nemesi(mask: &str, string: &str) -> bool {
-    if let (Some((block, bits)), Some((addr, _))) = (
-        crate::auth::ipr::ipmask_parse(mask),
-        crate::auth::ipr::ipmask_parse(string),
-    ) {
-        let (block, addr) = (u128::from(block), u128::from(addr));
-        return bits == 0 || (block ^ addr) >> (128 - bits.min(128)) == 0;
+    if let Some(inside) = crate::auth::ipr::block_match(mask, string) {
+        return inside;
     }
     // The mask as tokens: `None` a `*`, `Some(None)` a `?`, `Some(Some(c))` a literal.
     let mut tokens: Vec<Option<Option<char>>> = Vec::new();

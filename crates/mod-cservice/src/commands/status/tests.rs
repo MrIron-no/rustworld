@@ -292,3 +292,27 @@ async fn status_star() {
         "I've received 1 commands since I started (0.01 commands per second)."
     );
 }
+
+/// With the network channel missing (#cs-b is not on the network), an admin still sees every logged-in user's nicks
+/// (STATUSCommand.cc 300-307: `showNick = admLevel`), anyone else none.
+#[tokio::test]
+async fn auth_nicks_without_the_network_channel() {
+    let Some((mut m, ctx, log, net, _db)) = started("status_no_chan", "", 0).await else {
+        return;
+    };
+    assert!(m.cache.bind(ALICE, user_id(&m, "alice"), 1));
+    assert!(m.cache.bind(CAROL, user_id(&m, "bob"), 1));
+    assert!(m.cache.bind(BOB, 1, 1));
+    let b = |s: &str| s.replace('|', "\u{2}");
+    let lines = answer(&mut m, &ctx, &log, &net, CAROL, "STATUS #cs-b").await;
+    assert_eq!(lines[0], b("I'm |not| in this channel."));
+    assert_eq!(
+        lines.last().unwrap(),
+        &b("Auth: bob/||[500] Admin/||[400] alice/||[100] ")
+    );
+    let lines = answer(&mut m, &ctx, &log, &net, BOB, "STATUS #cs-b").await;
+    assert_eq!(
+        lines.last().unwrap(),
+        &b("Auth: bob/|carol |[500] Admin/|bob |[400] alice/|alice |[100] ")
+    );
+}

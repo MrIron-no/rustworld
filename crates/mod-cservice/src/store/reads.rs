@@ -7,6 +7,7 @@
 
 use sqlx::PgPool;
 
+use crate::cache::records::level_flags;
 use crate::store::texts::decode;
 
 /// A bytes column decoded, NULL as empty.
@@ -163,4 +164,17 @@ pub async fn coder_counts(pool: &PgPool) -> Result<[i64; 5], sqlx::Error> {
         *slot = sqlx::query_scalar(sql).fetch_one(pool).await?;
     }
     Ok(out)
+}
+
+/// INFO's auto-invite query (CHANINFOCommand.cc 191-199): whether user `user_id` has a level with AUTOINVITE that is
+/// not soft-deleted (the one read of `levels.deleted`, S1).
+pub async fn has_auto_invite(pool: &PgPool, user_id: i32) -> Result<bool, sqlx::Error> {
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT channel_id FROM levels WHERE user_id = $1 AND flags & $2 > 0 AND deleted = 0 LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(i32::try_from(level_flags::F_AUTOINVITE).unwrap_or(0))
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
 }

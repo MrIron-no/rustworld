@@ -25,8 +25,8 @@
 //!
 //! The expiry timer runs every `expire_interval` (GNUWorld's `scheduleExpireCheck`, cservice.cc 2944-2953); in phase
 //! 1 it lifts the ignores that have ended. The cache timer runs every `cache_interval` (2955-2960): the
-//! `users_lastseen` refresh of users logged in for over a day, and every channel's FORCE cleared (phase 4). The sync's reconcile runs 5 s after the load and every
-//! 10 minutes ([`sync`]).
+//! `users_lastseen` refresh of users logged in for over a day, and every channel's FORCE cleared (phase 4). The
+//! sync's reconcile runs 5 s after the load and every 10 minutes ([`sync`]).
 //!
 //! # Config reload
 //!

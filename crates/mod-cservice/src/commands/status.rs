@@ -29,8 +29,16 @@ pub const STATUS_CHAN_INFO: i32 = 132;
 pub const STATUS_MODE: i32 = 133;
 /// `language::status_joinlim` (responses.h 252).
 pub const STATUS_JOINLIM: i32 = 219;
-/// `level::status`, `level::status2`, `level::set::floodpro` and `level::set::oplog`/`notake` (levels.h).
-pub const LEVELS: (i32, i32, i32, i32) = (1, 200, 450, 500);
+/// `level::status` (levels.h): the level STATUS needs.
+pub const LEVEL_STATUS: i32 = 1;
+/// `level::status2` (levels.h): the level that sees the channel's modes.
+pub const LEVEL_STATUS2: i32 = 200;
+/// `level::set::floodpro` (levels.h): the level that sees the FLOODPRO line.
+pub const LEVEL_SET_FLOODPRO: i32 = 450;
+/// `level::set::oplog` (levels.h): the level that sees OPLOG.
+pub const LEVEL_SET_OPLOG: i32 = 500;
+/// `level::set::notake` (levels.h): the level that sees NOTAKE.
+pub const LEVEL_SET_NOTAKE: i32 = 500;
 /// STATUS' `Auth:` line is sent before it would pass this many bytes (STATUSCommand.cc 333).
 pub const AUTH_FLUSH: usize = 400;
 
@@ -62,11 +70,10 @@ pub fn status_flags(chan: &Channel, level: i32, admin: bool) -> String {
     add(channel_flags::F_NOVOICE, "NOVOICE ");
     add(channel_flags::F_AUTOTOPIC, "AUTOTOPIC ");
     add(channel_flags::F_AUTOJOIN, "AUTOJOIN ");
-    let (_, _, _, set500) = LEVELS;
-    if (level >= set500 || admin) && chan.has(channel_flags::F_OPLOG) {
+    if (level >= LEVEL_SET_OPLOG || admin) && chan.has(channel_flags::F_OPLOG) {
         f.push_str("OPLOG ");
     }
-    if (level >= set500 || admin) && chan.has(channel_flags::F_NOTAKE) {
+    if (level >= LEVEL_SET_NOTAKE || admin) && chan.has(channel_flags::F_NOTAKE) {
         f.push_str("NOTAKE (\u{2}REV:\u{2}");
         f.push_str(match chan.no_take {
             1 => "NONE)",
@@ -152,56 +159,115 @@ pub async fn status(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
     };
     let level = m.effective_access_level(ctx, user.id, chan.id, true, req.now_db);
     let adm = m.admin_access_level(Some(ctx), &user, false, req.now_db);
-    let (status1, status2, floodpro, _) = LEVELS;
-    if level < status1 && adm <= 0 && !req.is_oper {
+    if level < LEVEL_STATUS && adm <= 0 && !req.is_oper {
         let text = m.texts().response(lang, INSUF_ACCESS, "");
         m.notice(ctx, req.from, &text);
         return false;
     }
-    let texts = m.texts();
-    let mut lines = Vec::new();
     let net_chan = net.channels.get(&rustworld_util::irc::casefold(&chan.name));
-    match net_chan {
-        Some(c) => {
-            let ops = c.members.values().filter(|ms| ms.op).count();
-            lines.push(fill(
-                &texts.response(
-                    lang,
-                    STATUS_CHAN_INFO,
-                    "Channel %s has %d users (%i operators)",
-                ),
-                &[
-                    Arg::Str(&c.name),
-                    Arg::Int(c.members.len() as i64),
-                    Arg::Int(ops as i64),
-                ],
-            ));
-            if level >= status2 || adm >= 1 || req.is_oper {
-                lines.push(fill(
-                    &texts.response(lang, STATUS_MODE, "Mode is: %s"),
-                    &[Arg::Str(&mode_string(&c.modes))],
-                ));
-            }
-            lines.push(if rt.in_chan {
-                "I'm currently in this channel.".to_owned()
-            } else {
-                "I'm \u{2}not\u{2} in this channel.".to_owned()
-            });
-        }
-        None => lines.push("I'm \u{2}not\u{2} in this channel.".to_owned()),
+    let view = View {
+        level,
+        adm,
+        oper: req.is_oper,
+        lang,
+        now: req.now,
+    };
+    let mut lines = presence_lines(m.texts(), &view, net_chan, rt.in_chan);
+    lines.extend(settings_lines(m.texts(), &view, &chan, &rt));
+    for line in lines {
+        m.notice(ctx, req.from, &line);
     }
-    lines.push(format!("MassDeopPro: {}", chan.mass_deop_pro));
-    let flags = status_flags(&chan, level, adm > 0);
+    let Some(pool) = m.store.as_ref().map(|s| s.pool().clone()) else {
+        return false;
+    };
+    let Ok(levels) = reads::levels_by_access(&pool, chan.id).await else {
+        return false;
+    };
+    let mut lines = m.auth_lines(net, net_chan, &levels, adm);
+    if adm >= 1 {
+        for (level, user_name) in rt.force.values() {
+            lines.push(format!("Force: {user_name} ({level})"));
+        }
+    }
+    for line in lines {
+        m.notice(ctx, req.from, &line);
+    }
+    true
+}
+
+/// Who asks STATUS and what it may see.
+struct View {
+    /// The effective level on the channel.
+    level: i32,
+    /// The admin level.
+    adm: i32,
+    /// Whether the client is an IRC operator.
+    oper: bool,
+    /// The user's language.
+    lang: Option<i32>,
+    /// The local time.
+    now: i64,
+}
+
+/// STATUS' lines on the network channel (STATUSCommand.cc 98-130): its members and operators (132), its modes from
+/// level 200 (or for an admin or an operator, 133), and whether X is in it.
+fn presence_lines(
+    texts: &crate::store::Texts,
+    v: &View,
+    net_chan: Option<&rustworld_mesh::Channel>,
+    in_chan: bool,
+) -> Vec<String> {
+    let not_in = "I'm \u{2}not\u{2} in this channel.".to_owned();
+    let Some(c) = net_chan else {
+        return vec![not_in];
+    };
+    let ops = c.members.values().filter(|ms| ms.op).count();
+    let mut lines = vec![fill(
+        &texts.response(
+            v.lang,
+            STATUS_CHAN_INFO,
+            "Channel %s has %d users (%i operators)",
+        ),
+        &[
+            Arg::Str(&c.name),
+            Arg::Int(c.members.len() as i64),
+            Arg::Int(ops as i64),
+        ],
+    )];
+    if v.level >= LEVEL_STATUS2 || v.adm >= 1 || v.oper {
+        lines.push(fill(
+            &texts.response(v.lang, STATUS_MODE, "Mode is: %s"),
+            &[Arg::Str(&mode_string(&c.modes))],
+        ));
+    }
+    lines.push(if in_chan {
+        "I'm currently in this channel.".to_owned()
+    } else {
+        not_in
+    });
+    lines
+}
+
+/// STATUS' lines on the channel's settings (STATUSCommand.cc 144-266): MassDeopPro, the flags, FLOODPRO, FLOATLIM,
+/// JOINLIM, the active join mode and USERFLAGS.
+fn settings_lines(
+    texts: &crate::store::Texts,
+    v: &View,
+    chan: &Channel,
+    rt: &ChannelRuntime,
+) -> Vec<String> {
+    let mut lines = vec![format!("MassDeopPro: {}", chan.mass_deop_pro)];
+    let flags = status_flags(chan, v.level, v.adm > 0);
     lines.push(fill(
         &texts.response(
-            lang,
+            v.lang,
             crate::commands::chaninfo::STATUS_FLAGS,
             "Flags set: %s",
         ),
         &[Arg::Str(&flags)],
     ));
-    if (level >= floodpro || adm != 0) && chan.has(channel_flags::F_FLOODPRO) {
-        lines.push(floodpro_line(&chan, &rt));
+    if (v.level >= LEVEL_SET_FLOODPRO || v.adm != 0) && chan.has(channel_flags::F_FLOODPRO) {
+        lines.push(floodpro_line(chan, rt));
     }
     if chan.has(channel_flags::F_FLOATLIM) {
         lines.push(format!(
@@ -218,13 +284,13 @@ pub async fn status(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
     if rt.limit_joinactive {
         lines.push(fill(
             &texts.response(
-                lang,
+                v.lang,
                 STATUS_JOINLIM,
                 "Active JOINMODE modes (+%s) will expire in %i seconds",
             ),
             &[
                 Arg::Str(&rt.limit_joinmodeset),
-                Arg::Int(rt.limit_jointimerexpire - req.now),
+                Arg::Int(rt.limit_jointimerexpire - v.now),
             ],
         ));
     }
@@ -234,50 +300,49 @@ pub async fn status(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         2 => lines.push(" USERFLAGS=VOICE ".into()),
         _ => {}
     }
-    for line in lines.drain(..) {
-        m.notice(ctx, req.from, &line);
-    }
-    let Some(pool) = m.store.as_ref().map(|s| s.pool().clone()) else {
-        return false;
-    };
-    let Ok(levels) = reads::levels_by_access(&pool, chan.id).await else {
-        return false;
-    };
-    let mut auth = String::new();
-    for (name, access) in levels {
-        let Some(sessions) = m
-            .cache
-            .user_by_name(&name)
-            .map(|u| u.rt.sessions.clone())
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let mut next = format!("{name}/\u{2}");
-        for s in sessions {
-            let shown = net_chan.is_some_and(|c| c.members.contains_key(&s)) || adm != 0;
-            if shown && let Some(u) = net.users.get(&s) {
-                next.push_str(&u.nick);
-                next.push(' ');
+    lines
+}
+
+impl Cservice {
+    /// STATUS' `Auth:` lines (STATUSCommand.cc 267-349) from the channel's `levels` (name, access): each logged-in
+    /// user with the nicks of its sessions in the channel (all of them to an admin, also when the network channel is
+    /// missing), a line sent before it would pass [`AUTH_FLUSH`] bytes, and always a last one.
+    fn auth_lines(
+        &self,
+        net: &State,
+        net_chan: Option<&rustworld_mesh::Channel>,
+        levels: &[(String, i32)],
+        adm: i32,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut auth = String::new();
+        for (name, access) in levels {
+            let Some(sessions) = self
+                .cache
+                .user_by_name(name)
+                .map(|u| u.rt.sessions.clone())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let mut next = format!("{name}/\u{2}");
+            for s in sessions {
+                let shown = net_chan.is_some_and(|c| c.members.contains_key(&s)) || adm != 0;
+                if shown && let Some(u) = net.users.get(&s) {
+                    next.push_str(&u.nick);
+                    next.push(' ');
+                }
             }
+            next.push_str(&format!("\u{2}[{access}] "));
+            if next.len() + auth.len() > AUTH_FLUSH {
+                lines.push(format!("Auth: {auth}"));
+                auth.clear();
+            }
+            auth.push_str(&next);
         }
-        next.push_str(&format!("\u{2}[{access}] "));
-        if next.len() + auth.len() > AUTH_FLUSH {
-            lines.push(format!("Auth: {auth}"));
-            auth.clear();
-        }
-        auth.push_str(&next);
+        lines.push(format!("Auth: {auth}"));
+        lines
     }
-    lines.push(format!("Auth: {auth}"));
-    if adm >= 1 {
-        for (level, user_name) in rt.force.values() {
-            lines.push(format!("Force: {user_name} ({level})"));
-        }
-    }
-    for line in lines {
-        m.notice(ctx, req.from, &line);
-    }
-    true
 }
 
 impl Cservice {

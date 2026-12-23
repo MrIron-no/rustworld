@@ -47,10 +47,18 @@ pub const STATUS_FLAGS: i32 = 134;
 pub const KEYWORDS: i32 = 172;
 /// `language::welcome_status` (responses.h 239).
 pub const WELCOME_STATUS: i32 = 207;
-/// `sqlUser::EV_SUSPEND`, `EV_UNSUSPEND` and `EV_COMMENT` (sqlUser.cc 45-49).
-pub const USER_EVENTS: (i32, i32, i32) = (1, 2, 5);
-/// `sqlChannel::EV_PURGE` and `EV_SUSPEND` (sqlChannel.cc 86, 101).
-pub const CHANNEL_EVENTS: (i32, i32) = (8, 19);
+/// `sqlUser::EV_SUSPEND` (sqlUser.cc 45).
+pub const EV_USER_SUSPEND: i32 = 1;
+/// `sqlUser::EV_UNSUSPEND` (sqlUser.cc 46).
+pub const EV_USER_UNSUSPEND: i32 = 2;
+/// `sqlUser::EV_COMMENT` (sqlUser.cc 49).
+pub const EV_USER_COMMENT: i32 = 5;
+/// `sqlChannel::EV_PURGE` (sqlChannel.cc 86).
+pub const EV_CHANNEL_PURGE: i32 = 8;
+/// `sqlChannel::EV_SUSPEND` (sqlChannel.cc 101).
+pub const EV_CHANNEL_SUSPEND: i32 = 19;
+/// The level of a channel's owners, whose channels an IRC operator is shown (CHANINFOCommand.cc 239, 403).
+pub const OWNER_LEVEL: i32 = 500;
 /// `adminlevel::linkedusers` (levels.h).
 pub const LINKED_USERS_LEVEL: i32 = 800;
 /// The admin level from which the real hosts and the reasons of web suspensions are shown (CHANINFOCommand.cc 272,
@@ -112,6 +120,103 @@ pub async fn chaninfo(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_
     } else {
         m.user_info(ctx, net, req, arg, &viewer, admin).await
     }
+}
+
+/// The lines of users 1 and 42 (CHANINFOCommand.cc 251-261).
+fn special_lines(id: i32) -> Option<String> {
+    match id {
+        1 => Some(" - The one that was, the one that is, the one that will be.".into()),
+        42 => Some(
+            " - What do you mean you want to demolish the Undernet to make way for a new hyperspace expressway?"
+                .into(),
+        ),
+        _ => None,
+    }
+}
+
+/// INFO's sessions (CHANINFOCommand.cc 263-283): each bound session's mask, with its hidden host when `hide`, or
+/// `OFFLINE` when none is printed.
+///
+/// A bound session is always on the network the request was read from: the cache unbinds a session at its quit or
+/// kill and, after a resync, every session the snapshot lacks (`bind_all`), and a delivery's snapshot is the state
+/// its message was read in. So the skipped case cannot arise, and every client of the list is printed, as GNUWorld.
+fn session_lines(net: &State, sessions: &[rustworld_mesh::SessionId], hide: bool) -> Vec<String> {
+    let mut lines = vec!["Currently logged on via:".to_owned()];
+    let mut printed = 0usize;
+    for s in sessions {
+        let Some(u) = net.users.get(s) else {
+            continue;
+        };
+        let mask = if hide {
+            format!(
+                "{}!{}@{}",
+                u.nick,
+                u.ident,
+                rustworld_core::query::hidden_host(net, u)
+            )
+        } else {
+            nick_user_host(net, *s).unwrap_or_default()
+        };
+        lines.push(format!("  {mask}"));
+        printed += 1;
+    }
+    if printed == 0 {
+        lines.push("  OFFLINE".into());
+    }
+    lines
+}
+
+/// The admins' lines of INFO (CHANINFOCommand.cc 294-373): the last 3 comments, the fraud line, the suspension or
+/// unsuspension (the `[Web]: ` rewrite below 800) and the e-mail; `now` is the local time.
+async fn admin_lines(pool: &sqlx::PgPool, user: &User, admin: i32, now: i64) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (text, ts) in logs::user_events(pool, user.id, EV_USER_COMMENT, 3)
+        .await
+        .unwrap_or_default()
+    {
+        lines.push(format!(
+            "\u{2}Admin Comment\u{2}: {} ago ({text})",
+            pretty_duration(ts, now)
+        ));
+    }
+    if user.has(user_flags::F_FRAUD) {
+        lines.push(
+            "\u{2}** This account has been tagged as being used in a fraudulent channel application **\u{2}".into(),
+        );
+    }
+    let rewrite = |r: String| {
+        if admin < SEE_ALL_LEVEL {
+            web_reason(&r)
+        } else {
+            r
+        }
+    };
+    if user.has(user_flags::F_GLOBAL_SUSPEND) {
+        // S10(d): with no event the time is 0, `Never` (GNUWorld prints an uninitialised value).
+        let (reason, ts) = logs::user_last_event(pool, user.id, EV_USER_SUSPEND)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        lines.push(format!(
+            "Account suspended {} ago, Reason: {}",
+            pretty_duration(ts, now),
+            rewrite(reason)
+        ));
+    } else if let Some((reason, ts)) = logs::user_last_event(pool, user.id, EV_USER_UNSUSPEND)
+        .await
+        .ok()
+        .flatten()
+        .filter(|(r, _)| !r.is_empty())
+    {
+        lines.push(format!(
+            "Account was unsuspended {} ago {}",
+            pretty_duration(ts, now),
+            rewrite(reason)
+        ));
+    }
+    lines.push(format!("EMail: {}", user.email));
+    lines
 }
 
 impl Cservice {
@@ -181,14 +286,8 @@ impl Cservice {
                 f.push_str(&format!("MAXLOGINS={} ", user.maxlogins));
             }
             let store = self.store.as_ref()?;
-            let invite: Option<i32> = sqlx::query_scalar(
-                "SELECT channel_id FROM levels WHERE user_id = $1 AND flags & 32 > 0 AND deleted = 0 LIMIT 1",
-            )
-            .bind(user.id)
-            .fetch_optional(store.pool())
-            .await
-            .ok()?;
-            if invite.is_some() {
+            let invite = reads::has_auto_invite(store.pool(), user.id).await.ok()?;
+            if invite {
                 f.push_str("INVITE ");
             }
         }
@@ -232,66 +331,38 @@ impl Cservice {
         let Some(flags) = self.info_flags(&user, own, admin).await else {
             return false;
         };
-        let texts = self.texts();
         let flags_line = fill(
-            &texts.response(lang, STATUS_FLAGS, "Flags set: %s"),
+            &self.texts().response(lang, STATUS_FLAGS, "Flags set: %s"),
             &[Arg::Str(&flags)],
         );
-        let about = texts.response(lang, INFO_ABOUT, "Information about: %s (%i)");
+        let about = self
+            .texts()
+            .response(lang, INFO_ABOUT, "Information about: %s (%i)");
         if user.has(user_flags::F_INVIS) && admin == 0 && !own {
             let head = fill(&about, &[Arg::Str(&user.user_name), Arg::Int(0)]);
-            let peek = texts.response(lang, NO_PEEKING, "Unable to view user details (Invisible)");
+            let peek =
+                self.texts()
+                    .response(lang, NO_PEEKING, "Unable to view user details (Invisible)");
             self.notice(ctx, req.from, &format!("{head} - {peek}"));
             self.notice(ctx, req.from, &flags_line);
             if req.is_oper {
-                self.output_channel_accesses(ctx, req.from, user.id, lang, 500);
+                self.output_channel_accesses(ctx, req.from, user.id, lang, OWNER_LEVEL);
             }
             return false;
         }
-        let mut lines = vec![fill(
-            &about,
-            &[Arg::Str(&user.user_name), Arg::Int(i64::from(user.id))],
-        )];
-        if user.id == 1 {
-            lines.push(" - The one that was, the one that is, the one that will be.".into());
-        }
-        if user.id == 42 {
-            lines.push(
-                " - What do you mean you want to demolish the Undernet to make way for a new hyperspace \
-                 expressway?"
-                    .into(),
-            );
-        }
-        lines.push("Currently logged on via:".into());
         let hide = (staff > 0 || user.has(user_flags::F_OPER)) && admin < SEE_ALL_LEVEL;
-        for s in &sessions {
-            let Some(u) = net.users.get(s) else {
-                continue;
-            };
-            let mask = if hide {
-                format!(
-                    "{}!{}@{}",
-                    u.nick,
-                    u.ident,
-                    rustworld_core::query::hidden_host(net, u)
-                )
-            } else {
-                nick_user_host(net, *s).unwrap_or_default()
-            };
-            lines.push(format!("  {mask}"));
-        }
-        if lines
-            .last()
-            .is_some_and(|l| l == "Currently logged on via:")
-        {
-            lines.push("  OFFLINE".into());
-        }
-        lines.push(flags_line);
         let pool = self.store.as_ref().map(|s| s.pool().clone());
         let (last_seen, last_mask, last_ip) = match &pool {
             Some(p) => logs::last_seen(p, user.id).await.unwrap_or_default(),
             None => Default::default(),
         };
+        let mut lines = vec![fill(
+            &about,
+            &[Arg::Str(&user.user_name), Arg::Int(i64::from(user.id))],
+        )];
+        lines.extend(special_lines(user.id));
+        lines.extend(session_lines(net, &sessions, hide));
+        lines.push(flags_line);
         let seen = self
             .texts()
             .response(lang, crate::commands::access::LAST_SEEN, "Last Seen: %s");
@@ -299,62 +370,12 @@ impl Cservice {
             &seen,
             &[Arg::Str(&pretty_duration(last_seen, req.now))],
         ));
-        for line in lines.drain(..) {
-            self.notice(ctx, req.from, &line);
-        }
-        let (ev_suspend, ev_unsuspend, ev_comment) = USER_EVENTS;
         if admin != 0
             && let Some(p) = &pool
         {
-            for (text, ts) in logs::user_events(p, user.id, ev_comment, 3)
-                .await
-                .unwrap_or_default()
-            {
-                lines.push(format!(
-                    "\u{2}Admin Comment\u{2}: {} ago ({text})",
-                    pretty_duration(ts, req.now)
-                ));
-            }
-            if user.has(user_flags::F_FRAUD) {
-                lines.push(
-                    "\u{2}** This account has been tagged as being used in a fraudulent channel application **\u{2}"
-                        .into(),
-                );
-            }
-            let rewrite = |r: String| {
-                if admin < SEE_ALL_LEVEL {
-                    web_reason(&r)
-                } else {
-                    r
-                }
-            };
-            if user.has(user_flags::F_GLOBAL_SUSPEND) {
-                // S10(d): with no event the time is 0, `Never` (GNUWorld prints an uninitialised value).
-                let (reason, ts) = logs::user_last_event(p, user.id, ev_suspend)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                lines.push(format!(
-                    "Account suspended {} ago, Reason: {}",
-                    pretty_duration(ts, req.now),
-                    rewrite(reason)
-                ));
-            } else if let Some((reason, ts)) = logs::user_last_event(p, user.id, ev_unsuspend)
-                .await
-                .ok()
-                .flatten()
-                .filter(|(r, _)| !r.is_empty())
-            {
-                lines.push(format!(
-                    "Account was unsuspended {} ago {}",
-                    pretty_duration(ts, req.now),
-                    rewrite(reason)
-                ));
-            }
-            lines.push(format!("EMail: {}", user.email));
+            lines.extend(admin_lines(p, &user, admin, req.now).await);
         }
-        for line in lines.drain(..) {
+        for line in lines {
             self.notice(ctx, req.from, &line);
         }
         if admin != 0 || own {
@@ -369,7 +390,7 @@ impl Cservice {
             self.output_channel_accesses(ctx, req.from, user.id, lang, 0);
         }
         if req.is_oper && admin == 0 && !own {
-            self.output_channel_accesses(ctx, req.from, user.id, lang, 500);
+            self.output_channel_accesses(ctx, req.from, user.id, lang, OWNER_LEVEL);
         }
         if admin >= LINKED_USERS_LEVEL
             && let Some(p) = &pool
@@ -394,7 +415,6 @@ impl Cservice {
     ) -> bool {
         let lang = Some(viewer.language_id);
         let pool = self.store.as_ref().map(|s| s.pool().clone());
-        let (ev_purge, ev_suspend) = CHANNEL_EVENTS;
         let Some(chan) = self.cache.channel_by_name(name).map(|c| c.record.clone()) else {
             let t = self
                 .texts()
@@ -404,7 +424,7 @@ impl Cservice {
                 && let Some(p) = &pool
                 && let Ok(Some((id, _))) = logs::channel_by_name(p, name).await
                 && let Ok(Some((ts, message))) =
-                    logs::last_channel_event(p, id, ev_purge, req.now_db).await
+                    logs::last_channel_event(p, id, EV_CHANNEL_PURGE, req.now_db).await
             {
                 self.notice(
                     ctx,
@@ -449,7 +469,7 @@ impl Cservice {
             && chan.has(channel_flags::F_SUSPEND)
             && let Some(p) = &pool
             && let Ok(Some((ts, message))) =
-                logs::last_channel_event(p, chan.id, ev_suspend, req.now_db).await
+                logs::last_channel_event(p, chan.id, EV_CHANNEL_SUSPEND, req.now_db).await
         {
             let words: Vec<&str> = message.split(' ').filter(|w| !w.is_empty()).collect();
             if words.len() > 5 {

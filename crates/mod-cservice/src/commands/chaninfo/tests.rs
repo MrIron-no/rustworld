@@ -348,3 +348,30 @@ fn web_reasons_and_linked_lines() {
     assert!(lines.iter().all(|l| l.len() <= 400));
     assert!(lines[1].starts_with("    "));
 }
+
+/// The hidden-host rule's F_OPER branch (CHANINFOCommand.cc 272): a user flagged F_OPER (0x100) with no level on `*`
+/// has its sessions shown with its hidden host to a viewer below admin level 800, even without `+x`.
+#[tokio::test]
+async fn info_hides_an_f_oper_users_host() {
+    let extra = "UPDATE users SET flags = 256 WHERE user_name = 'alice';";
+    let Some((mut m, ctx, log, net, _db)) = started("info_f_oper", extra).await else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(ALICE, alice, 1));
+    assert!(m.cache.bind(CAROL, user_id(&m, "carol"), 1));
+    let lines = answer(&mut m, &ctx, &log, &net, CAROL, "INFO alice").await;
+    assert_eq!(
+        lines[1..3],
+        [
+            "Currently logged on via:",
+            "  alice!~al@alice.users.undernet.org"
+        ]
+    );
+    assert!(m.cache.bind(BOB, 1, 1));
+    let lines = answer(&mut m, &ctx, &log, &net, BOB, "INFO alice").await;
+    assert_eq!(
+        lines[2], "  alice!~al@host.example",
+        "an admin at 800 and over sees the real host"
+    );
+}

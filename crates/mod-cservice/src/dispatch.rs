@@ -343,18 +343,12 @@ pub fn words(line: &str) -> Vec<&str> {
 /// The sender of `msg`: its `nick!ident@host` as ircu shows it (GNUWorld's `getNickUserHost()`, iClient.h 186-188,
 /// 221), its IP and whether it is an IRC operator; the message's nick and no IP when the state lacks it.
 fn sender_of(net: &State, msg: &InboundMessage) -> (String, Option<String>, bool) {
-    match net.users.get(&msg.from) {
-        Some(u) => (
-            format!(
-                "{}!{}@{}",
-                u.nick,
-                u.ident,
-                rustworld_core::query::displayed_host(net, u)
-            ),
-            Some(u.ip.clone()),
-            u.oper.is_some(),
-        ),
-        None => (msg.from_nick.clone(), None, false),
+    match (
+        net.users.get(&msg.from),
+        crate::commands::common::nick_user_host(net, msg.from),
+    ) {
+        (Some(u), Some(mask)) => (mask, Some(u.ip.clone()), u.oper.is_some()),
+        _ => (msg.from_nick.clone(), None, false),
     }
 }
 
@@ -562,21 +556,31 @@ impl Cservice {
         }
     }
 
-    /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), for a client that was logged in as user
-    /// `user_id` before it ran: written when that user's admin level (not for VERIFY) is above 0 after it, except for
-    /// LOGIN, NEWPASS and SUSPENDME. The row: the user, the command, its arguments joined by one space, the database
-    /// time and the client's real `nick!ident@host` (S6: both texts cut to 255 bytes). Independent of `log_commands`.
+    /// Whether a command named `name` that succeeded gets an `adminlog` row (cservice.cc 866-868), for a client that
+    /// was logged in as user `user_id` before it ran: not LOGIN, NEWPASS or SUSPENDME, and only when that user's admin
+    /// level (not for VERIFY) is above 0 after it. The user, when it does.
+    pub(crate) fn admin_log_user(
+        &self,
+        ctx: &Ctx,
+        user_id: i32,
+        name: &str,
+        now_db: i64,
+    ) -> Option<crate::cache::records::User> {
+        if SECURE_ONLY.contains(&name) {
+            return None;
+        }
+        let user = self.cache.user(user_id).map(|u| u.record.clone())?;
+        (self.admin_access_level(Some(ctx), &user, false, now_db) > 0).then_some(user)
+    }
+
+    /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), when [`Cservice::admin_log_user`] wants
+    /// one: the user, the command, its arguments joined by one space, the database time and the client's real
+    /// `nick!ident@host` (S6: both texts cut to 255 bytes). Independent of `log_commands`.
     async fn admin_log(&self, ctx: &Ctx, net: &State, user_id: i32, req: &Request<'_>) {
         let name = req.command.name;
-        if SECURE_ONLY.contains(&name) {
-            return;
-        }
-        let Some(user) = self.cache.user(user_id).map(|u| u.record.clone()) else {
+        let Some(user) = self.admin_log_user(ctx, user_id, name, req.now_db) else {
             return;
         };
-        if self.admin_access_level(Some(ctx), &user, false, req.now_db) <= 0 {
-            return;
-        }
         let Some(store) = &self.store else {
             return;
         };

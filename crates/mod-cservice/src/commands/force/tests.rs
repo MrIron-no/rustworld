@@ -220,9 +220,22 @@ async fn adminlog_rows() {
     let help = say(&mut m, &ctx, &net, CAROL, "help   access").await;
     let force = say(&mut m, &ctx, &net, CAROL, "force  #cs-a").await;
     say(&mut m, &ctx, &net, CAROL, "FORCE #nope").await;
-    say(&mut m, &ctx, &net, CAROL, "LOGIN Admin x").await;
+    let _ = sent(&log).await;
+    // Each of LOGIN, NEWPASS and SUSPENDME succeeds here (the usages return true, LOGINCommand.cc 42-45,
+    // SUSPENDMECommand.cc 38-41; NEWPASS changes the password), counted by `totalCommands`, and writes no row.
+    let before = m.total_commands;
+    say(&mut m, &ctx, &net, CAROL, "LOGIN").await;
     say(&mut m, &ctx, &net, CAROL, "NEWPASS abcdefgh").await;
-    say(&mut m, &ctx, &net, CAROL, "SUSPENDME x").await;
+    say(&mut m, &ctx, &net, CAROL, "SUSPENDME").await;
+    assert_eq!(m.total_commands, before + 3);
+    assert_eq!(
+        crate::testkit::notices_to(&log, CAROL).await,
+        [
+            "SYNTAX: LOGIN <username> <password>",
+            "Password successfully changed.",
+            "SYNTAX: SUSPENDME <password>",
+        ]
+    );
     let long = format!("HELP {}", "ab ".repeat(100));
     let cut = say(&mut m, &ctx, &net, CAROL, &long).await;
     let _ = sent(&log).await;
@@ -236,4 +249,39 @@ async fn adminlog_rows() {
             (1, "HELP".into(), "ab ".repeat(85), ts(cut), mask),
         ]
     );
+}
+
+/// The decision of the `adminlog` row (cservice.cc 866-868): an admin's command gets one, but never LOGIN, NEWPASS or
+/// SUSPENDME (`SECURE_ONLY`, whatever it returns); a user with no admin level never; nor does an admin suspended on
+/// `*` (its admin level is 0 after the command).
+#[tokio::test]
+async fn the_adminlog_decision() {
+    let Some((mut m, ctx, _log, _net, _db)) =
+        module_started("adminlog_decision", "", ADMIN_IPR).await
+    else {
+        return;
+    };
+    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW).is_some());
+    for name in crate::dispatch::SECURE_ONLY {
+        assert!(m.admin_log_user(&ctx, 1, name, NOW).is_none(), "{name}");
+    }
+    let alice = user_id(&m, "alice");
+    assert!(m.admin_log_user(&ctx, alice, "HELP", NOW).is_none());
+    m.cache.level_mut(1, 1).unwrap().record.suspend_expires = NOW + 1;
+    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW).is_none());
+}
+
+/// `writeChannelLog` for a client not logged in (cservice.cc 5891-5892): `Not Logged In` in place of the user.
+#[tokio::test]
+async fn a_channellog_row_of_a_client_not_logged_in() {
+    let Some((m, ctx, _log, net, db)) = module_started("channellog_anon", "", "").await else {
+        return;
+    };
+    m.write_channel_log(&ctx, &net, 1, ALICE, 1, "hello", NOW)
+        .await;
+    let message: String = sqlx::query_scalar("SELECT message FROM channellog WHERE event = 1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(message, "[X]: alice!~al@host.example (Not Logged In) hello");
 }

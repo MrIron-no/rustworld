@@ -35,7 +35,7 @@ pub struct IprCheck {
 
 /// `ipmask_parse` (include/Numeric.h 437-592) of an address or CIDR block: the address as IPv6 (an IPv4 one
 /// IPv4-mapped) and the bits to compare (an IPv4 block's bits plus 96).
-pub(crate) fn ipmask_parse(text: &str) -> Option<(Ipv6Addr, u32)> {
+fn ipmask_parse(text: &str) -> Option<(Ipv6Addr, u32)> {
     let (addr, bits) = match text.split_once('/') {
         Some((a, b)) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {
             (a, Some(b.parse::<u32>().ok()?))
@@ -59,13 +59,15 @@ pub(crate) fn ipmask_parse(text: &str) -> Option<(Ipv6Addr, u32)> {
 /// 32-57, 96-117): both addresses, the client's in the value's block (`ipmask_check`, 499-512); otherwise the value
 /// as a wildcard mask over the IP's text.
 pub fn ip_mask_matches(value: &str, ip: &str) -> bool {
-    match (ipmask_parse(value), ipmask_parse(ip)) {
-        (Some((mask, bits)), Some((addr, _))) => {
-            let (mask, addr) = (u128::from(mask), u128::from(addr));
-            bits == 0 || (mask ^ addr) >> (128 - bits.min(128)) == 0
-        }
-        _ => rustworld_util::mask::glob_match(value, ip),
-    }
+    block_match(value, ip).unwrap_or_else(|| rustworld_util::mask::glob_match(value, ip))
+}
+
+/// `match`'s address case (libgnuworld/match.cc 110-117): when both `mask` and `text` parse as addresses
+/// (`ipmask_parse`), whether `text` lies in `mask`'s block (`ipmask_check`); `None` when either does not parse.
+pub(crate) fn block_match(mask: &str, text: &str) -> Option<bool> {
+    let ((block, bits), (addr, _)) = (ipmask_parse(mask)?, ipmask_parse(text)?);
+    let (block, addr) = (u128::from(block), u128::from(addr));
+    Some(bits == 0 || (block ^ addr) >> (128 - bits.min(128)) == 0)
 }
 
 impl Cservice {
