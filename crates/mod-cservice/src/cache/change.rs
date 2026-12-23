@@ -79,6 +79,8 @@ pub enum CacheChange {
         id: i32,
         /// Its name.
         name: String,
+        /// Whether X was in it (`in_chan`), so must leave it.
+        in_chan: bool,
     },
     /// A level is new.
     LevelAdded {

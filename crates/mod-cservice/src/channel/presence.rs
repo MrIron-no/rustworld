@@ -11,8 +11,15 @@
 //! across a link loss keeps its channels, and nothing is joined again.
 //!
 //! X joins each AUTOJOIN channel with `BurstJoin` itself, opped, with the channel's TS and modes; `in_chan` and the
-//! join count are set at once, as GNUWorld does, and `doTheRightThing` runs when X's join comes back. A channel X is
-//! already on (after a hot upgrade) is not joined again: `doTheRightThing` runs at once.
+//! join count are set at once, as GNUWorld does, and `doTheRightThing` runs when X's join comes back; a channel held
+//! already (a second link-up) is not counted again. A channel X is already on (after a hot upgrade) is not joined
+//! again: `doTheRightThing` runs at once. A channel X is on that this load does not hold it in (not AUTOJOIN) is
+//! parted, as a restart would leave X out of it (T18).
+//!
+//! # The sweep
+//!
+//! After a `Resync`, or a `Ready` once this load has burst, `doTheRightThing` runs on every channel X is in, so the
+//! member status events a full inbox or a lost link dropped are made up for.
 //!
 //! # Member status (T11)
 //!
@@ -86,12 +93,14 @@ impl Cservice {
         }
     }
 
-    /// The burst's trigger at a `Ready` (T8): X already in the state, and this load not yet burst.
+    /// The burst's trigger at a `Ready` (T8): X already in the state, and this load not yet burst. Once it has burst,
+    /// a `Ready` (a link up again) sweeps X's channels instead ([`Cservice::sweep_channels`]).
     pub(crate) fn burst_on_ready(&mut self, ctx: &Ctx, net: &State, now_db: i64) {
-        if !self.bursted
-            && ctx
-                .my_pseudo()
-                .is_some_and(|me| net.users.contains_key(&me))
+        if self.bursted {
+            self.sweep_channels(ctx, net, now_db);
+        } else if ctx
+            .my_pseudo()
+            .is_some_and(|me| net.users.contains_key(&me))
         {
             self.burst_channels(ctx, net, now_db);
         }
@@ -124,6 +133,18 @@ impl Cservice {
             if !c.record.has(channel_flags::F_AUTOJOIN) {
                 if let Some(n) = netchan {
                     act(ctx, plus_r(&n.name));
+                    // T18: after a hot upgrade X may still be on a channel this load does not hold it in (one it
+                    // joined by JOIN); a restart would not have joined it, so X leaves it.
+                    if let Some(me) = me.filter(|me| !c.rt.in_chan && n.members.contains_key(me)) {
+                        act(
+                            ctx,
+                            Action::Part {
+                                session: me,
+                                channel: n.name.clone(),
+                                reason: String::new(),
+                            },
+                        );
+                    }
                 }
                 continue;
             }
@@ -132,8 +153,11 @@ impl Cservice {
                 c.record.has(channel_flags::F_FLOATLIM),
             );
             let ts = u64::try_from(c.record.channel_ts).ok().filter(|t| *t > 0);
-            c.rt.in_chan = true;
-            self.join_count += 1;
+            // A burst at a second link-up finds the channel held already: counted once.
+            let counted = std::mem::replace(&mut c.rt.in_chan, true);
+            if !counted {
+                self.count_join(ctx, 1);
+            }
             let Some(me) = me else {
                 continue;
             };
@@ -258,8 +282,8 @@ impl Cservice {
     /// [`responses::USER_SUSPENDED`]), under STRICTOP for a client not logged in or below 100 (but for a channel
     /// service), and for a client banned at 75 or less (but for a channel service; it is told
     /// [`responses::NOT_ALLOWED_OPPED`], the setter [`responses::ISNT_ALLOWED_OPPED`]). All but NOOP make the setter
-    /// bad. Each notice is in its recipient's language, GNUWorld's English text the default (T12). X's own op runs `doTheRightThing`. X's deop is relayed as "I've been deopped on %s!" and X
-    /// ops itself again.
+    /// bad. Each notice is in its recipient's language, GNUWorld's English text the default (T12). X's own op runs
+    /// `doTheRightThing`. X's deop is relayed as "I've been deopped on %s!" and X ops itself again.
     ///
     /// Then a bad setter that is not a channel service is deopped too; when there is anyone to deop, the setter is told
     /// [`responses::NOOP_IS_SET`] and [`responses::STRICTOP_IS_SET`] as they are set, and the deops go as one act.
@@ -359,7 +383,7 @@ impl Cservice {
             self.log_admin_message(ctx, net, &format!("I've been deopped on {}!", chan.name));
             self.change_members(ctx, net, channel, 'o', true, &[session]);
         }
-        if let Some(s) = by.filter(|s| bad && !service(*s)) {
+        if let Some(s) = setter.filter(|s| bad && !service(*s)) {
             deops.push(s);
         }
         if deops.is_empty() {
@@ -375,6 +399,21 @@ impl Cservice {
             }
         }
         self.change_members(ctx, net, channel, 'o', false, &deops);
+    }
+
+    /// The sweep after a `Resync`, or a `Ready` once this load has burst: `doTheRightThing` on every channel X is in
+    /// (`in_chan`), so an op, a NOOP or a STRICTOP whose member status event was missed (an inbox that overflowed, a
+    /// link lost) is enforced again. GNUWorld, which misses no mode line, has no such pass.
+    pub(crate) fn sweep_channels(&mut self, ctx: &Ctx, net: &State, now_db: i64) {
+        let names: Vec<String> = self
+            .cache
+            .channels()
+            .filter(|c| c.rt.in_chan)
+            .map(|c| c.record.name.clone())
+            .collect();
+        for name in names {
+            self.do_the_right_thing(ctx, net, &name, now_db);
+        }
     }
 
     /// `performReops` (cservice.cc 2489-2502, T10): `doTheRightThing` on every network channel X is on without op.
@@ -417,16 +456,24 @@ impl Cservice {
                 continue;
             };
             c.rt.in_chan = false;
-            let flags = c.record.flags & !channel_flags::F_AUTOJOIN;
+            let mut flags = c.record.flags & !channel_flags::F_AUTOJOIN;
             let name = c.record.name.clone();
-            if let Some(store) = &self.store
-                && let Err(e) = crate::store::channels::set_flags(store.pool(), id, flags).await
-            {
-                ctx.log_event(
-                    Level::WARN,
-                    None,
-                    &format!("writing the flags of channel {name}: {e}"),
-                );
+            if let Some(store) = &self.store {
+                match crate::store::channels::clear_flags(
+                    store.pool(),
+                    id,
+                    channel_flags::F_AUTOJOIN,
+                )
+                .await
+                {
+                    Ok(Some(written)) => flags = written,
+                    Ok(None) => {}
+                    Err(e) => ctx.log_event(
+                        Level::WARN,
+                        None,
+                        &format!("writing the flags of channel {name}: {e}"),
+                    ),
+                }
             }
             if let Some(c) = self.cache.channel_mut(id) {
                 c.record.flags = flags;

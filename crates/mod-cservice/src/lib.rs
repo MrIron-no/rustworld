@@ -51,6 +51,7 @@ pub mod commands;
 pub mod config;
 pub mod dispatch;
 pub mod flood;
+pub mod metrics;
 pub mod store;
 pub mod sync;
 #[cfg(test)]
@@ -131,8 +132,8 @@ pub fn manifest(config: &Config) -> Manifest {
             EventKind::Timer,
             EventKind::DbNotify,
             EventKind::Join,
+            EventKind::Part,
             EventKind::MemberStatus,
-            EventKind::ChannelModeChange,
         ]),
         scopes: SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
         network: NetworkNeeds {
@@ -411,6 +412,11 @@ impl Module for Cservice {
                 NetEvent::Timer { id } if self.reop_timer == Some(*id) => {
                     self.on_reop_timer(ctx, &d.snapshot);
                 }
+                NetEvent::Part { channel, .. } => {
+                    // `OnPart`'s `handleChannelPart` (cservice.cc 5008-5014, 1304-1306) looks the channel up first: a
+                    // part marks it used (T5). The rest of `handleChannelPart` is phase 9's.
+                    self.touch_channel(channel, self.current_time(Cservice::now()));
+                }
                 NetEvent::Join {
                     channel, session, ..
                 } => {
@@ -460,6 +466,8 @@ impl Module for Cservice {
                     self.bind_all(ctx, &d.snapshot, Cservice::now());
                     self.flood
                         .retain_sessions(|s| d.snapshot.users.contains_key(s));
+                    // Member status events may have been dropped with the inbox: enforce again.
+                    self.sweep_channels(ctx, &d.snapshot, self.current_time(Cservice::now()));
                 }
                 _ => {}
             }

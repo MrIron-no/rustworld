@@ -545,6 +545,7 @@ impl Cache {
         vec![CacheChange::ChannelPurged {
             id,
             name: e.record.name,
+            in_chan: e.rt.in_chan,
         }]
     }
 

@@ -15,8 +15,8 @@
 //! 2135-2170): its acts are `Source::PseudoAct` from X, which needs no op in the channel. What GNUWorld sends as the
 //! server (`MyUplink->Mode(NULL, …)`, `MyUplink->Op`) is `Source::Server`. A member change is filtered as
 //! `changeMembers` and `changeModes` (2037-2096) filter it: a target not on the channel, a deop of a channel service
-//! (`+k`) and a change that changes nothing are dropped, and so is a target named twice (GNUWorld sends it twice; the
-//! network applies it once). The rest goes as one `Mode` act; the mesh splits it into lines of six.
+//! (`+k`) or of X itself and a change that changes nothing are dropped, and so is a target named twice (GNUWorld sends
+//! it twice; the network applies it once). The rest goes as one `Mode` act; the mesh splits it into lines of six.
 //!
 //! The network is read from the delivery's snapshot, where GNUWorld reads its own tables, which change as soon as it
 //! sends: a change X has just sent is not in the snapshot until the network applies it.
@@ -200,6 +200,13 @@ impl Cservice {
         self.join_count
     }
 
+    /// Moves the join count (GNUWorld's `incrementJoinCount` and `decrementJoinCount`) by `delta`, and sets the
+    /// `channels_joined` gauge to it.
+    pub(crate) fn count_join(&mut self, ctx: &Ctx, delta: i64) {
+        self.join_count += delta;
+        crate::metrics::channels_joined(ctx, self.join_count);
+    }
+
     /// `changeMembers(chan, letter, set, targets, X)` (src/server.cc 2135-2170) through `changeModes`' filter (see
     /// the module documentation): one `Mode` act from X of `+` or `-` and `letter` (`o` or `v`) for each target kept,
     /// on network channel `name`. Nothing when X is not on the network, the channel does not exist or no target is
@@ -221,7 +228,8 @@ impl Cservice {
             let (Some(member), Some(user)) = (chan.members.get(t), net.users.get(t)) else {
                 continue;
             };
-            if letter == 'o' && !set && user.umodes.chserv {
+            // X never deops itself, `+k` or not; nor a channel service.
+            if letter == 'o' && !set && (user.umodes.chserv || *t == me) {
                 continue;
             }
             let has = if letter == 'o' {
@@ -257,14 +265,16 @@ impl Cservice {
 
     /// X into registered channel `channel_id`, as JOIN (JOINCommand.cc 87-89) and SET AUTOJOIN ON (SETCommand.cc
     /// 1341-1343) do it: `in_chan` set, a burst join with op, `+R` and the channel's TS (`xClient::Join(name, "+R",
-    /// channel_ts, true)`; a TS of 0 is the channel's own), the join count up.
+    /// channel_ts, true)`; a TS of 0 is the channel's own), the join count up unless X was in it already.
     pub fn join_registered_channel(&mut self, ctx: &Ctx, channel_id: i32) {
         let Some(c) = self.cache.channel_mut(channel_id) else {
             return;
         };
-        c.rt.in_chan = true;
+        let counted = std::mem::replace(&mut c.rt.in_chan, true);
         let (name, ts) = (c.record.name.clone(), c.record.channel_ts);
-        self.join_count += 1;
+        if !counted {
+            self.count_join(ctx, 1);
+        }
         let Some(me) = ctx.my_pseudo() else {
             return;
         };
@@ -282,6 +292,40 @@ impl Cservice {
         );
     }
 
+    /// X out of a channel no longer registered, network channel `name`, as PURGE does it (PURGECommand.cc 224-235):
+    /// the server sets `-R` when the channel exists on the network; when X was in it (`in_chan`), X parts it with no
+    /// reason and the join count goes down. Used for a purge from the web (the cache's `ChannelPurged`); PURGE
+    /// (phase 10) is to call it too. GNUWorld's PURGE parts and counts down whether or not X was in it.
+    pub fn leave_purged_channel(&mut self, ctx: &Ctx, net: &State, name: &str, in_chan: bool) {
+        let channel = net_channel(net, name).map(|c| c.name.clone());
+        if let Some(channel) = &channel {
+            act(
+                ctx,
+                Action::Mode {
+                    source: Source::Server,
+                    channel: channel.clone(),
+                    modes: "-R".to_owned(),
+                    args: Vec::new(),
+                },
+            );
+        }
+        if !in_chan {
+            return;
+        }
+        self.count_join(ctx, -1);
+        let Some(me) = ctx.my_pseudo() else {
+            return;
+        };
+        act(
+            ctx,
+            Action::Part {
+                session: me,
+                channel: channel.unwrap_or_else(|| name.to_owned()),
+                reason: String::new(),
+            },
+        );
+    }
+
     /// X out of registered channel `channel_id` with `reason`, as PART (PARTCommand.cc 83-102), SET AUTOJOIN OFF
     /// (SETCommand.cc 1357-1360) and the idle part do it: `in_chan` cleared, the join count down, the part.
     pub fn part_registered_channel(&mut self, ctx: &Ctx, channel_id: i32, reason: &str) {
@@ -290,7 +334,7 @@ impl Cservice {
         };
         c.rt.in_chan = false;
         let name = c.record.name.clone();
-        self.join_count -= 1;
+        self.count_join(ctx, -1);
         let Some(me) = ctx.my_pseudo() else {
             return;
         };

@@ -63,3 +63,210 @@ async fn enforcement_notices_in_the_recipients_language() {
         ]
     );
 }
+
+/// Q4 and B1 (audit, 2026-12-23): a channel purged on the web is left as PURGE leaves it (PURGECommand.cc 224-235):
+/// the server's `-R`, then, for a channel X was in, X's part with no reason and the join count down. A channel X was
+/// not in only loses its `+R`.
+#[tokio::test]
+async fn a_web_purge_leaves_the_channel() {
+    let net = users()
+        .member("#cs-a", 1000, true, false)
+        .member("#cs-a", 1, false, false)
+        .member("#cs-b", 1, false, false)
+        .build();
+    let Some((mut m, ctx, log, net, db)) = started("web_purge", "", net).await else {
+        return;
+    };
+    let (a, b) = (chan(&m, "#cs-a"), chan(&m, "#cs-b"));
+    m.cache.channel_mut(a).unwrap().rt.in_chan = true;
+    m.join_count = 1;
+    sqlx::raw_sql("UPDATE channels SET registered_ts = 0 WHERE name IN ('#cs-a', '#cs-b')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    m.reload(&ctx, &net, BTreeSet::from([Key::Channel(a)]))
+        .await;
+    assert!(m.cache.channel(a).is_none());
+    assert_eq!(
+        acts(&log).await,
+        [
+            mode(Source::Server, "#cs-a", "-R", &[]),
+            Action::Part {
+                session: ME,
+                channel: "#cs-a".into(),
+                reason: String::new(),
+            },
+        ]
+    );
+    assert_eq!(m.join_count(), 0);
+    m.reload(&ctx, &net, BTreeSet::from([Key::Channel(b)]))
+        .await;
+    assert!(m.cache.channel(b).is_none());
+    assert_eq!(acts(&log).await, [mode(Source::Server, "#cs-b", "-R", &[])]);
+    assert_eq!(m.join_count(), 0, "X was not in it");
+}
+
+/// B2 (audit, security M1): after a `Resync`, and at a `Ready` once this load has burst, `doTheRightThing` runs on
+/// every channel X is in, so an op whose member status was missed is undone under NOOP; a channel X is not in is
+/// left alone.
+#[tokio::test]
+async fn resync_and_ready_sweep_the_channels() {
+    let net = users()
+        .member("#cs-a", 1000, true, false)
+        .member("#cs-a", 1, true, false)
+        .member("#cs-b", 1000, true, false)
+        .member("#cs-b", 2, true, false)
+        .build();
+    let setup = format!(
+        "UPDATE channels SET flags = {} WHERE name IN ('#cs-a', '#cs-b')",
+        channel_flags::F_NOOP
+    );
+    let Some((mut m, ctx, log, net, _db)) = started("sweep", &setup, net).await else {
+        return;
+    };
+    m.cache.channel_mut(chan(&m, "#cs-a")).unwrap().rt.in_chan = true;
+    let deop = mode(Source::PseudoAct(ME), "#cs-a", "-o", &["alice"]);
+    deliver(&mut m, &ctx, &net, NetEvent::Resync, 1).await;
+    assert_eq!(acts(&log).await, std::slice::from_ref(&deop));
+    deliver(&mut m, &ctx, &net, NetEvent::Ready, 2).await;
+    assert_ne!(
+        acts(&log).await,
+        std::slice::from_ref(&deop),
+        "the first Ready bursts"
+    );
+    deliver(&mut m, &ctx, &net, NetEvent::Ready, 3).await;
+    assert_eq!(acts(&log).await, [deop]);
+}
+
+/// B6 (audit, security L4): X never deops itself, `+k` or not: not in `doTheRightThing`'s deop of every op, nor as
+/// the bad setter of an op it made (`by` X counts as X).
+#[tokio::test]
+async fn x_never_deops_itself() {
+    let mut net = users()
+        .member("#cs-a", 1000, true, false)
+        .member("#cs-a", 1, true, false)
+        .member("#cs-a", 3, true, false)
+        .build();
+    net.users.get_mut(&ME).unwrap().umodes.chserv = false;
+    let Some((mut m, ctx, log, net, _db)) = started("self_deop", "", net).await else {
+        return;
+    };
+    let id = chan(&m, "#cs-a");
+    m.cache.channel_mut(id).unwrap().rt.in_chan = true;
+    m.cache.channel_mut(id).unwrap().record.flags = channel_flags::F_NOOP;
+    m.do_the_right_thing(&ctx, &net, "#cs-a", NOW);
+    assert_eq!(
+        acts(&log).await,
+        [mode(
+            Source::PseudoAct(ME),
+            "#cs-a",
+            "-oo",
+            &["alice", "carol"]
+        )]
+    );
+    m.cache.channel_mut(id).unwrap().record.flags = 0;
+    let carol = user_id(&m, "carol");
+    m.cache.bind(CAROL, carol, 1);
+    m.cache.user_mut(carol).unwrap().record.flags = user_flags::F_GLOBAL_SUSPEND;
+    deliver(&mut m, &ctx, &net, opped(CAROL, Some(ME)), 1).await;
+    assert_eq!(
+        acts(&log).await,
+        [mode(Source::PseudoAct(ME), "#cs-a", "-o", &["carol"])]
+    );
+}
+
+/// B10 and B11 (audit, parity M4 and M5): a burst at a second link-up counts a channel held already once; after a
+/// hot upgrade X parts a registered channel it is on that is not AUTOJOIN (T18), and joins nothing.
+#[tokio::test]
+async fn the_reburst_count_and_the_hot_upgrade_part() {
+    let setup = format!(
+        "UPDATE channels SET flags = {AUTOJOIN} WHERE name = '#cs-a'; \
+         UPDATE channels SET flags = 0 WHERE name = '#cs-b'"
+    );
+    let Some((mut m, ctx, log, net, _db)) = started("reburst", &setup, users().build()).await
+    else {
+        return;
+    };
+    m.burst_channels(&ctx, &net, NOW);
+    assert_eq!(m.join_count(), 1);
+    m.burst_channels(&ctx, &net, NOW);
+    assert_eq!(m.join_count(), 1, "not counted twice");
+    let _ = acts(&log).await;
+
+    let on = users()
+        .member("#cs-a", 1000, true, false)
+        .member("#cs-b", 1000, true, false)
+        .build();
+    let Some((mut m, ctx, log, on, _db)) = started("hot_upgrade_part", &setup, on).await else {
+        return;
+    };
+    deliver(&mut m, &ctx, &on, NetEvent::Ready, 1).await;
+    let sent = acts(&log).await;
+    assert!(sent.contains(&mode(Source::Server, "#cs-b", "+R", &[])));
+    assert!(sent.contains(&Action::Part {
+        session: ME,
+        channel: "#cs-b".into(),
+        reason: String::new(),
+    }));
+    assert!(
+        !sent.iter().any(|a| matches!(a, Action::BurstJoin { .. })),
+        "{sent:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|a| matches!(a, Action::Part { channel, .. } if channel == "#cs-a"))
+    );
+    assert_eq!(m.join_count(), 1);
+}
+
+/// B8 (audit, parity M1): a part from a registered channel marks it used (`handleChannelPart`'s lookup, T5).
+#[tokio::test]
+async fn a_part_marks_the_channel_used() {
+    let net = users().member("#cs-a", 1000, true, false).build();
+    let Some((mut m, ctx, _log, net, _db)) = started("part_used", "", net).await else {
+        return;
+    };
+    let id = chan(&m, "#cs-a");
+    m.cache.channel_mut(id).unwrap().rt.last_used = 0;
+    let part = NetEvent::Part {
+        channel: "#CS-A".into(),
+        session: ALICE,
+        reason: String::new(),
+    };
+    deliver(&mut m, &ctx, &net, part, 1).await;
+    assert!(m.cache.channel(id).unwrap().rt.last_used > 0);
+}
+
+/// B9 (audit, parity M2): the idle part clears AUTOJOIN in the row itself (`flags & ~AUTOJOIN`), so a flag the web
+/// set since the cache read the row is kept, and the cache takes the flags written.
+#[tokio::test]
+async fn the_idle_part_clears_autojoin_in_the_row() {
+    let setup = format!("UPDATE channels SET flags = {AUTOJOIN} WHERE name = '#cs-a'");
+    let net = users().member("#cs-a", 1000, true, false).build();
+    let Some((mut m, ctx, _log, net, db)) = started("idle_atomic", &setup, net).await else {
+        return;
+    };
+    let id = chan(&m, "#cs-a");
+    m.cache.channel_mut(id).unwrap().rt.in_chan = true;
+    m.cache.channel_mut(id).unwrap().rt.last_used = 0;
+    m.join_count = 1;
+    let web = AUTOJOIN | channel_flags::F_NOOP;
+    sqlx::raw_sql(&format!(
+        "UPDATE channels SET flags = {web} WHERE id = {id}"
+    ))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    m.part_idle_channels(&ctx, &net, NOW).await;
+    let flags: i32 = sqlx::query_scalar("SELECT flags FROM channels WHERE id = $1")
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(flags, i32::try_from(channel_flags::F_NOOP).unwrap());
+    assert_eq!(
+        m.cache.channel(id).unwrap().record.flags,
+        channel_flags::F_NOOP
+    );
+}

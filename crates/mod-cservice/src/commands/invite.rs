@@ -2,8 +2,8 @@
 //!
 //! `INVITE <#channel> [#channel] ..`: after the login check, each channel named is tried in turn, a refusal told and
 //! the next one tried: not registered (7), X not in it (18), an access below 100 (3), a ban on the sender at level 75
-//! or more (told in the sender's language, T12). A channel that passes gets X's invite of the sender, when it exists on the network. There is no
-//! empty-channel notice. The command succeeds once the sender is logged in.
+//! or more (told in the sender's language, T12). A channel that passes gets X's invite of the sender, when it exists on
+//! the network. There is no empty-channel notice. The command succeeds once the sender is logged in.
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
