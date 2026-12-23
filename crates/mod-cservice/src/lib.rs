@@ -29,6 +29,7 @@
 #![warn(missing_docs)]
 
 pub mod accounts;
+pub mod auth;
 pub mod cache;
 pub mod commands;
 pub mod config;

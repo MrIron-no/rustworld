@@ -6,6 +6,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
+hmac.workspace = true
+md-5.workspace = true
+rand = { workspace = true, features = ["sys_rng"] }
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
 rustworld-core.workspace = true
 rustworld-db.workspace = true
 rustworld-mesh.workspace = true
