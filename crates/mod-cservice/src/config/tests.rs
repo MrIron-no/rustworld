@@ -98,6 +98,7 @@ fn defaults_are_gnuworlds_example() {
     assert_eq!(c.chanfix_servername, None);
     assert_eq!(c.update_interval, secs(180)); // 69
     assert_eq!(c.connection_check_frequency, secs(10)); // 148
+    assert_eq!(c.cache_interval, secs(3600)); // 129
     assert_eq!(c.max_fingerprints, 10); // 382
     assert_eq!(c.sasl_timeout, secs(30)); // 385
 }

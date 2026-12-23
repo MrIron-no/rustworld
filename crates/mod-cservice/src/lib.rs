@@ -3,6 +3,9 @@
 //! Phase 1 of the port (specs/2026-12-23-mod-cservice-port.md): the crate, its config ([`config`]), the load-time
 //! check of GNUWorld's schema and the texts store ([`store`]), command dispatch with GNUWorld's flood points and
 //! ignores ([`dispatch`], [`flood`]) and the information commands HELP, SHOWCOMMANDS and SHOWIGNORE ([`commands`]).
+//! Phase 2 (specs/2026-12-24-mod-cservice-phase-2.md): the full cache of GNUWorld's tables ([`cache`]), kept current
+//! by notify triggers and a reconcile ([`store::notify`], [`sync`]), with the web relay, and network sessions bound to
+//! their users with their account flags ([`accounts`]).
 //!
 //! # Database
 //!
@@ -14,7 +17,9 @@
 //! # Timers
 //!
 //! The expiry timer runs every `expire_interval` (GNUWorld's `scheduleExpireCheck`, cservice.cc 2944-2953); in phase
-//! 1 it lifts the ignores that have ended.
+//! 1 it lifts the ignores that have ended. The cache timer runs every `cache_interval` (2955-2960): the
+//! `users_lastseen` refresh of users logged in for over a day. The sync's reconcile runs 5 s after the load and every
+//! 10 minutes ([`sync`]).
 //!
 //! # Config reload
 //!
@@ -23,6 +28,7 @@
 
 #![warn(missing_docs)]
 
+pub mod accounts;
 pub mod cache;
 pub mod commands;
 pub mod config;
@@ -51,14 +57,18 @@ use crate::store::{Store, Texts};
 pub const KIND: &str = "cservice";
 
 /// Why the module needs each scope it asks for (shown by `rustworld grant`).
-pub const SCOPE_NOTES: [(Scope, &str); 2] = [
+pub const SCOPE_NOTES: [(Scope, &str); 3] = [
     (
         Scope::Pseudo,
         "its pseudo-user X: the command replies and CTCP answers",
     ),
     (
         Scope::ServerNotice,
-        "flood warnings to relay_channel as server notices (GNUWorld's logAdminMessage)",
+        "flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)",
+    ),
+    (
+        Scope::AccountSet,
+        "the account flags of logged-in clients, from their users' flags (GNUWorld's sendAccountFlags)",
     ),
 ];
 
@@ -69,6 +79,8 @@ pub fn manifest(config: &Config) -> Manifest {
         presence: config.presence(),
         subscription: Subscription::kinds([
             EventKind::Message,
+            EventKind::UserConnected,
+            EventKind::AccountChange,
             EventKind::UserQuit,
             EventKind::UserKilled,
             EventKind::Timer,
@@ -102,6 +114,8 @@ pub struct Cservice {
     expire_timer: Option<u64>,
     /// The sync's timers.
     timers: crate::sync::SyncTimers,
+    /// The `users_lastseen` refresh timer (`cache_interval`), once armed.
+    cache_timer: Option<u64>,
     /// Whether the notify triggers are in place.
     triggers: bool,
 }
@@ -116,6 +130,7 @@ impl Cservice {
             cache: Cache::new(),
             expire_timer: None,
             timers: crate::sync::SyncTimers::default(),
+            cache_timer: None,
             triggers: true,
         }
     }
@@ -153,6 +168,29 @@ impl Cservice {
             .map_err(|e| ModuleError::Other(format!("arming the expiry timer: {e}")))?;
         self.expire_timer = Some(id);
         Ok(())
+    }
+
+    /// Arms the `users_lastseen` refresh timer (GNUWorld's cache timer, cservice.cc 2955-2960).
+    fn arm_cache(&mut self, ctx: &Ctx) -> Result<(), ModuleError> {
+        let every = self.config.cache_interval.max(Duration::from_secs(1));
+        let id = ctx
+            .set_timer(every)
+            .map_err(|e| ModuleError::Other(format!("arming the cache timer: {e}")))?;
+        self.cache_timer = Some(id);
+        Ok(())
+    }
+
+    /// The cache timer: the `users_lastseen` refresh, the timer armed again.
+    async fn on_cache_timer(&mut self, ctx: &Ctx) {
+        let refreshed = self.refresh_lastseen(ctx, Cservice::now()).await;
+        ctx.log_event(
+            tracing::Level::DEBUG,
+            Some(crate::accounts::LOG_TARGET),
+            &format!("updated {refreshed} last_seen records for people logged in for >24 hours"),
+        );
+        if let Err(e) = self.arm_cache(ctx) {
+            ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
+        }
     }
 
     /// The expiry timer (`scheduleExpireCheck`, cservice.cc 2944-2953): the ended ignores lifted, the stale IP points
@@ -214,6 +252,8 @@ impl Module for Cservice {
                     "cservice database ready"
                 );
             }
+            self.bind_all(ctx, &ctx.snapshot(), Cservice::now());
+            self.arm_cache(ctx)?;
             self.arm_expire(ctx)
         })
     }
@@ -232,9 +272,20 @@ impl Module for Cservice {
                 }
                 NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
                     self.flood.forget(*session);
+                    self.on_session_gone(*session);
+                }
+                NetEvent::UserConnected { session, .. } => {
+                    self.on_user_connected(ctx, &d.snapshot, *session, Cservice::now());
+                }
+                NetEvent::AccountChange { session, account } => {
+                    let account = account.as_deref();
+                    self.on_account_change(ctx, &d.snapshot, *session, account, Cservice::now());
                 }
                 NetEvent::Timer { id } if self.expire_timer == Some(*id) => {
                     self.on_expire(ctx, Cservice::now());
+                }
+                NetEvent::Timer { id } if self.cache_timer == Some(*id) => {
+                    self.on_cache_timer(ctx).await;
                 }
                 NetEvent::Timer { id } => {
                     self.on_sync_timer(ctx, &d.snapshot, *id).await;
@@ -244,7 +295,10 @@ impl Module for Cservice {
                 } => {
                     self.on_notify(ctx, &d.snapshot, channel, payload).await;
                 }
-                NetEvent::Resync => self.reconcile(ctx, &d.snapshot).await,
+                NetEvent::Resync => {
+                    self.reconcile(ctx, &d.snapshot).await;
+                    self.bind_all(ctx, &d.snapshot, Cservice::now());
+                }
                 _ => {}
             }
             Ok(())

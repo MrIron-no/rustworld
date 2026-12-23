@@ -34,6 +34,7 @@ output_flood = 20480
 expire_interval = "3600"                # expired bans, suspensions, ignores, G-lines and whitelist entries removed
 update_interval = "180"                 # the judge's traffic pass and the chanfix OPLIST requests run this often
 connection_check_frequency = "10"       # the reop pass runs this often (the core's pool does the reconnecting)
+cache_interval = "3600"                 # users logged in for over 24 h get their users_lastseen refreshed this often
 channels_flood_period = "30"            # channel flood counters sampled this often
 floodpro_relaxtime = "300"              # quiet time after which a channel's FLOODNET value is reduced
 topic_duration = "1800"                 # shortest time between topics in a channel that is not idle
@@ -92,8 +93,8 @@ sasl_timeout = "30"                     # SASL session timeout
 
 # Not taken from GNUWorld's file (refused, naming the key): the sql_* keys (the database is [core.database] below),
 # nickname/username/hostname/userdescription/mode (the keys above), w_server, w_nick, loc_message, max_notes,
-# note_duration, note_limit, admin_logfile, command_logfile, webrelay_interval, cache_interval,
-# preload_user_days, connection_retry_total, reject_app_on_userfraud and prometheus_*.
+# note_duration, note_limit, admin_logfile, command_logfile, webrelay_interval, preload_user_days,
+# connection_retry_total, reject_app_on_userfraud and prometheus_*.
 
 # What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
 # file"). The module needs a database: GNUWorld's cservice database, used with its schema unchanged; without one the

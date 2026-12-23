@@ -139,8 +139,9 @@ bytes and decodes it as UTF-8 where it is valid, else as Latin-1, and sends UTF-
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
+    "account.set",    # cservice: the account flags of logged-in clients, from their users' flags (GNUWorld's sendAccountFlags)
     "pseudo",         # cservice: its pseudo-user X: the command replies and CTCP answers
-    "server.notice",  # cservice: flood warnings to relay_channel as server notices (GNUWorld's logAdminMessage)
+    "server.notice",  # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
 ]
 nicks = [
     "X",              # cservice: its pseudo-user
@@ -149,8 +150,9 @@ max_pseudo_users = 1  # cservice: 1 pseudo-user
 umodes = "idk"        # cservice: +idk on its pseudo-user
 ```
 
-`pseudo` is X itself; `server.notice` carries the flood warnings to `relay_channel`, as GNUWorld's `logAdminMessage`
-sends them.
+`pseudo` is X itself; `server.notice` carries the flood warnings and the web notices to `relay_channel`, as
+GNUWorld's `logAdminMessage` sends them; `account.set` pushes the account flags of logged-in clients when their users'
+flags change, as GNUWorld's `sendAccountFlags`.
 
 ## Differences from GNUWorld
 

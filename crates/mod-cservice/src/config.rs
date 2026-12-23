@@ -64,10 +64,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "webrelay_interval",
         "web notices are relayed by LISTEN/NOTIFY, not polled",
     ),
-    (
-        "cache_interval",
-        "every account is cached; nothing is evicted",
-    ),
     ("preload_user_days", "every account is cached at load"),
     (
         "connection_retry_total",
@@ -210,6 +206,8 @@ struct RawConfig {
     update_interval: String,
     #[serde(default = "d_10s")]
     connection_check_frequency: String,
+    #[serde(default = "d_3600")]
+    cache_interval: String,
     #[serde(default = "d_10")]
     max_fingerprints: u32,
     #[serde(default = "d_30")]
@@ -448,6 +446,10 @@ pub struct Config {
     /// How often the reop pass runs (`connection_check_frequency`, 148): GNUWorld's timer (cservice.cc 2928-2935)
     /// runs `performReops` (2489-2502) besides its database check, which is the core pool's here (phase 5).
     pub connection_check_frequency: Duration,
+    /// How often the `users_lastseen` rows of users logged in for over 24 hours are refreshed (`cache_interval`,
+    /// 129): GNUWorld's cache timer (cservice.cc 2955-2960) runs `cacheExpireUsers` (2373-2438), whose idle eviction
+    /// is gone with the full cache (D1); its 24-hour refresh is kept (phase 2).
+    pub cache_interval: Duration,
     /// Fingerprints per account (`max_fingerprints`, 382).
     pub max_fingerprints: u32,
     /// The SASL session timeout (`sasl_timeout`, 385).
@@ -556,6 +558,7 @@ impl Config {
                 "connection_check_frequency",
                 &raw.connection_check_frequency,
             )?,
+            cache_interval: duration("cache_interval", &raw.cache_interval)?,
             pending_duration: duration("pending_duration", &raw.pending_duration)?,
             pending_notif_duration: duration(
                 "pending_notif_duration",

@@ -353,8 +353,9 @@ impl Cservice {
     }
 
     /// Acts on what the cache reports.
-    fn on_changes(&mut self, ctx: &Ctx, _net: &State, changes: &[CacheChange]) {
+    fn on_changes(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange]) {
         self.log_clashes(ctx, changes);
+        self.account_changes(ctx, net, changes);
     }
 
     /// The reconcile (see the module documentation).

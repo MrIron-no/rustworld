@@ -27,16 +27,21 @@ fn the_manifest_declares_the_pseudo_user() {
     assert!(matches!(&m.presence, Presence::Pseudo { nick, .. } if nick == "X"));
     assert_eq!(
         m.scopes,
-        [Scope::Pseudo, Scope::ServerNotice].into_iter().collect()
+        [Scope::Pseudo, Scope::ServerNotice, Scope::AccountSet]
+            .into_iter()
+            .collect()
     );
     for scope in &m.scopes {
         assert!(m.network.scope_notes.contains_key(scope), "{scope}");
     }
     for kind in [
         EventKind::Message,
+        EventKind::UserConnected,
+        EventKind::AccountChange,
         EventKind::UserQuit,
         EventKind::UserKilled,
         EventKind::Timer,
+        EventKind::DbNotify,
     ] {
         assert!(m.subscription.kinds.contains(&kind), "{kind:?}");
     }
