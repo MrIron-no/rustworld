@@ -18,10 +18,12 @@
 #![warn(missing_docs)]
 
 pub mod config;
+pub mod store;
 
 use rustworld_core::{BoxFuture, Ctx, Delivery, Manifest, Module, ModuleError, Scope};
 
 pub use crate::config::Config;
+use crate::store::Store;
 
 /// Factory kind of this module.
 pub const KIND: &str = "cservice";
@@ -29,12 +31,17 @@ pub const KIND: &str = "cservice";
 /// The cservice module.
 pub struct Cservice {
     config: Config,
+    /// GNUWorld's database and what is held of it; set by `init`.
+    store: Option<Store>,
 }
 
 impl Cservice {
     /// The module from its parsed config.
     pub fn new(config: Config) -> Cservice {
-        Cservice { config }
+        Cservice {
+            config,
+            store: None,
+        }
     }
 }
 
@@ -73,7 +80,21 @@ impl Module for Cservice {
 
     fn init<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ModuleError>> {
         Box::pin(async move {
-            let _pool = ctx.database().ok_or_else(no_database)?;
+            let pool = ctx.database().ok_or_else(no_database)?;
+            let store = Store::open(pool).await.map_err(|e| {
+                ModuleError::Other(format!("opening GNUWorld's cservice database: {e}"))
+            })?;
+            let (variables, languages, translations, help) = store.texts().counts();
+            tracing::info!(
+                instance = %ctx.instance(),
+                database = %ctx.database_name().unwrap_or_default(),
+                variables,
+                languages,
+                translations,
+                help,
+                "cservice database ready"
+            );
+            self.store = Some(store);
             Ok(())
         })
     }

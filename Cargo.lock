@@ -2505,6 +2505,7 @@ dependencies = [
  "rustworld-util",
  "serde",
  "sqlx",
+ "thiserror",
  "tokio",
  "toml",
  "tracing",

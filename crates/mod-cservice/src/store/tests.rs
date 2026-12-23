@@ -1,0 +1,171 @@
+//! The schema check and the texts, against PostgreSQL loaded with GNUWorld's schema and data ([`testdb`]).
+
+use super::texts::{Arg, ENGLISH, NO_RESPONSE, atoi, fill};
+use super::*;
+use crate::store::testdb::gnuworld_database;
+
+/// The schema check passes on GNUWorld's schema and names a dropped column, then a dropped table.
+#[tokio::test]
+async fn the_schema_check_passes_on_gnuworlds_schema_and_names_what_is_missing() {
+    let Some(db) = gnuworld_database("schema_check").await else {
+        return;
+    };
+    assert_eq!(schema::check(&db.pool).await.unwrap(), Ok(()));
+    sqlx::query("ALTER TABLE translations DROP COLUMN text")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let missing = schema::check(&db.pool).await.unwrap().unwrap_err();
+    assert_eq!(
+        missing,
+        SchemaError::MissingColumn {
+            table: "translations".into(),
+            column: "text".into()
+        }
+    );
+    assert_eq!(
+        missing.to_string(),
+        "GNUWorld's cservice column translations.text is missing"
+    );
+    match Store::open(db.pool.clone()).await {
+        Err(StoreError::Schema(e)) => assert_eq!(e, missing),
+        other => panic!("expected the schema error, got {other:?}"),
+    }
+    sqlx::query("DROP TABLE variables")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        schema::check(&db.pool).await.unwrap(),
+        Err(SchemaError::MissingTable("variables".into()))
+    );
+}
+
+/// The first missing item in [`schema::NEEDED`]'s order.
+#[test]
+fn first_missing_goes_in_order() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (table, columns) in schema::NEEDED {
+        present.insert(
+            (*table).to_owned(),
+            columns.iter().map(|c| (*c).to_owned()).collect(),
+        );
+    }
+    assert_eq!(schema::first_missing(schema::NEEDED, &present), None);
+    present.get_mut("help").unwrap().remove("topic");
+    present.remove("languages");
+    assert_eq!(
+        schema::first_missing(schema::NEEDED, &present),
+        Some(SchemaError::MissingTable("languages".into()))
+    );
+}
+
+/// The texts load with GNUWorld's counts: 13 variables (cservice.config.sql), 25 languages, 4334 translations and
+/// 998 help texts (1003 rows; `SET MASSDEOPPRO` is there twice in five languages, and `std::map::insert` keeps the
+/// first).
+#[tokio::test]
+async fn the_texts_load_with_gnuworlds_counts() {
+    let Some(db) = gnuworld_database("texts_counts").await else {
+        return;
+    };
+    let store = Store::open(db.pool.clone()).await.unwrap();
+    assert_eq!(store.texts().counts(), (13, 25, 4334, 998));
+    let t = store.texts();
+    assert_eq!(t.variable("flood_messages"), Some("1"));
+    assert_eq!(t.variable_int("MAX_BANS"), 300);
+    assert_eq!(t.variable_int("NO_SUCH_VARIABLE"), 0);
+    assert_eq!(
+        t.language("EN").map(|l| (l.id, l.name.as_str())),
+        Some((1, "English"))
+    );
+    assert_eq!(t.language("FR").map(|l| l.id), Some(2));
+    assert_eq!(t.language("en"), None);
+}
+
+/// getResponse (cservice.cc 2064-2100): the user's language; else English; else the caller's text; else its own.
+#[tokio::test]
+async fn response_falls_back_as_get_response() {
+    let Some(db) = gnuworld_database("texts_response").await else {
+        return;
+    };
+    let mut store = Store::open(db.pool.clone()).await.unwrap();
+    let t = store.texts();
+    // 7, chan_not_reg: in English and in French.
+    assert_eq!(
+        t.response(None, 7, "x"),
+        "The channel %s doesn't appear to be registered"
+    );
+    assert_eq!(t.response(Some(ENGLISH), 7, ""), t.response(None, 7, ""));
+    assert_ne!(t.response(Some(2), 7, ""), t.response(None, 7, ""));
+    // A language with no translation of 7 falls back to English (2087-2092).
+    sqlx::query("DELETE FROM translations WHERE language_id = 2 AND response_id = 7")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    store.reload_texts().await.unwrap();
+    let t = store.texts();
+    assert_eq!(
+        t.response(Some(2), 7, "x"),
+        "The channel %s doesn't appear to be registered"
+    );
+    // An id nobody has: the caller's text (2094-2096), else GNUWorld's (2098).
+    assert_eq!(
+        t.response(Some(2), 424_242, "Ignore list is empty"),
+        "Ignore list is empty"
+    );
+    assert_eq!(t.response(None, 424_242, ""), NO_RESPONSE);
+    assert_eq!(
+        NO_RESPONSE,
+        "Unable to retrieve response. Please contact a cservice administrator."
+    );
+}
+
+/// getHelpMessage (cservice.cc 2021-2044): by topic and language, `SET <topic>` for a SET option, English fallback.
+#[tokio::test]
+async fn help_by_topic_and_language() {
+    let Some(db) = gnuworld_database("texts_help").await else {
+        return;
+    };
+    let mut store = Store::open(db.pool.clone()).await.unwrap();
+    let t = store.texts();
+    let showignore = t.help(None, "SHOWIGNORE");
+    assert!(showignore.starts_with("/msg X showignore"), "{showignore}");
+    // A SET option asked without SET.
+    assert_eq!(t.help(None, "AUTOTOPIC"), t.help(None, "SET AUTOTOPIC"));
+    assert!(!t.help(None, "SET AUTOTOPIC").is_empty());
+    // French has its own.
+    assert_ne!(t.help(Some(2), "SHOWIGNORE"), showignore);
+    // No such topic, and the topic is case-sensitive (HELP uppercases it).
+    assert_eq!(t.help(None, "NOSUCHTOPIC"), "");
+    assert_eq!(t.help(None, "showignore"), "");
+    // A topic French lacks is English's (fixed fallback, deviation P3).
+    sqlx::query("DELETE FROM help WHERE language_id = 2 AND topic = 'SHOWIGNORE'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    store.reload_texts().await.unwrap();
+    assert_eq!(store.texts().help(Some(2), "SHOWIGNORE"), showignore);
+}
+
+#[test]
+fn atoi_reads_as_c() {
+    assert_eq!(atoi("42"), 42);
+    assert_eq!(atoi("  -7x"), -7);
+    assert_eq!(atoi("+3"), 3);
+    assert_eq!(atoi("x1"), 0);
+    assert_eq!(atoi(""), 0);
+}
+
+#[test]
+fn fill_replaces_conversions_in_order() {
+    assert_eq!(
+        fill("%s for %i minutes", &[Arg::Str("*!*@h"), Arg::Int(5)]),
+        "*!*@h for 5 minutes"
+    );
+    assert_eq!(fill("100%% %d", &[Arg::Int(-2)]), "100% -2");
+    assert_eq!(fill("%.2f%%", &[Arg::Float(1.5)]), "1.50%");
+    // A conversion with no argument stays as written.
+    assert_eq!(fill("%s and %s", &[Arg::Str("a")]), "a and %s");
+    assert_eq!(fill("trailing %", &[]), "trailing %");
+}

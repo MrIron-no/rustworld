@@ -1,0 +1,57 @@
+//! The module's data layer over GNUWorld's cservice database, used with GNUWorld's schema unchanged.
+//!
+//! [`Store::open`] checks the schema ([`schema`]) and loads what the module keeps in memory: in phase 1 the texts
+//! ([`texts`]). Nothing here writes to or alters GNUWorld's tables.
+
+pub mod schema;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod testdb;
+pub mod texts;
+
+use sqlx::PgPool;
+
+pub use self::schema::SchemaError;
+pub use self::texts::Texts;
+
+/// Why the store could not be opened.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// A table or column the module reads is missing.
+    #[error("{0}")]
+    Schema(SchemaError),
+    /// A database failure.
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+}
+
+/// GNUWorld's database and what the module holds of it in memory.
+#[derive(Debug)]
+pub struct Store {
+    pool: PgPool,
+    texts: Texts,
+}
+
+impl Store {
+    /// Checks the schema and loads the texts.
+    pub async fn open(pool: PgPool) -> Result<Store, StoreError> {
+        schema::check(&pool).await?.map_err(StoreError::Schema)?;
+        let texts = Texts::load(&pool).await?;
+        Ok(Store { pool, texts })
+    }
+
+    /// The texts.
+    pub fn texts(&self) -> &Texts {
+        &self.texts
+    }
+
+    /// Reads the texts again (REHASH), keeping the old ones when that fails.
+    pub async fn reload_texts(&mut self) -> Result<(), StoreError> {
+        self.texts = Texts::load(&self.pool).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
