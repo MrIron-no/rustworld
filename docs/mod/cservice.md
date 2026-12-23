@@ -175,7 +175,8 @@ purged one, the auto-topic, logging out a deleted user) lands with the phases th
 On each `webnotices` insert (with the 200 ms reload), at each reconcile, and when a notice dated in the future falls
 due (a timer is armed for the earliest), every notice whose `created_ts` has come by the database's clock is sent to
 `relay_channel` as `[X] <contents>`, oldest first, and the rows sent are deleted by id (GNUWorld's web relay). When
-`relay_channel` is not on the network, X warns and deletes them all the same, as GNUWorld does. At load the notices
+`relay_channel` is not on the network, X warns and deletes them all the same, as GNUWorld does. While X sees no
+network yet (just linked, no users), it leaves the notices for the next relay. At load the notices
 older than 10 minutes are deleted unsent, as GNUWorld does when it attaches; nothing is relayed at the load itself:
 the first relay is the reconcile's 5 s later.
 
