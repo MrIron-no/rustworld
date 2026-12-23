@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{access, account, chaninfo, force, info, login, status, verify};
+use crate::commands::{access, account, chaninfo, force, info, login, op, status, verify};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -157,10 +157,34 @@ pub static COMMANDS: &[CommandInfo] = &[
     landed("SHOWIGNORE", "", 3, 1, async_handler!(info::showignore)),
     c("SUPPORT", "#channel <YES|NO>", 15, 12),
     c("CERT", "<ADD|REM|LIST> [fingerprint] [note]", 10, 10),
-    c("OP", "<#channel> [nick] [nick] ..", 3, 5),
-    c("DEOP", "<#channel> [nick] [nick] ..", 3, 5),
-    c("VOICE", "<#channel> [nick] [nick] ..", 3, 5),
-    c("DEVOICE", "<#channel> [nick] [nick] ..", 3, 5),
+    landed(
+        "OP",
+        "<#channel> [nick] [nick] ..",
+        3,
+        5,
+        async_handler!(op::op),
+    ),
+    landed(
+        "DEOP",
+        "<#channel> [nick] [nick] ..",
+        3,
+        5,
+        async_handler!(op::deop),
+    ),
+    landed(
+        "VOICE",
+        "<#channel> [nick] [nick] ..",
+        3,
+        5,
+        async_handler!(op::voice),
+    ),
+    landed(
+        "DEVOICE",
+        "<#channel> [nick] [nick] ..",
+        3,
+        5,
+        async_handler!(op::devoice),
+    ),
     c("ADDUSER", "<#channel> <username> <access>", 8, 6),
     c("REMUSER", "<#channel> <username>", 4, 6),
     c(

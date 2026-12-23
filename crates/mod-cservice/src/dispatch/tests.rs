@@ -128,7 +128,7 @@ async fn an_empty_line_is_an_incomplete_command() {
 async fn an_unknown_command_is_silent_and_costs_three() {
     let (mut m, ctx, log, net) = module("");
     send(&mut m, &ctx, &net, ALICE, "FROBNICATE now", 100).await;
-    send(&mut m, &ctx, &net, ALICE, "op #chan", 101).await;
+    send(&mut m, &ctx, &net, ALICE, "adduser #chan nick 100", 101).await;
     assert!(sent(&log).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 6);
     assert_eq!(m.flood().ip_points("192.0.2.1"), 6);
