@@ -189,12 +189,12 @@ fifty clients).
 ## Stage 4: the read stage (phase 4)
 
 ```
-python3 -I tools/cservice-diff/diff.py --read-only --json read.json      # about 45 minutes
+python3 -I tools/cservice-diff/diff.py --read-only --json read.json      # about 48 minutes
 python3 -I tools/cservice-diff/diff.py --read-only --only verify          # scenarios whose name contains a word
 python3 -I tools/cservice-diff/readstage.py --reeval read.json            # the verdicts again with the current rules
 ```
 
-Needs what stage 3 needs (a fresh reseed, X2 restarted and warmed up, `--admin-token` is not used by this stage) and
+Needs what stage 3 needs (a fresh reseed, X2 restarted and warmed up; the admin token file must exist, the stage inherits stage 3's setup but does not read `/state`) and
 the seed's generated block as `seedgen.py` writes it. It reuses stage 3's machinery: each scenario is played on X, then on
 X2, with its own plain clients (a fresh set per half; `LOGIN` to `nick@server`, every other command to the nick), the
 users logged in first. Compared, per scenario (`read_scenarios()` in `readstage.py`):
