@@ -408,9 +408,14 @@ GNUWorld's `theChanUser` in `OnChannelModeO`:
 | `Some(user)` | A channel `MODE` or `OPMODE` from a user who is a member of the channel, or a pseudo-user of a service granted `channel.mode`; a service's act with `Source::PseudoAct(s)` gives `s` |
 | `None` | A server's mode (`Source::Server`, a P10 server), a burst, a `CLEARMODE`, a TS takeover, a mode from a user who is neither, or a change no mode accounts for (a merge, a correction after a rewind) |
 
-When one update changes a member's status more than once, the last mode that touched it decides. `-o+o` in one update
-changes nothing, so no event comes. The rules are in the crate docs of `rustworld_core::derive`, "Member status
-actors".
+Only a mode change that happened counts: the member holds the letter so after the update and did not before. A mode
+ircu3 refused (a plain member's `-o` after an op's `+o`) or one that changed nothing (`+v` on a voiced member) is not
+named. When one update changes a member's op (or voice) more than once, the last such change decides. When both the
+op and the voice changed, `by` is the op's actor. A `CLEARMODE` clears the actor only for the letters `o` and `v` it
+names, and only if ircu3 accepted it from that user (an oper with `OPMODE`, or a service granted
+`channel.clearmode`). `-o+o` in one update changes nothing, so no event comes. `by` is one actor per event, where
+GNUWorld reports each letter with its own setter. The rules and their limits are in the crate docs of
+`rustworld_core::derive`, "Member status actors" and "Rejected hints".
 
 `UserQuit { session, nick, reason, hinted }` covers every removal of a user that is not a kill. `hinted` says whether
 the user really quit: `true` when ircu3 reported a `QUIT` (or a held session's deadline passing) and `reason` is its

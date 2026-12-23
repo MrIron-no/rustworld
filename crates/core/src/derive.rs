@@ -74,20 +74,28 @@
 //!
 //! # Member status actors
 //! Each `MemberStatus` carries the member's status before the change (`was_op`, `was_voice`, both `false` for a new
-//! member) and `by`, the user whose mode change made it: GNUWorld's `theChanUser` of `OnChannelModeO`. `by` is read
-//! from the **last** hint among `hints` that changed the member's op or voice in that channel:
+//! member) and `by`, the user whose mode change made it: GNUWorld's `theChanUser` of `OnChannelModeO`. The op and
+//! the voice of a member each have an actor: the source of the **last** change of that letter among `hints` that
+//! happened. A change `+o` / `-o` (`+v` / `-v`) of a member happened when the member holds the letter so in `new`
+//! and did not in `old` (a member new to the channel held neither); any other is skipped as if absent, whatever its
+//! source, so a mode ircu3 refused (a plain member's `-o` after an op's `+o`) or one that changed nothing (`+v` on a
+//! member already voiced) takes no credit. A deliberate `-o+o` changes nothing and gives no event. The source is:
 //! - a mesh `ChannelMode` or `OperMode` from a user, and a P10 `MODE` or `OPMODE` (in `P10Ops`) from a user: that
 //!   user, if the hint passes the guard (see "Rejected hints"); a hint that fails it is skipped as if absent;
 //! - a service's `Mode` or `OpMode` act (`ServiceAct`) with a pseudo-user `by` (`Source::PseudoAct`): the
 //!   pseudo-user. ircu3 applies such an act only within the member's grant, so it passes no guard;
 //! - a service's act without `by` (`Source::Server`), and a P10 `MODE` or `OPMODE` from a server: `None`.
 //!
-//! These drop every earlier actor: a member's arrival in the channel (its status came with the join, the create or
-//! the burst), and, for every member of the channel, a `CLEARMODE` (mesh, P10 or a service's) and a burst whose TS is
-//! older than the channel's in `old` (a P10 `BURST`, a service's `BurstJoin` with a `ts`), which takes it over. A
-//! change no hint accounts for (a `Merge`, a correction of a full update) has `None` too. So `by` is `None` for a
-//! server, a burst, a `CLEARMODE` and a TS takeover, as GNUWorld's `theChanUser` is NULL then
-//! (`libircu/msg_B.cc` 390).
+//! `by` is the op's actor when the member's op changed, else the voice's: a member opped by one user and voiced by
+//! another in one update names the opper, in either order. (The op is what GNUWorld's `OnChannelModeO` judges.)
+//!
+//! These drop earlier actors: a member's arrival in the channel drops both of its own (its status came with the join,
+//! the create or the burst); a `CLEARMODE` (mesh, P10 or a service's) drops, for every member of the channel, the
+//! op's when its letters hold `o` and the voice's when they hold `v` (a user's must pass its guard, see "Rejected
+//! hints"); a burst whose TS is older than the channel's in `old` (a P10 `BURST`, a service's `BurstJoin` with a
+//! `ts`), which takes it over, drops both for every member. A change no hint accounts for (a `Merge`, a correction
+//! of a full update) has `None` too. So `by` is `None` for a server, a burst, a `CLEARMODE` and a TS takeover, as
+//! GNUWorld's `theChanUser` is NULL then (`libircu/msg_B.cc` 390).
 //!
 //! # Rejected hints
 //! The log also holds events ircu3 refused when applying them (a kick by a non-op, a kill by a non-oper, an act
@@ -107,7 +115,10 @@
 //!   `MemberStatus`: accepted when, in `old` or `new`, the user is a member of the channel or a pseudo-user of a
 //!   service member whose grant holds `channel.mode`. It asks for membership, not op: an op taken within the update
 //!   is not seen in `old`, and a member's mode that ircu3 refused changed nothing, so it can label a change only when
-//!   something else changed the same member's status in the same update.
+//!   something else changed the same member's status in the same update;
+//! - a `CLEARMODE` from a user (mesh `ClearMode`, P10 `CLEARMODE`; ircu3 `apply_oper::may_force`: the `OPMODE`
+//!   privilege network-wide; a service member's pseudo-user needs `channel.clearmode`): accepted when that holds for
+//!   the user in `old` or in `new`. A P10 server's and a service's `ClearMode` act are taken as applied.
 //!
 //! Limits of the approximation: a channel op taken after `old` (even one still held in `new`, such as the creator of
 //! a channel made in the interval), an oper grant or service scope held only between `old` and `new`, and the
@@ -116,6 +127,16 @@
 //! genuine kick or kill can be labelled a `Part` / `UserQuit`, and a refused one by a then-privileged actor can label
 //! a removal as `Kick` / `UserKilled` with its reason and actor. That is all a wrong guess can do: which events exist,
 //! and so the view, is decided by `old` and `new` alone and never by a hint.
+//!
+//! For member status actors in particular:
+//! - a change is judged by `old` and `new`, not by its position: of two that both agree (an op's `+o` and a later
+//!   refused or redundant `+o` of the same member), the later one wins; a refused `CLEARMODE` from a then-privileged
+//!   user, or a `CLEARMODE` followed by a reop in the same update, can still drop an actor;
+//! - a service's `BurstJoin` without `by` (a server's) is not read, so its older TS wipes no actor;
+//! - a takeover of a channel created inside the same update is not detected: the TS is compared with the channel's
+//!   in `old` only;
+//! - `by` is one actor per member event, where GNUWorld calls `OnChannelModeO` per mode letter with each letter's
+//!   setter: a voice set by another user than the op in the same update is not named.
 //!
 //! # Output order
 //! 1. `NetConfigChanged` when the network config version differs (with the new version), then `ServerSplit` /
@@ -496,7 +517,7 @@ fn channel_events(
                 session: *session,
                 op: m.op,
                 voice: m.voice,
-                by: hints.status_by(key, *session),
+                by: hints.status_by(key, *session, before.0 != m.op),
                 was_op: before.0,
                 was_voice: before.1,
             });

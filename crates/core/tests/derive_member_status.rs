@@ -228,12 +228,14 @@ fn server_burst_and_clearmode_give_no_actor() {
         [(sid(2), true, false, None, false, false)]
     );
 
-    // A CLEARMODE after a member's deop wipes the actor.
+    // An oper's CLEARMODE after a member's deop wipes the actor.
     let old = users()
+        .oper(1, "admin")
         .member("#c", 1, true, false)
         .member("#c", 2, true, false)
         .build();
     let new = users()
+        .oper(1, "admin")
         .member("#c", 1, false, false)
         .member("#c", 2, false, false)
         .build();
@@ -402,5 +404,233 @@ fn rejoin_drops_an_earlier_actor() {
     assert_eq!(
         statuses(&old, &new, &hints),
         [(sid(2), true, false, None, false, false)]
+    );
+}
+
+fn voice(target: u128, on: bool) -> ModeChange {
+    ModeChange::Voice {
+        target: sid(target),
+        on,
+    }
+}
+
+fn clearmode(seq: u64, session: u128, modes: &str) -> Event {
+    hint(
+        seq,
+        Payload::ClearMode {
+            session: sid(session),
+            channel: "#c".into(),
+            modes: modes.into(),
+        },
+    )
+}
+
+/// 1 an op and 2 a plain member of `#c`, each with 3's status before and after.
+fn third(was: (bool, bool), is: (bool, bool)) -> (State, State) {
+    let old = users()
+        .member("#c", 1, true, false)
+        .member("#c", 2, false, false)
+        .member("#c", 3, was.0, was.1)
+        .build();
+    let new = users()
+        .member("#c", 1, true, false)
+        .member("#c", 2, false, false)
+        .member("#c", 3, is.0, is.1)
+        .build();
+    (old, new)
+}
+
+/// A later mode that ircu3 refused (a plain member's `-o`) does not take the credit from the op that happened.
+#[test]
+fn a_refused_mode_does_not_take_the_credit() {
+    let (old, new) = third((false, false), (true, false));
+    let hints = [
+        mode(1, 1, "#c", vec![op(3, true)]),
+        mode(2, 2, "#c", vec![op(3, false)]),
+    ];
+    assert_eq!(
+        statuses(&old, &new, &hints),
+        [(sid(3), true, false, Some(sid(1)), false, false)]
+    );
+    // Nor a P10 server's that ircu3 refused (an unknown server): the agreement holds for every source.
+    let server = hint(
+        2,
+        Payload::P10Ops {
+            ops: vec![P10Op::Mode {
+                by: P10Source::Server(ServerNumeric(5)),
+                channel: "#c".into(),
+                changes: vec![op(3, false)],
+                ts: None,
+            }],
+        },
+    );
+    assert_eq!(
+        statuses(&old, &new, &[hints[0].clone(), server]),
+        [(sid(3), true, false, Some(sid(1)), false, false)]
+    );
+}
+
+/// A later mode that changed nothing (`+v` on a member already voiced) does not take the credit.
+#[test]
+fn a_no_op_mode_does_not_take_the_credit() {
+    let (old, new) = third((false, true), (true, true));
+    let hints = [
+        mode(1, 1, "#c", vec![op(3, true)]),
+        mode(2, 2, "#c", vec![voice(3, true)]),
+    ];
+    assert_eq!(
+        statuses(&old, &new, &hints),
+        [(sid(3), true, true, Some(sid(1)), false, true)]
+    );
+}
+
+/// Among the modes that agree with the outcome, the last one wins: `+o`, `-o`, `+o` by another op names the last.
+#[test]
+fn the_last_change_that_happened_wins() {
+    let old = users()
+        .member("#c", 1, true, false)
+        .member("#c", 2, true, false)
+        .member("#c", 3, false, false)
+        .build();
+    let new = users()
+        .member("#c", 1, true, false)
+        .member("#c", 2, true, false)
+        .member("#c", 3, true, false)
+        .build();
+    let hints = [
+        mode(1, 1, "#c", vec![op(3, true)]),
+        mode(2, 1, "#c", vec![op(3, false)]),
+        mode(3, 2, "#c", vec![op(3, true)]),
+    ];
+    assert_eq!(
+        statuses(&old, &new, &hints),
+        [(sid(3), true, false, Some(sid(2)), false, false)]
+    );
+}
+
+/// Op and voice changed by different users: `by` is the op's actor, in either order; a voice change alone names
+/// the voice's.
+#[test]
+fn an_op_change_names_the_op_actor_over_the_voice_actor() {
+    let (old, new) = third((false, false), (true, true));
+    for hints in [
+        [
+            mode(1, 1, "#c", vec![op(3, true)]),
+            mode(2, 2, "#c", vec![voice(3, true)]),
+        ],
+        [
+            mode(1, 2, "#c", vec![voice(3, true)]),
+            mode(2, 1, "#c", vec![op(3, true)]),
+        ],
+    ] {
+        assert_eq!(
+            statuses(&old, &new, &hints),
+            [(sid(3), true, true, Some(sid(1)), false, false)]
+        );
+    }
+    let (old, new) = third((false, false), (false, true));
+    assert_eq!(
+        statuses(&old, &new, &[mode(1, 2, "#c", vec![voice(3, true)])]),
+        [(sid(3), false, true, Some(sid(2)), false, false)]
+    );
+}
+
+/// A `CLEARMODE` wipes only the actors of the letters it clears: `b` keeps both, `v` keeps the op's, `o` the
+/// voice's, from every source.
+#[test]
+fn clearmode_wipes_only_its_letters() {
+    let (old, new) = third((false, false), (true, false));
+    let opped = [(sid(3), true, false, Some(sid(1)), false, false)];
+    let p10 = |modes: &str| {
+        hint(
+            2,
+            Payload::P10Ops {
+                ops: vec![P10Op::ClearMode {
+                    by: P10Source::Server(ServerNumeric(5)),
+                    channel: "#c".into(),
+                    modes: modes.into(),
+                }],
+            },
+        )
+    };
+    let service = |modes: &str| {
+        service_act(
+            2,
+            None,
+            ServiceAct::ClearMode {
+                channel: "#c".into(),
+                modes: modes.into(),
+            },
+        )
+    };
+    let plus_o = mode(1, 1, "#c", vec![op(3, true)]);
+    for clear in [p10("b"), service("b"), service("v"), service("bv")] {
+        assert_eq!(statuses(&old, &new, &[plus_o.clone(), clear]), opped,);
+    }
+    // An oper's mesh CLEARMODE b keeps it too.
+    let (mut o_old, mut o_new) = (old.clone(), new.clone());
+    for s in [&mut o_old, &mut o_new] {
+        s.users = users().oper(1, "admin").build().users;
+    }
+    assert_eq!(
+        statuses(&o_old, &o_new, &[plus_o.clone(), clearmode(2, 1, "b")]),
+        opped
+    );
+    // `o` wipes the op's.
+    assert_eq!(
+        statuses(&old, &new, &[plus_o, service("o")]),
+        [(sid(3), true, false, None, false, false)]
+    );
+    // `o` keeps a voice's actor.
+    let (old, new) = third((false, false), (false, true));
+    assert_eq!(
+        statuses(
+            &old,
+            &new,
+            &[mode(1, 1, "#c", vec![voice(3, true)]), service("o")]
+        ),
+        [(sid(3), false, true, Some(sid(1)), false, false)]
+    );
+}
+
+/// A `CLEARMODE` from a user who may not force modes (no oper, no service granted `channel.clearmode`) was refused
+/// by ircu3 and wipes nothing; an oper's does.
+#[test]
+fn a_refused_clearmode_wipes_nothing() {
+    let (old, new) = third((false, false), (true, false));
+    let plus_o = mode(1, 1, "#c", vec![op(3, true)]);
+    assert_eq!(
+        statuses(&old, &new, &[plus_o.clone(), clearmode(2, 2, "o")]),
+        [(sid(3), true, false, Some(sid(1)), false, false)]
+    );
+    let p10 = hint(
+        2,
+        Payload::P10Ops {
+            ops: vec![P10Op::ClearMode {
+                by: P10Source::User(sid(2)),
+                channel: "#c".into(),
+                modes: "o".into(),
+            }],
+        },
+    );
+    assert_eq!(
+        statuses(&old, &new, &[plus_o.clone(), p10.clone()]),
+        [(sid(3), true, false, Some(sid(1)), false, false)]
+    );
+    // User 2 an oper in `new`: accepted, as for a kill.
+    let (mut o_old, mut o_new) = (old.clone(), new.clone());
+    o_new.users = users().oper(2, "admin").build().users;
+    for clear in [clearmode(2, 2, "o"), p10] {
+        assert_eq!(
+            statuses(&o_old, &o_new, &[plus_o.clone(), clear]),
+            [(sid(3), true, false, None, false, false)]
+        );
+    }
+    // A pseudo-user of a service granted `channel.clearmode`.
+    with_service(&mut o_old, &mut o_new, &[Scope::ChannelClearmode]);
+    o_new.users.get_mut(&sid(2)).unwrap().oper = None;
+    assert_eq!(
+        statuses(&o_old, &o_new, &[plus_o, clearmode(2, 3, "o")]),
+        [(sid(3), true, false, None, false, false)]
     );
 }
