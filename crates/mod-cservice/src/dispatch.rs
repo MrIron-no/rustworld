@@ -198,6 +198,8 @@ pub struct Request<'a> {
     pub tokens: Tokens<'a>,
     /// The command run.
     pub command: &'static CommandInfo,
+    /// The database time (GNUWorld's `currentTime()`).
+    pub now_db: i64,
 }
 
 /// A command handler: runs the command and returns GNUWorld's `Exec` result.
@@ -372,6 +374,7 @@ impl Cservice {
             language: None,
             tokens,
             command: info,
+            now_db,
         };
         if handler(self, ctx, net, &request) && self.config.log_commands {
             let text = format!("{} by {nick_user_host}", info.name);
