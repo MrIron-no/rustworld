@@ -13,7 +13,7 @@ realname = "For help type: /msg X help"
 umodes = "+idk"                         # empty, or + followed by letters from i k d w g I o
 
 # Log each command run (GNUWorld's command log record): "HELP by nick!ident@host" under module::<instance>::commands.
-log_commands = true
+log_commands = true                     # GNUWorld's example comment says "Default: no" but sets yes; yes it is
 
 # Channels. relay_channel gets flood warnings as server notices ("[X] MSG-FLOOD from ..."), when the variables row
 # FLOOD_MESSAGES is 1. The others are read by later phases.
@@ -31,7 +31,9 @@ input_flood = 30
 output_flood = 20480
 
 # Timers.
-expire_interval = "3600"                # expired bans, suspensions and ignores are removed this often
+expire_interval = "3600"                # expired bans, suspensions, ignores, G-lines and whitelist entries removed
+update_interval = "180"                 # the judge's traffic pass and the chanfix OPLIST requests run this often
+connection_check_frequency = "10"       # the reop pass runs this often (the core's pool does the reconnecting)
 channels_flood_period = "30"            # channel flood counters sampled this often
 floodpro_relaxtime = "300"              # quiet time after which a channel's FLOODNET value is reduced
 topic_duration = "1800"                 # shortest time between topics in a channel that is not idle
@@ -83,15 +85,15 @@ notify_days = 1
 support_days = 1
 reviewer_id = 1
 log_to_admin_console = true             # judge lines to the admin channel, else the debug channel
-chanfix_servername = "gnuworld6.undernet.org"  # the chanfix server for OPLIST requests; "" for none
+# chanfix_servername = "gnuworld6.undernet.org"  # the chanfix server for OPLIST requests; unset: none
 
 max_fingerprints = 10                   # fingerprints per account
 sasl_timeout = "30"                     # SASL session timeout
 
 # Not taken from GNUWorld's file (refused, naming the key): the sql_* keys (the database is [core.database] below),
 # nickname/username/hostname/userdescription/mode (the keys above), w_server, w_nick, loc_message, max_notes,
-# note_duration, note_limit, admin_logfile, command_logfile, update_interval, webrelay_interval, cache_interval,
-# preload_user_days, connection_check_frequency, connection_retry_total, reject_app_on_userfraud and prometheus_*.
+# note_duration, note_limit, admin_logfile, command_logfile, webrelay_interval, cache_interval,
+# preload_user_days, connection_retry_total, reject_app_on_userfraud and prometheus_*.
 
 # What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
 # file"). The module needs a database: GNUWorld's cservice database, used with its schema unchanged; without one the

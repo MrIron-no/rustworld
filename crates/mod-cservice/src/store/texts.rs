@@ -5,6 +5,13 @@
 //!
 //! As GNUWorld's `std::map::insert`, the first row of a key wins; a NULL reads as GNUWorld's `GetValue` gives it, an
 //! empty text (or 0 through `atoi`).
+//!
+//! # Encoding
+//!
+//! GNUWorld reads and sends its texts as bytes, whatever they are. A GNUWorld database is often `SQL_ASCII` holding
+//! Latin-1 (what `doc/cservice.help.sql` gives when loaded without a client encoding), which a UTF-8 read refuses. So
+//! every text column is read as the database's own bytes (`convert_to(<column>, server_encoding)`, no conversion)
+//! and decoded as UTF-8 where it is valid, else as Latin-1 ([`decode`]). X sends the texts as UTF-8.
 
 use std::collections::BTreeMap;
 
@@ -56,9 +63,27 @@ pub fn atoi(s: &str) -> i64 {
     if negative { -n } else { n }
 }
 
-/// A text column, NULL read as empty (libpq's `GetValue`).
+/// `bytes` as text: UTF-8 where valid, else each byte as Latin-1.
+pub fn decode(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bytes.iter().map(|b| char::from(*b)).collect(),
+    }
+}
+
+/// A text column read as bytes, NULL read as empty (libpq's `GetValue`).
 fn text(row: &sqlx::postgres::PgRow, i: usize) -> Result<String, sqlx::Error> {
-    Ok(row.try_get::<Option<String>, _>(i)?.unwrap_or_default())
+    Ok(row
+        .try_get::<Option<Vec<u8>>, _>(i)?
+        .map(|b| decode(&b))
+        .unwrap_or_default())
+}
+
+/// The SQL that reads the text column `$c` as the database's bytes.
+macro_rules! raw {
+    ($c:literal) => {
+        concat!("convert_to(", $c, ", current_setting('server_encoding'))")
+    };
 }
 
 /// An integer column, NULL read as 0 (`atoi` of an empty value).
@@ -77,19 +102,31 @@ impl Texts {
         }
     }
 
-    /// Reads the four tables with GNUWorld's queries.
+    /// Reads the four tables with GNUWorld's queries, each text column as bytes (see the module documentation).
     pub async fn load(pool: &PgPool) -> Result<Texts, sqlx::Error> {
         let mut texts = Texts::default();
-        for row in sqlx::query("SELECT var_name,contents FROM variables")
-            .fetch_all(pool)
-            .await?
+        for row in sqlx::query(concat!(
+            "SELECT ",
+            raw!("var_name"),
+            ",",
+            raw!("contents"),
+            " FROM variables"
+        ))
+        .fetch_all(pool)
+        .await?
         {
             let name = text(&row, 0)?.to_ascii_uppercase();
             texts.variables.entry(name).or_insert(text(&row, 1)?);
         }
-        for row in sqlx::query("SELECT id,code,name FROM languages")
-            .fetch_all(pool)
-            .await?
+        for row in sqlx::query(concat!(
+            "SELECT id,",
+            raw!("code"),
+            ",",
+            raw!("name"),
+            " FROM languages"
+        ))
+        .fetch_all(pool)
+        .await?
         {
             let language = Language {
                 id: int(&row, 0)?,
@@ -97,16 +134,26 @@ impl Texts {
             };
             texts.languages.entry(text(&row, 1)?).or_insert(language);
         }
-        for row in sqlx::query("SELECT language_id,response_id,text FROM translations")
-            .fetch_all(pool)
-            .await?
+        for row in sqlx::query(concat!(
+            "SELECT language_id,response_id,",
+            raw!("text"),
+            " FROM translations"
+        ))
+        .fetch_all(pool)
+        .await?
         {
             let key = (int(&row, 0)?, int(&row, 1)?);
             texts.translations.entry(key).or_insert(text(&row, 2)?);
         }
-        for row in sqlx::query("SELECT language_id,topic,contents FROM help")
-            .fetch_all(pool)
-            .await?
+        for row in sqlx::query(concat!(
+            "SELECT language_id,",
+            raw!("topic"),
+            ",",
+            raw!("contents"),
+            " FROM help"
+        ))
+        .fetch_all(pool)
+        .await?
         {
             let key = (int(&row, 0)?, text(&row, 1)?);
             texts.help.entry(key).or_insert(text(&row, 2)?);

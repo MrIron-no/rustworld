@@ -169,3 +169,48 @@ fn fill_replaces_conversions_in_order() {
     assert_eq!(fill("%s and %s", &[Arg::Str("a")]), "a and %s");
     assert_eq!(fill("trailing %", &[]), "trailing %");
 }
+
+/// A `SQL_ASCII` database holding GNUWorld's Latin-1 help line (`SET LANG`'s `FR - Fran\xe7ais`) as raw bytes: the
+/// store opens, and the text reads as Latin-1; on a `UTF8` database the same text reads the same.
+#[tokio::test]
+async fn texts_load_from_a_sql_ascii_database_with_latin1_bytes() {
+    use crate::store::testdb::{Encoding, gnuworld_database_in};
+    let Some(db) = gnuworld_database_in("texts_sql_ascii", Encoding::SqlAscii).await else {
+        return;
+    };
+    let encoding: String = sqlx::query_scalar("SELECT current_setting('server_encoding')")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(encoding, "SQL_ASCII");
+    let raw: Vec<u8> = sqlx::query_scalar(
+        "SELECT convert_to(contents, 'SQL_ASCII') FROM help WHERE language_id = 1 AND topic = 'SET LANG'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(raw.windows(8).any(|w| w == b"Fran\xe7ais"));
+    // Read as UTF-8 text, as before, the row is refused.
+    let as_text: Result<String, _> = sqlx::query_scalar(
+        "SELECT contents FROM help WHERE language_id = 1 AND topic = 'SET LANG'",
+    )
+    .fetch_one(&db.pool)
+    .await;
+    assert!(as_text.is_err());
+    let store = Store::open(db.pool.clone()).await.unwrap();
+    let lang = store.texts().help(None, "SET LANG");
+    assert!(lang.contains("FR - Français"), "{lang}");
+    assert_eq!(store.texts().counts(), (13, 25, 4334, 998));
+    let Some(utf8) = gnuworld_database("texts_utf8_same").await else {
+        return;
+    };
+    let same = Store::open(utf8.pool.clone()).await.unwrap();
+    assert_eq!(same.texts().help(None, "SET LANG"), lang);
+}
+
+#[test]
+fn decode_is_utf8_else_latin1() {
+    use super::texts::decode;
+    assert_eq!(decode("Français".as_bytes()), "Français");
+    assert_eq!(decode(b"Fran\xe7ais"), "Français");
+}

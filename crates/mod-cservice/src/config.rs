@@ -61,10 +61,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "the file-based command log is not ported; `log_commands` logs commands",
     ),
     (
-        "update_interval",
-        "the database is followed by LISTEN/NOTIFY, not polled",
-    ),
-    (
         "webrelay_interval",
         "web notices are relayed by LISTEN/NOTIFY, not polled",
     ),
@@ -73,10 +69,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "every account is cached; nothing is evicted",
     ),
     ("preload_user_days", "every account is cached at load"),
-    (
-        "connection_check_frequency",
-        "the core's pool reconnects to the database",
-    ),
     (
         "connection_retry_total",
         "the core's pool reconnects to the database",
@@ -212,8 +204,12 @@ struct RawConfig {
     reviewer_id: u32,
     #[serde(default = "yes")]
     log_to_admin_console: bool,
-    #[serde(default = "d_chanfix_servername")]
+    #[serde(default)]
     chanfix_servername: String,
+    #[serde(default = "d_180")]
+    update_interval: String,
+    #[serde(default = "d_10s")]
+    connection_check_frequency: String,
     #[serde(default = "d_10")]
     max_fingerprints: u32,
     #[serde(default = "d_30")]
@@ -256,8 +252,8 @@ fn d_welcome_newchan_message() -> String {
 fn d_welcome_newchan_topic() -> String {
     s("*** Congratulations! Your channel application has been accepted! ***")
 }
-fn d_chanfix_servername() -> String {
-    s("gnuworld6.undernet.org")
+fn d_10s() -> String {
+    s("10")
 }
 fn d_30() -> String {
     s("30")
@@ -361,7 +357,8 @@ pub struct Config {
     pub floodpro_relaxtime: Duration,
     /// The shortest time between topics set in a channel that is not idle (`topic_duration`, 116).
     pub topic_duration: Duration,
-    /// How often expired bans, suspensions and ignores are removed (`expire_interval`, 122).
+    /// How often expired bans, suspensions, ignores, G-lines and whitelist entries are removed (`expire_interval`,
+    /// 122; `scheduleExpireCheck`, cservice.cc 2944-2953). Phase 1 lifts the ignores.
     pub expire_interval: Duration,
     /// How often changes to pending channels are committed (`pending_duration`, 135).
     pub pending_duration: Duration,
@@ -441,8 +438,16 @@ pub struct Config {
     pub reviewer_id: u32,
     /// The judge logs to the admin channel, else the debug channel (`log_to_admin_console`, 375).
     pub log_to_admin_console: bool,
-    /// The chanfix server for OPLIST requests; `None` (written `""`): none (`chanfix_servername`, 378).
+    /// The chanfix server for OPLIST requests; unset (or `""`): none, OPLIST inert (`chanfix_servername`, 378; no
+    /// default, by spec decision 5, where GNUWorld's example names `gnuworld6.undernet.org`).
     pub chanfix_servername: Option<String>,
+    /// How often the judge's traffic pass and the chanfix OPLIST requests run (`update_interval`, 69): GNUWorld's
+    /// `processDBUpdates` (cservice.cc 2622-2630, booked at 2937-2941) runs `checkTrafficPass` and
+    /// `UpdatePendingOpLists` besides its polling, which RustWorld replaces by LISTEN/NOTIFY (phase 12).
+    pub update_interval: Duration,
+    /// How often the reop pass runs (`connection_check_frequency`, 148): GNUWorld's timer (cservice.cc 2928-2935)
+    /// runs `performReops` (2489-2502) besides its database check, which is the core pool's here (phase 5).
+    pub connection_check_frequency: Duration,
     /// Fingerprints per account (`max_fingerprints`, 382).
     pub max_fingerprints: u32,
     /// The SASL session timeout (`sasl_timeout`, 385).
@@ -546,6 +551,11 @@ impl Config {
             floodpro_relaxtime: duration("floodpro_relaxtime", &raw.floodpro_relaxtime)?,
             topic_duration: duration("topic_duration", &raw.topic_duration)?,
             expire_interval: duration("expire_interval", &raw.expire_interval)?,
+            update_interval: duration("update_interval", &raw.update_interval)?,
+            connection_check_frequency: duration(
+                "connection_check_frequency",
+                &raw.connection_check_frequency,
+            )?,
             pending_duration: duration("pending_duration", &raw.pending_duration)?,
             pending_notif_duration: duration(
                 "pending_notif_duration",

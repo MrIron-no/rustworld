@@ -94,10 +94,10 @@ fn defaults_are_gnuworlds_example() {
     assert_eq!(c.support_days, 1); // 366
     assert_eq!(c.reviewer_id, 1); // 370
     assert!(c.log_to_admin_console); // 375
-    assert_eq!(
-        c.chanfix_servername.as_deref(),
-        Some("gnuworld6.undernet.org")
-    ); // 378
+    // 378 names gnuworld6.undernet.org; no default here, so OPLIST is inert unless set (spec decision 5).
+    assert_eq!(c.chanfix_servername, None);
+    assert_eq!(c.update_interval, secs(180)); // 69
+    assert_eq!(c.connection_check_frequency, secs(10)); // 148
     assert_eq!(c.max_fingerprints, 10); // 382
     assert_eq!(c.sasl_timeout, secs(30)); // 385
 }
@@ -184,7 +184,12 @@ fn the_presence_is_the_pseudo_user_in_no_channel() {
 fn the_example_file_is_the_defaults() {
     let example = include_str!("../../../../examples/modules/cservice.toml");
     assert_eq!(parse(example).unwrap(), parse("").unwrap());
-    // An empty chanfix_servername is none: OPLIST stays inert (spec decision 5).
+    // With the commented chanfix_servername turned on it still parses; an empty one is none.
+    let on = example.replace("# chanfix_servername", "chanfix_servername");
+    assert_eq!(
+        parse(&on).unwrap().chanfix_servername.as_deref(),
+        Some("gnuworld6.undernet.org")
+    );
     assert_eq!(
         parse("chanfix_servername = \"\"")
             .unwrap()

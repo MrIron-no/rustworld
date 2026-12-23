@@ -3,7 +3,8 @@
 //! dropped (its connections closed by force) when the guard goes, passed or failed.
 //!
 //! The files are loaded unchanged: plain SQL is run as written, and each `COPY … FROM stdin;` block is sent as COPY
-//! data. Their lines are UTF-8, except some of the help and translation lines, which are Latin-1 and are read as such.
+//! data. Their lines are UTF-8, except some of the help and translation lines, which are Latin-1: a `UTF8` database
+//! gets them converted, a `SQL_ASCII` one ([`Encoding::SqlAscii`]) gets the bytes as they are.
 //! Loaded: `cservice.sql`, `cservice.languages.sql`, `cservice.translations.sql`, `cservice.help.sql` and
 //! `cservice.config.sql` (the `variables` rows). `cservice.update.sql` is not: `cservice.sql` already has what it
 //! adds, and running it again fails.
@@ -71,42 +72,49 @@ pub(crate) fn sql_dir() -> PathBuf {
         .map_or_else(|| PathBuf::from(DEFAULT_SQL_DIR), PathBuf::from)
 }
 
-/// `bytes` as text, each line UTF-8 if it is, else Latin-1.
-fn decode(bytes: &[u8]) -> String {
-    bytes
-        .split_inclusive(|b| *b == b'\n')
-        .map(|line| match std::str::from_utf8(line) {
-            Ok(s) => s.to_owned(),
-            Err(_) => line.iter().map(|b| char::from(*b)).collect(),
-        })
-        .collect()
+/// `line` as text: UTF-8 if it is, else Latin-1.
+fn decode(line: &[u8]) -> String {
+    crate::store::texts::decode(line)
 }
 
-/// Runs the SQL file `text` on `conn`: the plain SQL as a batch, each COPY block as COPY data.
-async fn run_file(conn: &mut PgConnection, text: &str) {
+/// The encoding a test database is made with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    /// `UTF8`: every COPY line is sent as UTF-8 (a Latin-1 line converted).
+    Utf8,
+    /// `SQL_ASCII`: every COPY line is sent as the file's bytes, as GNUWorld's databases often hold them.
+    SqlAscii,
+}
+
+/// Runs the SQL file `bytes` on `conn`: the plain SQL as a batch, each COPY block as COPY data.
+async fn run_file(conn: &mut PgConnection, bytes: &[u8], encoding: Encoding) {
     let mut sql = String::new();
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
+    let mut lines = bytes.split(|b| *b == b'\n');
+    while let Some(raw) = lines.next() {
+        let line = decode(raw);
         let trimmed = line.trim_end();
         if trimmed.starts_with("COPY ") && trimmed.ends_with("FROM stdin;") {
             if !sql.trim().is_empty() {
                 sqlx::raw_sql(&sql).execute(&mut *conn).await.unwrap();
             }
             sql.clear();
-            let mut data = String::new();
+            let mut data: Vec<u8> = Vec::new();
             for row in lines.by_ref() {
-                if row == "\\." {
+                if row == b"\\." {
                     break;
                 }
-                data.push_str(row);
-                data.push('\n');
+                match encoding {
+                    Encoding::Utf8 => data.extend_from_slice(decode(row).as_bytes()),
+                    Encoding::SqlAscii => data.extend_from_slice(row),
+                }
+                data.push(b'\n');
             }
             let statement = trimmed.trim_end_matches(';').replace("stdin", "STDIN");
             let mut copy = conn.copy_in_raw(&statement).await.unwrap();
-            copy.send(data.as_bytes()).await.unwrap();
+            copy.send(data).await.unwrap();
             copy.finish().await.unwrap();
         } else {
-            sql.push_str(line);
+            sql.push_str(&line);
             sql.push('\n');
         }
     }
@@ -115,9 +123,14 @@ async fn run_file(conn: &mut PgConnection, text: &str) {
     }
 }
 
+/// [`gnuworld_database_in`] a `UTF8` database.
+pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
+    gnuworld_database_in(test, Encoding::Utf8).await
+}
+
 /// A database with GNUWorld's schema and data for `test`, or `None` (with a note) when `RUSTWORLD_TEST_PG` is not
 /// set or GNUWorld's files are missing.
-pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
+pub(crate) async fn gnuworld_database_in(test: &str, encoding: Encoding) -> Option<TestDb> {
     let url = match std::env::var("RUSTWORLD_TEST_PG") {
         Ok(url) if !url.is_empty() => url,
         _ => {
@@ -130,7 +143,7 @@ pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
     for file in FILES {
         let path = dir.join(file);
         match std::fs::read(&path) {
-            Ok(bytes) => texts.push(decode(&bytes)),
+            Ok(bytes) => texts.push(bytes),
             Err(e) => {
                 eprintln!(
                     "skipping {test}: {} not readable ({e}); set CSERVICE_SQL_DIR to GNUWorld's doc directory",
@@ -142,8 +155,12 @@ pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
     }
     let name = unique_name();
     let mut admin = PgConnection::connect(&url).await.unwrap();
+    let encoding_name = match encoding {
+        Encoding::Utf8 => "UTF8",
+        Encoding::SqlAscii => "SQL_ASCII",
+    };
     sqlx::query(&format!(
-        "CREATE DATABASE {name} ENCODING 'UTF8' TEMPLATE template0"
+        "CREATE DATABASE {name} ENCODING '{encoding_name}' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0"
     ))
     .execute(&mut admin)
     .await
@@ -157,8 +174,15 @@ pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
         name,
     };
     let mut conn = PgConnection::connect(&db_url).await.unwrap();
+    if encoding == Encoding::SqlAscii {
+        // As psql loading the files with no client encoding: the bytes go in unchecked.
+        sqlx::raw_sql("SET client_encoding TO 'SQL_ASCII'")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
     for text in &texts {
-        run_file(&mut conn, text).await;
+        run_file(&mut conn, text, encoding).await;
     }
     conn.close().await.unwrap();
     Some(guard)
