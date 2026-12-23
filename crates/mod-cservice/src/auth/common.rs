@@ -17,8 +17,9 @@
 //!    and stops here (R5).
 //! 10. AUTOHIDE's `+x` (8537-8539) is not done: it needs scope `user.opmode` (ledger, later).
 //! 11. A globally suspended user is told and nothing more is done (8545-8549; reachable only by a live `+r` connect).
-//! 12. Bans on the client's channels (8554-8561, phase 8), auto-op, auto-voice and auto-invite (8563-8685, phase 5)
-//!     and the supporter notices (8691-8765, phase 12) are later phases' hooks.
+//! 12. Each of the client's channels is looked up and, with X in it, its bans checked (8554-8561; the check is
+//!     inert until phase 8, T3). Then auto-op, auto-voice and auto-invite
+//!     (`auto_modes_at_login`, 8563-8685). The supporter notices (8691-8765) are phase 12's hook.
 //! 13. The saved notices, oldest first, each as a notice, then deleted (8791-8815).
 
 use rustworld_core::Ctx;
@@ -27,7 +28,9 @@ use tracing::Level;
 
 use crate::Cservice;
 use crate::accounts::account_flags;
-use crate::cache::records::{User, user_flags};
+use crate::cache::records::{User, channel_flags, level_flags, user_flags};
+use crate::channel::net_channel;
+use crate::commands::invite::{BAN_NO_INVITE_LEVEL, LEVEL_INVITE, invite_to};
 use crate::store::texts::{Arg, fill};
 use crate::store::users::{self, SecHistory};
 
@@ -237,7 +240,21 @@ impl Cservice {
             self.notice(ctx, session, SUSPENDED_NOTICE);
             return true;
         }
-        // 12: hooks of phases 5, 8 and 12 (ledger rows L-later).
+        // 12: the bans, the auto-modes, then the supporter notices (phase 12).
+        // By the network channel's own name: the client's set holds rfc1459-folded keys.
+        let channels: Vec<String> = client
+            .channels
+            .iter()
+            .filter_map(|key| net_channel(net, key).map(|c| c.name.clone()))
+            .collect();
+        for name in &channels {
+            if let Some(id) = self.touch_channel(name, now_db)
+                && self.cache.channel(id).is_some_and(|c| c.rt.in_chan)
+            {
+                self.check_bans_on_join(ctx, net, id, session);
+            }
+        }
+        self.auto_modes_at_login(ctx, net, session, user.id, now_db);
         // 13.
         let Some(pool) = pool else {
             return true;
@@ -265,6 +282,93 @@ impl Cservice {
             return false;
         }
         true
+    }
+
+    /// Step 12's auto-modes (cservice.cc 8563-8685) for `session`, logged in as user `user_id`, at database time
+    /// `now_db`. For each of the user's levels with AUTOOP, AUTOVOICE or AUTOINVITE, by channel id, the channel is
+    /// skipped when it is not held, is suspended, is not on the network, X is not on it or not opped there (or not
+    /// `in_chan`), or the level is suspended (`suspend_expires > now`). Each channel looked up is marked used
+    /// (`getChannelRecord(id)`, T5). Then:
+    ///
+    /// - a user not in the channel with AUTOINVITE and an access (`notify`) of 100 or more is invited, unless a ban
+    ///   at 75 or more matches, which is told instead;
+    /// - a user in the channel is skipped under NOOP; else AUTOOP ops one not opped, or else AUTOVOICE voices one
+    ///   not voiced. STRICTOP is not checked (T12) and NOVOICE is not read (T2).
+    pub(crate) fn auto_modes_at_login(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        session: SessionId,
+        user_id: i32,
+        now_db: i64,
+    ) {
+        const WANTED: u32 =
+            level_flags::F_AUTOOP | level_flags::F_AUTOVOICE | level_flags::F_AUTOINVITE;
+        let levels: Vec<(i32, u32, i64)> = self
+            .cache
+            .user_levels(user_id)
+            .map(|l| {
+                (
+                    l.record.channel_id,
+                    l.record.flags,
+                    l.record.suspend_expires,
+                )
+            })
+            .collect();
+        let me = ctx.my_pseudo();
+        for (channel_id, flags, suspend_expires) in levels {
+            if flags & WANTED == 0 {
+                continue;
+            }
+            let Some(c) = self.cache.channel_mut(channel_id) else {
+                continue;
+            };
+            c.rt.last_used = now_db;
+            if c.record.has(channel_flags::F_SUSPEND) {
+                continue;
+            }
+            let (name, in_chan, noop) = (
+                c.record.name.clone(),
+                c.rt.in_chan,
+                c.record.has(channel_flags::F_NOOP),
+            );
+            let Some(chan) = net_channel(net, &name) else {
+                continue;
+            };
+            let Some(bot) = me.and_then(|me| chan.members.get(&me)) else {
+                continue;
+            };
+            if !in_chan || !bot.op || suspend_expires > now_db {
+                continue;
+            }
+            let Some(member) = chan.members.get(&session) else {
+                if flags & level_flags::F_AUTOINVITE != 0
+                    && self.effective_access_level(ctx, user_id, channel_id, true, now_db)
+                        >= LEVEL_INVITE
+                {
+                    if self
+                        .is_banned_on_chan(net, channel_id, session)
+                        .is_some_and(|b| b.level >= BAN_NO_INVITE_LEVEL)
+                    {
+                        let text = format!("Can't invite you to channel {name}, you are banned");
+                        self.notice(ctx, session, &text);
+                        continue;
+                    }
+                    invite_to(ctx, net, &name, session);
+                }
+                continue;
+            };
+            if noop {
+                continue;
+            }
+            if flags & level_flags::F_AUTOOP != 0 {
+                if !member.op {
+                    self.change_members(ctx, net, &name, 'o', true, &[session]);
+                }
+            } else if flags & level_flags::F_AUTOVOICE != 0 && !member.voice {
+                self.change_members(ctx, net, &name, 'v', true, &[session]);
+            }
+        }
     }
 
     /// Step 7 (cservice.cc 8472-8499): the other sessions of `user`, to `session`.
@@ -361,3 +465,7 @@ impl Cservice {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
