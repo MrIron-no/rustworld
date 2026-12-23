@@ -26,7 +26,7 @@
 //! 5942-5952) and is sent a line at a time as GNUWorld's `sendText` (src/server.cc 2280-2318) does: a line break
 //! starts a new notice, and a line too long for one is continued at a space.
 
-use rustworld_core::Ctx;
+use rustworld_core::{BoxFuture, Ctx};
 use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionId, Source, State};
 use tracing::Level;
 
@@ -48,6 +48,26 @@ pub const UNKNOWN_POINTS: u16 = 3;
 
 /// The points of a CTCP (cservice.cc 1264).
 pub const CTCP_POINTS: u16 = 5;
+
+/// A command handler: runs the command and returns GNUWorld's `Exec` result. Asynchronous, so that a command's
+/// database writes are awaited before the notices that follow them, as GNUWorld's blocking writes are.
+pub type Handler =
+    for<'a> fn(&'a mut Cservice, &'a Ctx, &'a State, &'a Request<'a>) -> BoxFuture<'a, bool>;
+
+/// A synchronous command (`fn(&mut Cservice, &Ctx, &State, &Request) -> bool`) as a [`Handler`].
+macro_rules! sync_handler {
+    ($f:path) => {{
+        fn run<'a>(
+            m: &'a mut Cservice,
+            ctx: &'a Ctx,
+            net: &'a State,
+            req: &'a Request<'a>,
+        ) -> BoxFuture<'a, bool> {
+            Box::pin(async move { $f(m, ctx, net, req) })
+        }
+        run as Handler
+    }};
+}
 
 /// A command as GNUWorld registers it: its name, its syntax (`getInfo`, for `Usage`), its flood points, the port
 /// phase that brings it and, once that phase has landed, its handler.
@@ -98,7 +118,13 @@ const fn landed(
 /// registration (219) replaces the first (`RegisterCommand` unregisters a name first, 85-87), with the same points. HELLO is GNUWorld's under `ALLOW_HELLO` and here under
 /// `allow_hello`.
 pub static COMMANDS: &[CommandInfo] = &[
-    landed("SHOWCOMMANDS", "[#channel]", 3, 1, info::showcommands),
+    landed(
+        "SHOWCOMMANDS",
+        "[#channel]",
+        3,
+        1,
+        sync_handler!(info::showcommands),
+    ),
     c("LOGIN", "<username> <password>", 30, 3),
     c(
         "ACCESS",
@@ -109,8 +135,8 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("CHANINFO", "<#channel>", 3, 4),
     c("ISREG", "<#channel>", 4, 4),
     c("VERIFY", "<nick>", 3, 4),
-    landed("HELP", "[command]", 4, 1, info::help),
-    landed("SHOWIGNORE", "", 3, 1, info::showignore),
+    landed("HELP", "[command]", 4, 1, sync_handler!(info::help)),
+    landed("SHOWIGNORE", "", 3, 1, sync_handler!(info::showignore)),
     c("SUPPORT", "#channel <YES|NO>", 15, 12),
     c("CERT", "<ADD|REM|LIST> [fingerprint] [note]", 10, 10),
     c("OP", "<#channel> [nick] [nick] ..", 3, 5),
@@ -219,7 +245,8 @@ pub struct Request<'a> {
     pub nick_user_host: String,
     /// Whether it is an IRC operator.
     pub is_oper: bool,
-    /// Its language: `None` while it is not logged in (always, until phase 2).
+    /// Its language: the `language_id` of the user it is logged in as (`getResponse(theUser, …)`, cservice.cc
+    /// 2064-2101), `None` while it is not logged in.
     pub language: Option<i32>,
     /// The line's words, split on spaces as GNUWorld's `StringTokenizer` (the command word first).
     pub words: Vec<&'a str>,
@@ -228,9 +255,6 @@ pub struct Request<'a> {
     /// The database time (GNUWorld's `currentTime()`).
     pub now_db: i64,
 }
-
-/// A command handler: runs the command and returns GNUWorld's `Exec` result.
-pub type Handler = fn(&mut Cservice, &Ctx, &State, &Request<'_>) -> bool;
 
 /// GNUWorld's `sendText` cut of `text` (src/server.cc 2296-2318): one piece per line, a line longer than `room` bytes
 /// broken at its last space in the second half of what fits, else at `room`, the spaces after a break dropped; empty
@@ -345,7 +369,7 @@ impl Cservice {
     }
 
     /// A PRIVMSG to the module (see the module documentation), at local time `now` and database time `now_db`.
-    pub fn on_message(
+    pub async fn on_message(
         &mut self,
         ctx: &Ctx,
         net: &State,
@@ -411,12 +435,16 @@ impl Cservice {
             from: msg.from,
             nick_user_host: nick_user_host.clone(),
             is_oper,
-            language: None,
+            language: self
+                .cache
+                .bound_user(msg.from)
+                .and_then(|id| self.cache.user(id))
+                .map(|u| u.record.language_id),
             words,
             command: info,
             now_db,
         };
-        if handler(self, ctx, net, &request) && self.config.log_commands {
+        if handler(self, ctx, net, &request).await && self.config.log_commands {
             let text = format!("{} by {nick_user_host}", info.name);
             ctx.log_event(Level::INFO, Some(COMMAND_TARGET), &text);
         }

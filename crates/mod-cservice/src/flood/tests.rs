@@ -250,3 +250,39 @@ fn a_second_client_on_the_same_mask_stays_ignored() {
     assert!(!f.client(a.session).ignored);
     assert!(f.client(a2.session).ignored);
 }
+
+/// R9: the relay line of a flood names only the command word of LOGIN, NEWPASS and SUSPENDME (GNUWorld's comment,
+/// cservice.cc 626-633, would carry the password's first word); other commands keep GNUWorld's two words.
+#[test]
+fn the_flood_comment_of_a_secret_command_is_its_word_alone() {
+    assert_eq!(comment("SUSPENDME secret"), "SUSPENDME");
+    assert_eq!(comment("newpass my secret phrase"), "newpass");
+    assert_eq!(comment("login alice secret"), "login");
+    assert_eq!(comment("ACCESS #chan bob"), "ACCESS #chan");
+    assert_eq!(comment("PRIVMSG"), "PRIVMSG");
+    let mut f = Flood::default();
+    let limits = Limits {
+        input_flood: 10,
+        output_flood: 1000,
+        flood_duration: 30,
+    };
+    let s = alice();
+    f.has_flooded(&s, "SUSPENDME secret", limits, 100, 100);
+    f.charge(s.session, s.ip, 15, 100);
+    let trip = f
+        .has_flooded(&s, "SUSPENDME secret", limits, 101, 101)
+        .unwrap();
+    assert!(!trip.log.contains("secret"), "{}", trip.log);
+    assert!(trip.log.ends_with("(SUSPENDME)"), "{}", trip.log);
+}
+
+/// The login fields of a client are dropped with its flood fields when it leaves.
+#[test]
+fn the_login_fields_go_with_the_client() {
+    let mut f = Flood::default();
+    f.auth_mut(alice().session).failed_logins = 3;
+    f.auth_mut(alice().session).ipr_ts = 7;
+    assert_eq!(f.auth(alice().session).failed_logins, 3);
+    f.forget(alice().session);
+    assert_eq!(f.auth(alice().session), SessionAuth::default());
+}

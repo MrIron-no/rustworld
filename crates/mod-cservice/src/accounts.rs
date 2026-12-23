@@ -217,7 +217,7 @@ impl Cservice {
                     let sessions: Vec<SessionId> = self
                         .cache
                         .user(*id)
-                        .map(|u| u.rt.sessions.iter().copied().collect())
+                        .map(|u| u.rt.sessions.clone())
                         .unwrap_or_default();
                     for session in sessions {
                         self.send_account_flags(ctx, net, session);

@@ -95,7 +95,7 @@ fn unported_commands_are_not_registered() {
 async fn secure_only_commands_are_refused_on_a_plain_path() {
     let (mut m, ctx, log, net) = module("");
     for word in ["LOGIN", "newpass", "SuspendMe"] {
-        send(&mut m, &ctx, &net, ALICE, &format!("{word} a b"), 100);
+        send(&mut m, &ctx, &net, ALICE, &format!("{word} a b"), 100).await;
         let upper = word.to_ascii_uppercase();
         assert_eq!(
             notices_to(&log, ALICE).await,
@@ -104,7 +104,8 @@ async fn secure_only_commands_are_refused_on_a_plain_path() {
     }
     assert_eq!(m.flood().client(ALICE).points, 0);
     // On the secure path LOGIN is looked up (its phase has not landed: an unknown command, no answer).
-    m.on_message(&ctx, &net, &privmsg(ALICE, "LOGIN a b", true), 100, 100);
+    m.on_message(&ctx, &net, &privmsg(ALICE, "LOGIN a b", true), 100, 100)
+        .await;
     assert!(sent(&log).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 3);
 }
@@ -113,7 +114,7 @@ async fn secure_only_commands_are_refused_on_a_plain_path() {
 #[tokio::test]
 async fn an_empty_line_is_an_incomplete_command() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "   ", 100);
+    send(&mut m, &ctx, &net, ALICE, "   ", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, ["Incomplete command"]);
     assert_eq!(m.flood().client(ALICE).points, 0);
 }
@@ -123,8 +124,8 @@ async fn an_empty_line_is_an_incomplete_command() {
 #[tokio::test]
 async fn an_unknown_command_is_silent_and_costs_three() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "FROBNICATE now", 100);
-    send(&mut m, &ctx, &net, ALICE, "access #chan", 101);
+    send(&mut m, &ctx, &net, ALICE, "FROBNICATE now", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "access #chan", 101).await;
     assert!(sent(&log).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 6);
     assert_eq!(m.flood().ip_points("192.0.2.1"), 6);
@@ -137,21 +138,21 @@ async fn a_flooding_client_is_ignored_then_let_through() {
     let (mut m, ctx, log, net) = module("");
     // 11 unknown commands: 33 points, above 30.
     for _ in 0..11 {
-        send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
     }
     assert!(sent(&log).await.is_empty());
-    send(&mut m, &ctx, &net, ALICE, "FOO", 101);
+    send(&mut m, &ctx, &net, ALICE, "FOO", 101).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         ["Flood me will you? I'm not going to listen to you anymore."]
     );
-    send(&mut m, &ctx, &net, ALICE, "", 102);
+    send(&mut m, &ctx, &net, ALICE, "", 102).await;
     assert!(sent(&log).await.is_empty());
     m.flood.expire(101 + 3600);
-    send(&mut m, &ctx, &net, ALICE, "", 3702);
+    send(&mut m, &ctx, &net, ALICE, "", 3702).await;
     assert!(sent(&log).await.is_empty());
     m.flood.expire(101 + 3601);
-    send(&mut m, &ctx, &net, ALICE, "", 3703);
+    send(&mut m, &ctx, &net, ALICE, "", 3703).await;
     assert_eq!(notices_to(&log, ALICE).await, ["Incomplete command"]);
 }
 
@@ -163,9 +164,9 @@ async fn a_flood_is_relayed_when_flood_messages_is_one() {
         return;
     };
     for _ in 0..11 {
-        send(&mut m, &ctx, &net, ALICE, "FOO bar baz", 100);
+        send(&mut m, &ctx, &net, ALICE, "FOO bar baz", 100).await;
     }
-    send(&mut m, &ctx, &net, ALICE, "FOO bar baz", 101);
+    send(&mut m, &ctx, &net, ALICE, "FOO bar baz", 101).await;
     assert_eq!(
         sent(&log).await,
         [
@@ -186,11 +187,11 @@ async fn a_flood_is_relayed_when_flood_messages_is_one() {
 #[tokio::test]
 async fn per_ip_flood_through_dispatch() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, BOB, "FOO", 100);
+    send(&mut m, &ctx, &net, BOB, "FOO", 100).await;
     m.flood.charge(ALICE, Some("192.0.2.1"), 147, 100);
-    send(&mut m, &ctx, &net, BOB, "FOO", 101);
+    send(&mut m, &ctx, &net, BOB, "FOO", 101).await;
     assert!(sent(&log).await.is_empty());
-    send(&mut m, &ctx, &net, BOB, "FOO", 102);
+    send(&mut m, &ctx, &net, BOB, "FOO", 102).await;
     assert_eq!(
         notices_to(&log, BOB).await,
         ["Flood me will you? I'm not going to listen to you or your friends anymore."]
@@ -202,11 +203,11 @@ async fn per_ip_flood_through_dispatch() {
 #[tokio::test]
 async fn output_flood_by_bytes_through_dispatch() {
     let (mut m, ctx, log, net) = module("output_flood = 30");
-    send(&mut m, &ctx, &net, ALICE, "FOO", 100);
-    send(&mut m, &ctx, &net, ALICE, "", 100);
-    send(&mut m, &ctx, &net, ALICE, "", 100);
+    send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "", 100).await;
     assert_eq!(m.flood().client(ALICE).output, 36);
-    send(&mut m, &ctx, &net, ALICE, "FOO", 101);
+    send(&mut m, &ctx, &net, ALICE, "FOO", 101).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         [
@@ -222,10 +223,10 @@ async fn output_flood_by_bytes_through_dispatch() {
 #[tokio::test]
 async fn ctcps_get_gnuworlds_answers() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "\u{1}PING 12345\u{1}", 100);
-    send(&mut m, &ctx, &net, ALICE, "\u{1}TIME\u{1}", 100);
-    send(&mut m, &ctx, &net, ALICE, "\u{1}FLOOD\u{1}", 100);
-    send(&mut m, &ctx, &net, ALICE, "\u{1}WHAT ever\u{1}", 100);
+    send(&mut m, &ctx, &net, ALICE, "\u{1}PING 12345\u{1}", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "\u{1}TIME\u{1}", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "\u{1}FLOOD\u{1}", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "\u{1}WHAT ever\u{1}", 100).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         [
@@ -272,10 +273,10 @@ async fn only_privmsgs_to_x_are_read() {
     let (mut m, ctx, log, net) = module("");
     let mut notice = privmsg(ALICE, "", false);
     notice.kind = MsgKind::Notice;
-    m.on_message(&ctx, &net, &notice, 100, 100);
+    m.on_message(&ctx, &net, &notice, 100, 100).await;
     let mut chan = privmsg(ALICE, "", false);
     chan.target = InboundTarget::Channel("#c".into());
-    m.on_message(&ctx, &net, &chan, 100, 100);
+    m.on_message(&ctx, &net, &chan, 100, 100).await;
     assert!(sent(&log).await.is_empty());
 }
 
@@ -287,9 +288,9 @@ async fn a_hidden_client_is_known_by_its_hidden_host() {
         return;
     };
     for _ in 0..11 {
-        send(&mut m, &ctx, &net, CAROL, "FOO", 100);
+        send(&mut m, &ctx, &net, CAROL, "FOO", 100).await;
     }
-    send(&mut m, &ctx, &net, CAROL, "FOO", 101);
+    send(&mut m, &ctx, &net, CAROL, "FOO", 101).await;
     let mask = format!("*!ca@{CAROL_HIDDEN}");
     assert_eq!(
         sent(&log).await,
@@ -306,7 +307,7 @@ async fn a_hidden_client_is_known_by_its_hidden_host() {
     );
     assert!(m.flood().ignores().contains_key(&mask));
     assert_eq!(m.flood().ignores().len(), 1);
-    send(&mut m, &ctx, &net, BOB, "SHOWIGNORE", 101);
+    send(&mut m, &ctx, &net, BOB, "SHOWIGNORE", 101).await;
     let lines = notices_to(&log, BOB).await;
     assert_eq!(lines[1], format!("{mask} for 0 minutes"));
     assert!(lines.iter().all(|l| !l.contains("real.example")));
@@ -318,9 +319,9 @@ async fn a_hidden_client_is_known_by_its_hidden_host() {
 async fn log_commands_records_each_command_run() {
     let (mut m, ctx, log, net) = module("");
     let _ = logged();
-    send(&mut m, &ctx, &net, ALICE, "help me", 100);
-    send(&mut m, &ctx, &net, CAROL, "SHOWIGNORE", 100);
-    send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+    send(&mut m, &ctx, &net, ALICE, "help me", 100).await;
+    send(&mut m, &ctx, &net, CAROL, "SHOWIGNORE", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
     let _ = sent(&log).await;
     assert_eq!(
         logged(),
@@ -336,7 +337,7 @@ async fn log_commands_records_each_command_run() {
         ]
     );
     let (mut m, ctx, _log, net) = module("log_commands = false");
-    send(&mut m, &ctx, &net, ALICE, "HELP", 100);
+    send(&mut m, &ctx, &net, ALICE, "HELP", 100).await;
     assert!(logged().is_empty());
 }
 
@@ -345,8 +346,8 @@ async fn log_commands_records_each_command_run() {
 #[tokio::test]
 async fn words_are_split_on_spaces_only() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "\t", 100);
-    send(&mut m, &ctx, &net, ALICE, "\r", 100);
+    send(&mut m, &ctx, &net, ALICE, "\t", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "\r", 100).await;
     assert!(sent(&log).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 6);
     assert_eq!(words("  HELP   set\tlang "), ["HELP", "set\tlang"]);
@@ -360,7 +361,7 @@ async fn an_unlanded_commands_relay_comment_is_its_first_two_words() {
         return;
     };
     for _ in 0..12 {
-        send(&mut m, &ctx, &net, ALICE, "access #chan bob -min 100", 100);
+        send(&mut m, &ctx, &net, ALICE, "access #chan bob -min 100", 100).await;
     }
     let relay: Vec<Sent> = sent(&log)
         .await
@@ -387,7 +388,8 @@ async fn a_sender_missing_from_the_state_has_no_ip_points() {
         rustworld_mesh::SessionId(77),
         "FOO",
         100,
-    );
+    )
+    .await;
     assert_eq!(m.flood().client(rustworld_mesh::SessionId(77)).points, 3);
     assert_eq!(m.flood().ip_points(""), 0);
 }

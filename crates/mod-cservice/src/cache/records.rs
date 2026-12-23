@@ -138,8 +138,10 @@ pub struct UserRuntime {
     pub failed_login_ts: i64,
     /// When the record was last used (`last_used`).
     pub last_used: i64,
-    /// The network sessions bound to the user (`networkClientList`).
-    pub sessions: std::collections::BTreeSet<SessionId>,
+    /// The network sessions bound to the user, oldest binding first (`networkClientList`, a `std::vector` that
+    /// `addAuthedClient` appends to, sqlUser.h 106, 218-219: GNUWorld's MAXLOGINS exception reads its front,
+    /// cservice.cc 7190).
+    pub sessions: Vec<SessionId>,
     /// Local time since which the user has been bound, reset by the `users_lastseen` refresh (GNUWorld's
     /// `instantiated_ts`, as `cacheExpireUsers` uses it, cservice.cc 2389, 2421); 0 while no session is bound.
     pub bound_since: i64,

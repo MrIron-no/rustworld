@@ -89,7 +89,7 @@ pub(crate) fn privmsg(from: SessionId, text: &str, secure: bool) -> InboundMessa
 }
 
 /// Sends `text` from `from` at local and database time `now`.
-pub(crate) fn send(
+pub(crate) async fn send(
     m: &mut Cservice,
     ctx: &Ctx,
     net: &State,
@@ -97,7 +97,8 @@ pub(crate) fn send(
     text: &str,
     now: i64,
 ) {
-    m.on_message(ctx, net, &privmsg(from, text, false), now, now);
+    m.on_message(ctx, net, &privmsg(from, text, false), now, now)
+        .await;
 }
 
 /// A notice sent: from the pseudo-user to a client, or from the server to a channel.

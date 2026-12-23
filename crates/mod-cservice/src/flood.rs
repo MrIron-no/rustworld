@@ -60,6 +60,17 @@ pub struct ClientData {
     pub ignored: bool,
 }
 
+/// A client's login fields (GNUWorld's `networkData`, networkData.h: `failed_logins`, `ipr_ts`), kept beside its flood
+/// fields and dropped with them when the client leaves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionAuth {
+    /// Failed logins of this client (`failed_logins`, cservice.cc 1801-1826, 7038-7043, 7397-7400).
+    pub failed_logins: u32,
+    /// When the client passed its IP restriction check (`ipr_ts`, cservice.cc 1640-1651, 1680-1690): the `added` of
+    /// the last row read, 0 when it has not passed one (GNUWorld leaves it uninitialised, cservice.cc 7026, 7217: R8).
+    pub ipr_ts: u32,
+}
+
 /// An ignore: GNUWorld's `silenceList` entry, by its mask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ignore {
@@ -107,6 +118,8 @@ pub struct Limits {
 #[derive(Debug, Default)]
 pub struct Flood {
     clients: BTreeMap<SessionId, ClientData>,
+    /// The login fields of each client.
+    auth: BTreeMap<SessionId, SessionAuth>,
     /// `ipFloodMap`, with when each was last charged (local unix seconds); an IP with no points has no entry.
     ip_points: BTreeMap<String, (u32, i64)>,
     /// `silenceList`, by mask.
@@ -162,9 +175,20 @@ pub fn mask_matches(mask: &str, nick_user_host: &str) -> bool {
     }
 }
 
-/// GNUWorld's flood comment (cservice.cc 626-633): the first two words of `kind`, or the first.
-fn comment(kind: &str) -> String {
+/// The commands whose words after the first carry a secret (a password or a TOTP token): their flood comment is the
+/// command word alone (specs/cservice-deviations.md R9).
+pub const SECRET_COMMANDS: [&str; 3] = ["LOGIN", "NEWPASS", "SUSPENDME"];
+
+/// GNUWorld's flood comment (cservice.cc 626-633, 663-670): the first two words of `kind`, or the first. For LOGIN,
+/// NEWPASS and SUSPENDME (any case) only the command word: GNUWorld's second word of `NEWPASS <passphrase>` and
+/// `SUSPENDME <password>` is (part of) the password (R9).
+pub fn comment(kind: &str) -> String {
     let words: Vec<&str> = kind.split(' ').filter(|w| !w.is_empty()).collect();
+    if let Some(first) = words.first()
+        && SECRET_COMMANDS.contains(&first.to_ascii_uppercase().as_str())
+    {
+        return (*first).to_owned();
+    }
     match words.as_slice() {
         [a, b, ..] => format!("{a} {b}"),
         [a] => (*a).to_owned(),
@@ -198,9 +222,20 @@ impl Flood {
                 .any(|mask| mask_matches(mask, nick_user_host))
     }
 
-    /// Forgets a client that left the network (GNUWorld frees its `networkData`).
+    /// Forgets a client that left the network (GNUWorld frees its `networkData`): its flood and login fields.
     pub fn forget(&mut self, session: SessionId) {
         self.clients.remove(&session);
+        self.auth.remove(&session);
+    }
+
+    /// The login fields of `session` (all zero for a client never seen).
+    pub fn auth(&self, session: SessionId) -> SessionAuth {
+        self.auth.get(&session).copied().unwrap_or_default()
+    }
+
+    /// The login fields of `session`, to change.
+    pub fn auth_mut(&mut self, session: SessionId) -> &mut SessionAuth {
+        self.auth.entry(session).or_default()
     }
 
     fn data(&mut self, session: SessionId) -> &mut ClientData {

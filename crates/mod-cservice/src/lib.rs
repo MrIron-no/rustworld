@@ -268,7 +268,7 @@ impl Module for Cservice {
                 NetEvent::Message(msg) => {
                     let now = Cservice::now();
                     let now_db = self.current_time(now);
-                    self.on_message(ctx, &d.snapshot, msg, now, now_db);
+                    self.on_message(ctx, &d.snapshot, msg, now, now_db).await;
                 }
                 NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
                     self.flood.forget(*session);

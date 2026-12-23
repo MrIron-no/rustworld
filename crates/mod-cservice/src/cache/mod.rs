@@ -273,7 +273,7 @@ impl Cache {
             if u.rt.sessions.is_empty() {
                 u.rt.bound_since = now;
             }
-            u.rt.sessions.insert(session);
+            u.rt.sessions.push(session);
         }
         self.sessions.insert(session, user_id);
         true
@@ -283,7 +283,7 @@ impl Cache {
     pub fn unbind(&mut self, session: SessionId) -> Option<i32> {
         let user_id = self.sessions.remove(&session)?;
         if let Some(u) = self.users.get_mut(&user_id) {
-            u.rt.sessions.remove(&session);
+            u.rt.sessions.retain(|s| *s != session);
             if u.rt.sessions.is_empty() {
                 u.rt.bound_since = 0;
             }
@@ -479,7 +479,7 @@ impl Cache {
                 }
             }
         }
-        let sessions: Vec<SessionId> = e.rt.sessions.iter().copied().collect();
+        let sessions: Vec<SessionId> = e.rt.sessions.clone();
         for s in &sessions {
             self.sessions.remove(s);
         }

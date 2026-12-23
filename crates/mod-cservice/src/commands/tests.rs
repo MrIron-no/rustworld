@@ -9,7 +9,7 @@ async fn help_without_a_topic_is_help_help() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("help_help", "").await else {
         return;
     };
-    send(&mut m, &ctx, &net, ALICE, "help", 100);
+    send(&mut m, &ctx, &net, ALICE, "help", 100).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         [
@@ -26,7 +26,7 @@ async fn help_by_topic_in_any_case_and_set_options() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("help_topics", "").await else {
         return;
     };
-    send(&mut m, &ctx, &net, ALICE, "HELP showcommands", 100);
+    send(&mut m, &ctx, &net, ALICE, "HELP showcommands", 100).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         [
@@ -42,9 +42,9 @@ async fn help_by_topic_in_any_case_and_set_options() {
         .map(str::to_owned)
         .collect();
     assert!(!set_autotopic.is_empty());
-    send(&mut m, &ctx, &net, ALICE, "help autotopic", 100);
+    send(&mut m, &ctx, &net, ALICE, "help autotopic", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, set_autotopic);
-    send(&mut m, &ctx, &net, ALICE, "help   set    autotopic", 100);
+    send(&mut m, &ctx, &net, ALICE, "help   set    autotopic", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, set_autotopic);
 }
 
@@ -54,7 +54,7 @@ async fn help_on_an_unknown_topic() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("help_unknown", "").await else {
         return;
     };
-    send(&mut m, &ctx, &net, ALICE, "HELP NOSUCHTHING", 100);
+    send(&mut m, &ctx, &net, ALICE, "HELP NOSUCHTHING", 100).await;
     assert_eq!(
         notices_to(&log, ALICE).await,
         ["There is no help available for that topic."]
@@ -67,10 +67,10 @@ async fn help_on_an_unknown_topic() {
 #[tokio::test]
 async fn help_with_no_texts_and_the_points_of_landed_commands() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "HELP", 100);
+    send(&mut m, &ctx, &net, ALICE, "HELP", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, [NO_HELP]);
     assert_eq!(m.flood().client(ALICE).points, 4);
-    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100);
+    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, ["Ignore list is empty"]);
     assert_eq!(m.flood().client(ALICE).points, 7);
 }
@@ -90,11 +90,11 @@ async fn showcommands_level_zero_view() {
     ] {
         assert!(!LEVEL_0.contains(dropped), "{dropped}");
     }
-    send(&mut m, &ctx, &net, ALICE, "SHOWCOMMANDS", 100);
+    send(&mut m, &ctx, &net, ALICE, "SHOWCOMMANDS", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, [LEVEL_0]);
-    send(&mut m, &ctx, &net, ALICE, "showcommands #chan", 100);
+    send(&mut m, &ctx, &net, ALICE, "showcommands #chan", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, [LEVEL_0]);
-    send(&mut m, &ctx, &net, BOB, "SHOWCOMMANDS", 100);
+    send(&mut m, &ctx, &net, BOB, "SHOWCOMMANDS", 100).await;
     assert_eq!(notices_to(&log, BOB).await, [LEVEL_0, LEVEL_OPER]);
     assert_eq!(LEVEL_OPER, "\u{2}Level Oper\u{2}: ");
 }
@@ -105,7 +105,7 @@ async fn showignore_with_no_ignores() {
     let Some((mut m, ctx, log, net, _db)) = module_with_db("showignore_empty", "").await else {
         return;
     };
-    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100);
+    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100).await;
     assert_eq!(notices_to(&log, ALICE).await, ["Ignore list is empty"]);
 }
 
@@ -117,13 +117,13 @@ async fn showignore_lists_the_ignored_clients() {
     };
     // Alice floods at 100 and is ignored until 3700.
     for _ in 0..12 {
-        send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
     }
     // The notice to alice and the relay line (FLOOD_MESSAGES is 1).
     assert_eq!(sent(&log).await.len(), 2);
     // 3600 s left: 60 minutes, which GNUWorld shows as 0; at 1300, 2400 s: 40.
-    send(&mut m, &ctx, &net, BOB, "SHOWIGNORE", 100);
-    send(&mut m, &ctx, &net, BOB, "showignore", 1300);
+    send(&mut m, &ctx, &net, BOB, "SHOWIGNORE", 100).await;
+    send(&mut m, &ctx, &net, BOB, "showignore", 1300).await;
     assert_eq!(
         notices_to(&log, BOB).await,
         [
@@ -141,7 +141,7 @@ async fn showignore_lists_the_ignored_clients() {
 #[tokio::test]
 async fn motd_gets_no_answer() {
     let (mut m, ctx, log, net) = module("");
-    send(&mut m, &ctx, &net, ALICE, "MOTD", 100);
+    send(&mut m, &ctx, &net, ALICE, "MOTD", 100).await;
     assert!(notices_to(&log, ALICE).await.is_empty());
     assert_eq!(m.flood().client(ALICE).points, 3);
 }
@@ -186,4 +186,25 @@ async fn help_for_a_french_client() {
         &request(vec!["HELP", "showignore"])
     ));
     assert_eq!(notices_to(&log, ALICE).await, lines(&english));
+}
+
+/// A command from a logged-in client is answered in its user's language (`getResponse(theUser, …)` and
+/// `getHelpMessage(theUser, …)`, cservice.cc 2021-2101): alice bound to a user of language 2 (French) gets French help.
+#[tokio::test]
+async fn a_logged_in_client_is_answered_in_its_language() {
+    let Some((mut m, ctx, log, net, _db)) = module_with_db("help_language", "").await else {
+        return;
+    };
+    let user = crate::cache::records::User {
+        id: 7,
+        user_name: "alice".into(),
+        language_id: 2,
+        ..Default::default()
+    };
+    let row = crate::cache::Row::User(user);
+    m.cache.apply(&row.key(), Some(row));
+    assert!(m.cache.bind(ALICE, 7, 100));
+    send(&mut m, &ctx, &net, ALICE, "help", 100).await;
+    let first = notices_to(&log, ALICE).await.remove(0);
+    assert_eq!(first, "/msg X help <commande>");
 }

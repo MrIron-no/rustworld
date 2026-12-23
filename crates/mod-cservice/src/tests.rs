@@ -80,7 +80,7 @@ async fn a_client_that_quits_is_forgotten() {
     use crate::testkit::{ALICE, module, send};
     let (mut m, ctx, _log, net) = module("");
     for _ in 0..12 {
-        send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
     }
     assert!(m.flood().client(ALICE).ignored);
     let d = Delivery {

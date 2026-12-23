@@ -557,3 +557,24 @@ fn bindings_track_sessions() {
     assert!(c.user(1).unwrap().rt.sessions.is_empty());
     assert_eq!(c.unbind(SessionId(5)), None);
 }
+
+/// A user's sessions are kept in binding order, the oldest first (`networkClientList`, a vector `addAuthedClient`
+/// appends to, sqlUser.h 106, 218-219; GNUWorld's MAXLOGINS exception reads its front, cservice.cc 7190).
+#[test]
+fn the_oldest_session_is_first() {
+    let mut c = Cache::new();
+    put(&mut c, Row::User(user(2, "bob")));
+    for s in [7, 3, 9] {
+        assert!(c.bind(SessionId(s), 2, 100));
+    }
+    assert_eq!(
+        c.user(2).unwrap().rt.sessions,
+        [SessionId(7), SessionId(3), SessionId(9)]
+    );
+    c.unbind(SessionId(3));
+    assert!(c.bind(SessionId(3), 2, 100));
+    assert_eq!(
+        c.user(2).unwrap().rt.sessions,
+        [SessionId(7), SessionId(9), SessionId(3)]
+    );
+}
