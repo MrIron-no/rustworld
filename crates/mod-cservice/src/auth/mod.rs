@@ -236,44 +236,40 @@ impl Cservice {
         let wrong_password =
             by_password && !crate::auth::crypto::password_matches(&user.password, &password);
         // R37 (user decision 2026-12-24): a refusal that tells the account's state (suspended, CERTONLY, TOTP on, IP
-        // restricted) is given only to the right password; a wrong one is INVALID_PASS, with its text, counters and
-        // alert. GNUWorld tells the state first. The SASL kinds with no password (EXTERNAL, SCRAM) keep the reason.
-        let refuse = |result| {
-            if wrong_password {
-                fail(AuthResult::InvalidPass, found)
-            } else {
-                fail(result, found)
-            }
-        };
-        // 4 (7054-7057).
-        if user.has(user_flags::F_GLOBAL_SUSPEND) {
-            return refuse(AuthResult::SuspendedUser);
+        // restricted) is given only to the right credential. A wrong password is INVALID_PASS at once, with its text,
+        // counters and alert, before the IP restriction check (so no `last_used` is written and no query shows in the
+        // reply's time); every refusal of steps 4-9 would have been that for it. GNUWorld tells the state first. SASL
+        // EXTERNAL without the account's fingerprint is INVALID_FINGERPRINT likewise (step 5 before step 4). SCRAM,
+        // whose proof the caller checked, keeps the reasons (phase 11).
+        if wrong_password {
+            return fail(AuthResult::InvalidPass, found);
         }
         // 5 (7059-7077): the fingerprint.
         if sasl == Some(SaslMechanism::External) && !cert {
             return fail(AuthResult::InvalidFingerprint, found);
         }
+        // 4 (7054-7057).
+        if user.has(user_flags::F_GLOBAL_SUSPEND) {
+            return fail(AuthResult::SuspendedUser, found);
+        }
         // 6 (7079-7082).
         if user.has(user_flags::F_CERTONLY) && !cert {
-            return refuse(AuthResult::CertOnly);
+            return fail(AuthResult::CertOnly, found);
         }
         // 7 (7084-7115): where the TOTP token is.
         if need.is_some() && !totp {
-            return refuse(AuthResult::NoToken);
+            return fail(AuthResult::NoToken, found);
         }
         // 8 (7117-7125).
         let mut ipr_ts = 0;
         if self.need_ipr_check(Some(ctx), &user) {
             let check = self.check_ipr(ctx, &req.ip, &user, now_db).await;
             if !check.passed {
-                return refuse(AuthResult::FailedIpr);
+                return fail(AuthResult::FailedIpr, found);
             }
             ipr_ts = check.ipr_ts;
         }
-        // 9 (7127-7137): the password, the words before the token.
-        if wrong_password {
-            return fail(AuthResult::InvalidPass, found);
-        }
+        // 9 (7127-7137): the password, the words before the token, was checked above.
         // 9b (7138-7158): the SCRAM record, made when there is none.
         if by_password && user.scram_record.is_empty() {
             self.write_scram_record(ctx, net, req, &user, &password)

@@ -451,3 +451,11 @@ Untested: V33 (nothing ported).
 | V43 | STATUSCommand.cc 300-307 | With the network channel missing, an admin sees every logged-in user's nicks, anyone else none | R commands/status.rs `auth_lines` | commands::status::tests::auth_nicks_without_the_network_channel | same |
 
 Status tally (V40-V43; 4 rows): same 4. Phase 4 in all (V1-V43; 43 rows): same 39, new 1, deviation 2, later 1.
+
+### User decisions (2026-12-24, after the security review)
+
+- R37's wrong password is refused before step 4, so the IP restriction check never runs for it
+  (auth::tests::a_wrong_password_writes_no_ipr_last_used, auth::tests::r37_with_totp_on); SASL EXTERNAL without the
+  fingerprint is refused before step 4 (auth::tests::sasl_kinds_and_account_state, which also has SCRAM keep the
+  reasons). R22's row expiring at the database time is in force (auth::ipr::tests::a_row_expiring_now_is_in_force).
+  Rows L22-L25 and L32 as before.

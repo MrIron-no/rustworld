@@ -584,3 +584,114 @@ async fn a_wrong_password_reveals_no_account_state() {
     // MAX_FAILED_LOGINS is 20: the client's eight failures do not reach it.
     assert!(m.flood().auth(BOB).failed_logins < 20);
 }
+
+/// R37: a wrong password is refused before the IP restriction check, so a matching row's `last_used` is not written
+/// (cservice.cc 1653-1663 runs only for a right password); the right one writes it.
+#[tokio::test]
+async fn a_wrong_password_writes_no_ipr_last_used() {
+    let setup = passwords(
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry, last_used) \
+         SELECT id, 5, 1, 1, '192.0.2.1', 0, 0 FROM users WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, _log, net, db)) = module_started("auth_r37_ipr", "", &setup).await else {
+        return;
+    };
+    let used = async || -> i32 {
+        sqlx::query_scalar("SELECT last_used FROM ip_restrict")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    let (got, _) = login(&mut m, &ctx, &net, &request(&net, ALICE, "alice", "wrong")).await;
+    assert_eq!(got, AuthResult::InvalidPass);
+    assert_eq!(used().await, 0);
+    let (got, _) = login(
+        &mut m,
+        &ctx,
+        &net,
+        &request(&net, BOB, "alice", "alicepass"),
+    )
+    .await;
+    assert_eq!(got, AuthResult::Succeeded);
+    assert!(used().await > 0);
+}
+
+/// R37 with TOTP on (cservice.cc 7094-7114): a right two-word password and a token logs in; the same password
+/// without its token has its last word read as the token and the rest as the password, which is wrong: INVALID_PASS
+/// (as in GNUWorld, whose password check comes before the token's); a right one-word password without a token is
+/// `Missing TOTP token`.
+#[tokio::test]
+async fn r37_with_totp_on() {
+    let stored = crate::auth::crypto::password_with_salt("abcdefgh", "two words");
+    let setup = format!(
+        "UPDATE users SET password = '{stored}', flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' \
+         WHERE user_name = 'alice'; \
+         UPDATE users SET password = '{}', flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' \
+         WHERE user_name = 'bob';",
+        crate::auth::crypto::password_with_salt("ABCDEFGH", "bobpass")
+    );
+    let Some((mut m, ctx, _log, net, _db)) =
+        module_started("auth_r37_totp", "enable_totp = true", &setup).await
+    else {
+        return;
+    };
+    let token = crate::auth::crypto::hotp(
+        &crate::auth::crypto::base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap(),
+        (NOW / 30) as u64,
+        6,
+    )
+    .unwrap();
+    let mut try_login = async |user: &str, pass: &str| {
+        let req = request(&net, ALICE, user, pass);
+        login(&mut m, &ctx, &net, &req).await.0
+    };
+    assert_eq!(
+        try_login("alice", "two words").await,
+        AuthResult::InvalidPass
+    );
+    assert_eq!(try_login("bob", "bobpass").await, AuthResult::NoToken);
+    assert_eq!(try_login("bob", "nope").await, AuthResult::InvalidPass);
+    assert_eq!(
+        try_login("alice", &format!("two words {token}")).await,
+        AuthResult::Succeeded
+    );
+}
+
+/// The SASL kinds (R37, phase 11): EXTERNAL without the account's fingerprint is INVALID_FINGERPRINT before any
+/// refusal that tells the account's state (a suspended user here), and with it the reason; SCRAM-SHA-256, whose
+/// proof the caller checked, keeps the reasons.
+#[tokio::test]
+async fn sasl_kinds_and_account_state() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1 WHERE user_name = 'bob'; \
+         INSERT INTO users_fingerprints (user_id, fingerprint, added_ts, added_by) SELECT id, 'AB:CD', 0, 'test' FROM users WHERE user_name = 'bob';",
+    );
+    let Some((mut m, ctx, _log, net, _db)) = module_started("auth_r37_sasl", "", &setup).await
+    else {
+        return;
+    };
+    let sasl = |mech, fingerprint: &str| {
+        let mut req = request(&net, ALICE, "bob", "");
+        req.kind = AuthKind::Sasl(mech);
+        req.fingerprint = fingerprint.to_owned();
+        req
+    };
+    let mut result =
+        async |req: AuthRequest| m.authenticate(&ctx, &net, &req, NOW, NOW).await.result;
+    assert_eq!(
+        result(sasl(SaslMechanism::External, "")).await,
+        AuthResult::InvalidFingerprint
+    );
+    assert_eq!(
+        result(sasl(SaslMechanism::External, "EF:01")).await,
+        AuthResult::InvalidFingerprint
+    );
+    assert_eq!(
+        result(sasl(SaslMechanism::External, "AB:CD")).await,
+        AuthResult::SuspendedUser
+    );
+    assert_eq!(
+        result(sasl(SaslMechanism::ScramSha256, "")).await,
+        AuthResult::SuspendedUser
+    );
+}

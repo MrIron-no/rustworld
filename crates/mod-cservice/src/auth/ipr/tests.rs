@@ -329,3 +329,22 @@ async fn a_pass_is_for_one_user() {
     send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 200).await;
     assert_eq!(notices_to(&log, ALICE).await, [IPR_REFUSED]);
 }
+
+/// R22: a row whose `expiry` equals the database time is still in force (`expiry < currentTime()` skips, 1752-1753):
+/// an admin with only that row passes from its address at that time and is refused a second later.
+#[tokio::test]
+async fn a_row_expiring_now_is_in_force() {
+    let Some((m, ctx, _log, _net, _db)) = module_started(
+        "ipr_expiry_now",
+        "",
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, last_updated, last_used, expiry, description) \
+         VALUES (1, 40, 1, 1, '192.0.2.1', 1, 0, 1000, 'now');",
+    )
+    .await
+    else {
+        return;
+    };
+    let admin = m.cache().user_by_name("Admin").unwrap().record.clone();
+    assert!(m.check_ipr(&ctx, "192.0.2.1", &admin, 1000).await.passed);
+    assert!(!m.check_ipr(&ctx, "192.0.2.1", &admin, 1001).await.passed);
+}
