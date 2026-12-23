@@ -150,6 +150,31 @@ pub(crate) async fn send(
         .await;
 }
 
+/// The local and database time of [`ask`].
+pub(crate) const ASK_NOW: i64 = 1_700_000_000;
+
+/// Sends `text` from `from` to `X@<server>` at local and database time [`ASK_NOW`], with the sender's flood points
+/// cleared first so that a test may ask any number of commands at the same time.
+pub(crate) async fn ask(m: &mut Cservice, ctx: &Ctx, net: &State, from: SessionId, text: &str) {
+    m.flood.forget(from);
+    m.on_message(ctx, net, &privmsg(from, text, true), ASK_NOW, ASK_NOW)
+        .await;
+}
+
+/// The texts of the notices to `to` from [`ask`]ing `text`.
+pub(crate) async fn answer(
+    m: &mut Cservice,
+    ctx: &Ctx,
+    log: &HostLog,
+    net: &State,
+    from: SessionId,
+    text: &str,
+) -> Vec<String> {
+    let _ = log.take().await;
+    ask(m, ctx, net, from, text).await;
+    notices_to(log, from).await
+}
+
 /// A notice sent: from the pseudo-user to a client, or from the server to a channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Sent {

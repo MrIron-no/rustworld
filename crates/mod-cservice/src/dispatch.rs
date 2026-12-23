@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{account, force, info, login};
+use crate::commands::{access, account, force, info, login, verify};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -137,15 +137,16 @@ pub static COMMANDS: &[CommandInfo] = &[
         3,
         async_handler!(login::login),
     ),
-    c(
+    landed(
         "ACCESS",
         "[channel] [username] [-min n] [-max n] [-op] [-voice] [-none] [-modif]",
         5,
         4,
+        async_handler!(access::access),
     ),
     c("CHANINFO", "<#channel>", 3, 4),
-    c("ISREG", "<#channel>", 4, 4),
-    c("VERIFY", "<nick>", 3, 4),
+    landed("ISREG", "<#channel>", 4, 4, async_handler!(verify::isreg)),
+    landed("VERIFY", "<nick>", 3, 4, async_handler!(verify::verify)),
     landed("HELP", "[command]", 4, 1, async_handler!(info::help)),
     landed("SHOWIGNORE", "", 3, 1, async_handler!(info::showignore)),
     c("SUPPORT", "#channel <YES|NO>", 15, 12),

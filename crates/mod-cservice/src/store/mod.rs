@@ -6,6 +6,7 @@
 
 pub mod logs;
 pub mod notify;
+pub mod reads;
 pub mod schema;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

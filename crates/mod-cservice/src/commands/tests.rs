@@ -199,3 +199,111 @@ async fn a_logged_in_client_is_answered_in_its_language() {
     let first = notices_to(&log, ALICE).await.remove(0);
     assert_eq!(first, "/msg X help <commande>");
 }
+
+/// SHOWCOMMANDS per channel (SHOWCOMMANDSCommand.cc 84-143) at each level that changes the view, as user `v` with
+/// a level on #cs-a: GNUWorld's lines from the highest down (the `+` on 450 from 500, on 50 from 200, on 1 from 200
+/// or for an admin or an IRC operator; PANIC at exactly 42), the admin line from admin level 1, then the level-0
+/// line (without MOTD, D19) and the operators' line.
+#[tokio::test]
+async fn showcommands_per_level() {
+    use crate::testkit::{ADMIN_IPR, CAROL, answer, module_started, user_id};
+    let setup = format!(
+        "{ADMIN_IPR} INSERT INTO users (user_name, password, language_id, last_updated) VALUES ('v', '', 1, 0); \
+         INSERT INTO levels (channel_id, user_id, access, added, last_modif, last_updated) \
+         SELECT c.id, u.id, 0, 0, 0, 0 FROM channels c, users u WHERE c.name IN ('#cs-a', '*') AND u.user_name = 'v'; \
+         INSERT INTO ip_restrict (user_id, added, added_by, type, value, last_updated, last_used, expiry, description) \
+         SELECT id, 1, 1, 1, '0.0.0.0/0', 1, 0, 0, 'test' FROM users WHERE user_name = 'v';"
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("showcommands_levels", "", &setup).await
+    else {
+        return;
+    };
+    let v = user_id(&m, "v");
+    assert!(m.cache.bind(CAROL, v, 1));
+    let chan = m.cache.channel_by_name("#cs-a").unwrap().record.id;
+    let star = m.cache.channel_by_name("*").unwrap().record.id;
+    let b = |s: &str| s.replace('|', "\u{2}");
+    let l1000 = b("|Level 1000|: anything");
+    let l900 = b("|Level  900|: shutdown rehash");
+    let l800 = b("|Level  800|: say servnotice");
+    let l750 = b("|Level  750|: register purge removeall");
+    let l600 = b("|Level  600|: remignore addcomment scanhost scanuname scanemail");
+    let l500 = b("|Level  500|: part");
+    let l450 = |p: &str| b(&format!("|Level  450|: join set{p}*"));
+    let l400 = b("|Level  400|: adduser clearmode* modinfo+ remuser");
+    let l100 = b("|Level  100|: op deop mode invite suspend unsuspend");
+    let l75 = b("|Level   75|: ban* unban*");
+    let l50 = |p: &str| b(&format!("|Level   50|: kick{p} topic"));
+    let l42 = b("|Level   42|: PANIC");
+    let l25 = b("|Level   25|: voice devoice");
+    let l1 = |p: &str| b(&format!("|Level    1|: banlist status{p}"));
+    let top = |from: usize| -> Vec<String> {
+        let all = [
+            l1000.clone(),
+            l900.clone(),
+            l800.clone(),
+            l750.clone(),
+            l600.clone(),
+            l500.clone(),
+            l450("+"),
+            l400.clone(),
+            l100.clone(),
+            l75.clone(),
+            l50("+"),
+            l25.clone(),
+            l1("+"),
+        ];
+        all[from..].to_vec()
+    };
+    let cases: Vec<(i32, Vec<String>)> = vec![
+        (0, vec![]),
+        (1, vec![l1("")]),
+        (25, vec![l25.clone(), l1("")]),
+        (42, vec![l42.clone(), l25.clone(), l1("")]),
+        (50, vec![l50(""), l25.clone(), l1("")]),
+        (75, vec![l75.clone(), l50(""), l25.clone(), l1("")]),
+        (
+            100,
+            vec![l100.clone(), l75.clone(), l50(""), l25.clone(), l1("")],
+        ),
+        (200, top(8)),
+        (400, top(7)),
+        (450, [vec![l450("")], top(7)].concat()),
+        (500, top(5)),
+        (600, top(4)),
+        (750, top(3)),
+        (800, top(2)),
+        (900, top(1)),
+        (1000, top(0)),
+    ];
+    for (level, mut want) in cases {
+        m.cache.level_mut(v, chan).unwrap().record.access = level;
+        want.push(LEVEL_0.to_owned());
+        assert_eq!(
+            answer(&mut m, &ctx, &log, &net, CAROL, "SHOWCOMMANDS #cs-a").await,
+            want,
+            "level {level}"
+        );
+    }
+    m.cache.level_mut(v, chan).unwrap().record.access = 1;
+    m.cache.level_mut(v, star).unwrap().record.access = 1;
+    assert_eq!(
+        answer(&mut m, &ctx, &log, &net, CAROL, "SHOWCOMMANDS #cs-a").await,
+        [
+            l1("+"),
+            b("|Level    *|: force unforce stats"),
+            LEVEL_0.to_owned()
+        ]
+    );
+    assert_eq!(
+        answer(&mut m, &ctx, &log, &net, CAROL, "SHOWCOMMANDS #nope").await,
+        ["The channel #nope doesn't appear to be registered"]
+    );
+    // An IRC operator gets the `+` on the level-1 line and the operators' line.
+    m.cache.level_mut(v, star).unwrap().record.access = 0;
+    assert!(m.cache.bind(BOB, v, 1));
+    assert_eq!(
+        answer(&mut m, &ctx, &log, &net, BOB, "SHOWCOMMANDS #cs-a").await,
+        [l1("+"), LEVEL_0.to_owned(), LEVEL_OPER.to_owned()]
+    );
+}
