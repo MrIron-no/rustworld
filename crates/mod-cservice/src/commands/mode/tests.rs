@@ -18,14 +18,40 @@ fn parsed(line: &str, key: Option<&str>) -> Parsed {
     parse_modes(words[0], &words[1..], key, UPLINK_PROTOCOL)
 }
 
-/// The change [`parse_modes`] gives: the modes, the arguments as GNUWorld writes them, the bans, the op/voice hint.
+/// The change [`parse_modes`] gives: the modes, the arguments as GNUWorld writes them (`argString`), the bans, the
+/// op/voice hint.
 fn change(modes: &str, args: &str, bans: &str, wrong_mode: bool) -> Parsed {
     Parsed::Change(ModeChange {
         modes: modes.into(),
-        args: args.into(),
+        args: args.split_whitespace().map(str::to_owned).collect(),
+        limit: !args.is_empty() && !args.ends_with(' '),
         bans: bans.into(),
         wrong_mode,
     })
+}
+
+/// B4 (audit, security L1): the arguments go to the act as they were read, never split again; a ban mask with a
+/// tab is dropped as an invalid mask, a key with one is the usage; `argString` is GNUWorld's.
+#[test]
+fn an_argument_with_a_tab() {
+    assert_eq!(
+        parse_modes("+bi", &["*!*@a\tb"], None, UPLINK_PROTOCOL),
+        change("+i", "", "", false)
+    );
+    assert_eq!(
+        parse_modes("+k", &["a\tb"], None, UPLINK_PROTOCOL),
+        Parsed::Usage
+    );
+    assert_eq!(
+        parse_modes("+k", &["a\u{a0}b"], None, UPLINK_PROTOCOL),
+        Parsed::Usage
+    );
+    let Parsed::Change(c) = parse_modes("+bkl", &["*!*@a", "key", "5"], None, UPLINK_PROTOCOL)
+    else {
+        panic!("a change");
+    };
+    assert_eq!(c.args, ["*!*@a", "key", "5"]);
+    assert_eq!(c.arg_string(), "*!*@a key 5");
 }
 
 /// MODECommand.cc 109-260: `o` and `v` are refused (the hint) without taking an argument, a lone sign is the usage; `i p r s m n t c C D` are
@@ -141,6 +167,11 @@ async fn mode_refusals_in_order() {
     );
     assert_eq!(
         run(&mut m, &ctx, &log, &net, ALICE, "MODE #cs-a +o").await,
+        (true, vec![usage.clone()])
+    );
+    // B4: a key with a tab (the line is split on spaces only) is the usage, nothing sent.
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ALICE, "MODE #cs-a +k a\tb").await,
         (true, vec![usage.clone()])
     );
     m.cache.unbind(ALICE);

@@ -9,8 +9,8 @@ use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
 
 use crate::Cservice;
+use crate::channel::net_channel;
 use crate::channel::responses::{CANT_INVITE_BANNED, default_of};
-use crate::channel::{act, net_channel};
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::op::I_AM_NOT_ON_CHAN;
 use crate::dispatch::Request;
@@ -85,17 +85,17 @@ pub async fn invite(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
             m.notice(ctx, req.from, &fill(&text, &[Arg::Str(&chan_name)]));
             continue;
         }
-        invite_to(ctx, net, &chan_name, req.from);
+        invite_to(m, ctx, net, &chan_name, req.from);
     }
     true
 }
 
 /// `Invite(theClient, name)` (src/client.cc 784-807): X's invite of `target` to network channel `name`, if it exists.
-pub(crate) fn invite_to(ctx: &Ctx, net: &State, name: &str, target: SessionId) {
+pub(crate) fn invite_to(m: &Cservice, ctx: &Ctx, net: &State, name: &str, target: SessionId) {
     let (Some(me), Some(chan)) = (ctx.my_pseudo(), net_channel(net, name)) else {
         return;
     };
-    act(
+    m.act(
         ctx,
         Action::Invite {
             source: Source::PseudoAct(me),

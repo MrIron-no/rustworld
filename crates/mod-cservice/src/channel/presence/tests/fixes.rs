@@ -270,3 +270,41 @@ async fn the_idle_part_clears_autojoin_in_the_row() {
         channel_flags::F_NOOP
     );
 }
+
+/// B3 (audit, security M2): channel acts refused while one event is handled are logged once, as a count with the
+/// last reason, not a line per act.
+#[tokio::test]
+async fn refused_acts_are_logged_once() {
+    let setup = format!("UPDATE channels SET flags = {AUTOJOIN} WHERE name IN ('#cs-a', '#cs-b')");
+    let Some((mut m, _ctx, _log, net, _db)) = started("refusals", &setup, users().build()).await
+    else {
+        return;
+    };
+    // A host that granted nothing: every channel act is refused at submit.
+    let (bare, _bare_log) = Ctx::new_for_test_answering(
+        "cservice",
+        BTreeSet::new(),
+        Some(ME),
+        Arc::clone(&net),
+        |_: &Action| Outcome::Confirmed,
+    );
+    let _ = crate::testkit::logged();
+    m.burst_channels(&bare, &net, NOW);
+    m.log_refusals(&bare);
+    let refused: Vec<String> = crate::testkit::logged()
+        .into_iter()
+        .map(|(_, text)| text)
+        .filter(|t| t.contains("refused"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].starts_with("3 channel act(s) refused, the last: "),
+        "{refused:?}"
+    );
+    m.log_refusals(&bare);
+    assert!(
+        crate::testkit::logged()
+            .iter()
+            .all(|(_, t)| !t.contains("refused"))
+    );
+}

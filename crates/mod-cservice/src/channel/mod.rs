@@ -158,14 +158,48 @@ pub fn net_channel<'a>(net: &'a State, name: &str) -> Option<&'a NetChannel> {
     net.channels.get(&casefold(name))
 }
 
-/// Submits `action`; a refusal is logged (GNUWorld's sends do not fail).
-pub(crate) fn act(ctx: &Ctx, action: Action) {
-    if let Err(e) = ctx.submit(action) {
-        ctx.log_event(
-            Level::WARN,
-            None,
-            &format!("a channel act was refused: {e}"),
-        );
+/// The channel acts refused while one event is handled: how many, and the last reason ([`Cservice::act`]).
+#[derive(Debug, Default)]
+pub(crate) struct Refusals(std::sync::Mutex<(u64, String)>);
+
+impl Refusals {
+    /// Counts a refusal for `why`.
+    pub(crate) fn note(&self, why: String) {
+        if let Ok(mut r) = self.0.lock() {
+            r.0 += 1;
+            r.1 = why;
+        }
+    }
+
+    /// The count and the last reason since the last call, and the count reset.
+    pub(crate) fn take(&self) -> (u64, String) {
+        self.0
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default()
+    }
+}
+
+impl Cservice {
+    /// Submits `action`; a refusal is counted, and the count logged once when the event has been handled
+    /// ([`Cservice::log_refusals`]): GNUWorld's sends do not fail, and a pass over many channels (the burst, the
+    /// sweep, the reops) must not log a line per act when the host's queue is full.
+    pub(crate) fn act(&self, ctx: &Ctx, action: Action) {
+        if let Err(e) = ctx.submit(action) {
+            self.refusals.note(e.to_string());
+        }
+    }
+
+    /// Logs the channel acts refused since the last call, once, as a count with the last reason.
+    pub(crate) fn log_refusals(&self, ctx: &Ctx) {
+        let (n, why) = self.refusals.take();
+        if n > 0 {
+            ctx.log_event(
+                Level::WARN,
+                None,
+                &format!("{n} channel act(s) refused, the last: {why}"),
+            );
+        }
     }
 }
 
@@ -252,7 +286,7 @@ impl Cservice {
             .iter()
             .filter_map(|s| net.users.get(s).map(|u| u.nick.clone()))
             .collect();
-        act(
+        self.act(
             ctx,
             Action::Mode {
                 source: Source::PseudoAct(me),
@@ -278,7 +312,7 @@ impl Cservice {
         let Some(me) = ctx.my_pseudo() else {
             return;
         };
-        act(
+        self.act(
             ctx,
             Action::BurstJoin {
                 session: me,
@@ -299,7 +333,7 @@ impl Cservice {
     pub fn leave_purged_channel(&mut self, ctx: &Ctx, net: &State, name: &str, in_chan: bool) {
         let channel = net_channel(net, name).map(|c| c.name.clone());
         if let Some(channel) = &channel {
-            act(
+            self.act(
                 ctx,
                 Action::Mode {
                     source: Source::Server,
@@ -316,7 +350,7 @@ impl Cservice {
         let Some(me) = ctx.my_pseudo() else {
             return;
         };
-        act(
+        self.act(
             ctx,
             Action::Part {
                 session: me,
@@ -338,7 +372,7 @@ impl Cservice {
         let Some(me) = ctx.my_pseudo() else {
             return;
         };
-        act(
+        self.act(
             ctx,
             Action::Part {
                 session: me,

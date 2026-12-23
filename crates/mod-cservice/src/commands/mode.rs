@@ -16,7 +16,7 @@ use rustworld_mesh::{Action, ChannelModes, Outcome, Source, State};
 use tracing::Level;
 
 use crate::Cservice;
-use crate::channel::{act, net_channel};
+use crate::channel::net_channel;
 use crate::commands::op::{EmptyName, channel_preamble, notice_channel_ops};
 use crate::dispatch::Request;
 use crate::store::texts::{Arg, fill};
@@ -69,21 +69,45 @@ pub enum Parsed {
 pub struct ModeChange {
     /// The letters and signs (`modeString`).
     pub modes: String,
-    /// The arguments as GNUWorld writes them (`argString`): each followed by a space, the limit last without one.
-    pub args: String,
+    /// The arguments in order, the limit last when there is one; sent as they are, never split again.
+    pub args: Vec<String>,
+    /// Whether the last of [`Self::args`] is `+l`'s limit.
+    pub limit: bool,
     /// The ban masks, joined by `, ` (`banString`).
     pub bans: String,
     /// Whether `o` or `v` was asked for (`wrongMode`).
     pub wrong_mode: bool,
 }
 
+impl ModeChange {
+    /// The arguments as GNUWorld writes them (`argString`, for OPLOG): each followed by a space, the limit last
+    /// without one.
+    pub fn arg_string(&self) -> String {
+        let mut out = String::new();
+        let last = self.args.len().saturating_sub(1);
+        for (i, a) in self.args.iter().enumerate() {
+            out.push_str(a);
+            if !(self.limit && i == last) {
+                out.push(' ');
+            }
+        }
+        out
+    }
+}
+
+/// Whether `arg` holds a control character or whitespace (a tab, a non-breaking space): a word of the line, split on
+/// spaces only, may hold one. GNUWorld has no rule for it; ircu would cut a key there.
+fn unsafe_arg(arg: &str) -> bool {
+    arg.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// MODE's letters `letters` with their arguments `args` (MODECommand.cc 89-286) on a channel whose key is `key`, at
 /// uplink protocol `protocol`, in order:
 /// - `o` and `v` set the hint and take no argument;
-/// - `b` needs an argument (else the usage); a mask that is not `nick!user@host` is dropped and its argument left
-///   for the next letter;
-/// - `k` needs an argument (else the usage). `+k` on a keyed channel is dropped with its argument, a key over 23
-///   bytes refused; `-k` on a channel without a key is dropped with its argument, one that is not the key refused;
+/// - `b` needs an argument (else the usage); a mask that is not `nick!user@host`, or that holds a control character
+///   or whitespace, is dropped and its argument left for the next letter;
+/// - `k` needs an argument (else the usage). `+k` on a keyed channel is dropped with its argument, a key with a
+///   control character or whitespace is the usage, a key over 23 bytes refused; `-k` on a channel without a key is dropped with its argument, one that is not the key refused;
 /// - `-l` takes no argument; `+l` needs a number (else the usage), the last one given goes at the end, and only when
 ///   the line ends on `+`;
 /// - `i p r s m n t c C D` are kept, and `u` and `M` from protocol 11; any other letter is dropped;
@@ -93,7 +117,7 @@ pub struct ModeChange {
 pub fn parse_modes(letters: &str, args: &[&str], key: Option<&str>, protocol: u32) -> Parsed {
     let mut next = 0;
     let mut modes = String::new();
-    let mut arg_string = String::new();
+    let mut out_args: Vec<String> = Vec::new();
     let mut bans = String::new();
     let mut wrong_mode = false;
     let mut plus = true;
@@ -105,12 +129,11 @@ pub fn parse_modes(letters: &str, args: &[&str], key: Option<&str>, protocol: u3
                 let Some(mask) = args.get(next) else {
                     return Parsed::Usage;
                 };
-                if !valid_user_mask(mask) {
+                if !valid_user_mask(mask) || unsafe_arg(mask) {
                     continue;
                 }
                 modes.push(c);
-                arg_string.push_str(mask);
-                arg_string.push(' ');
+                out_args.push((*mask).to_owned());
                 if !bans.is_empty() {
                     bans.push_str(", ");
                 }
@@ -126,6 +149,9 @@ pub fn parse_modes(letters: &str, args: &[&str], key: Option<&str>, protocol: u3
                         next += 1;
                         continue;
                     }
+                    if unsafe_arg(given) {
+                        return Parsed::Usage;
+                    }
                     if given.len() > MAX_KEY_LENGTH {
                         return Parsed::KeyTooLong;
                     }
@@ -139,8 +165,7 @@ pub fn parse_modes(letters: &str, args: &[&str], key: Option<&str>, protocol: u3
                     }
                 }
                 modes.push(c);
-                arg_string.push_str(given);
-                arg_string.push(' ');
+                out_args.push((*given).to_owned());
                 next += 1;
             }
             'l' if !plus => modes.push(c),
@@ -167,13 +192,15 @@ pub fn parse_modes(letters: &str, args: &[&str], key: Option<&str>, protocol: u3
     if modes.len() <= 1 && limit.is_none() {
         return Parsed::Usage;
     }
-    if let Some(n) = limit.filter(|_| plus) {
+    let with_limit = limit.filter(|_| plus);
+    if let Some(n) = with_limit {
         modes.push('l');
-        arg_string.push_str(n);
+        out_args.push(n.to_owned());
     }
     Parsed::Change(ModeChange {
         modes,
-        args: arg_string,
+        args: out_args,
+        limit: with_limit.is_some(),
         bans,
         wrong_mode,
     })
@@ -227,13 +254,14 @@ pub async fn mode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
             source: Source::PseudoAct(me),
             channel: p.net_name.clone(),
             modes: change.modes.clone(),
-            args: change.args.split_whitespace().map(str::to_owned).collect(),
+            args: change.args.clone(),
         };
+        // The network may refuse a letter or the whole change (a user's input): the reply shows the result.
         if let Outcome::Refused(why) = ctx.submit_wait(action, Some(MODE_TIMEOUT)).await {
             ctx.log_event(
-                Level::WARN,
+                Level::DEBUG,
                 None,
-                &format!("a channel act was refused: {why}"),
+                &format!("MODE {} {}: refused: {why}", p.net_name, change.modes),
             );
         }
     }
@@ -260,9 +288,9 @@ pub async fn mode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
             sender_nick(net, req),
             p.user.user_name,
             change.modes,
-            change.args
+            change.arg_string()
         );
-        notice_channel_ops(ctx, &p.net_name, text);
+        notice_channel_ops(m, ctx, &p.net_name, text);
     }
     if change.wrong_mode {
         let text = m.texts().response(
@@ -286,7 +314,7 @@ pub async fn clearmode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
         return false;
     };
     if let Some(me) = ctx.my_pseudo() {
-        act(
+        m.act(
             ctx,
             Action::ClearMode {
                 source: Source::PseudoAct(me),
@@ -307,7 +335,7 @@ pub async fn clearmode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
             sender_nick(net, req),
             p.user.user_name
         );
-        notice_channel_ops(ctx, &p.net_name, text);
+        notice_channel_ops(m, ctx, &p.net_name, text);
     }
     true
 }

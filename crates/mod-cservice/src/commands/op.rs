@@ -16,7 +16,7 @@ use crate::Cservice;
 use crate::cache::records::{Channel, User, channel_flags, user_flags};
 use crate::channel::presence::BAN_NO_OP_LEVEL;
 use crate::channel::responses::{ISNT_ALLOWED_OPPED, USER_SUSPENDED, default_of};
-use crate::channel::{LEVEL_OP, act, net_channel};
+use crate::channel::{LEVEL_OP, net_channel};
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::verify::DONT_SEE_THEM;
 use crate::dispatch::Request;
@@ -295,7 +295,7 @@ fn members(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, kind: Ki
     let (letter, set) = kind.change();
     m.change_members(ctx, net, &p.net_name, letter, set, &kept);
     if p.chan.has(channel_flags::F_OPLOG) {
-        oplog(ctx, net, &p, &own_nick, kind, &kept);
+        oplog(m, ctx, net, &p, &own_nick, kind, &kept);
     }
     true
 }
@@ -435,7 +435,15 @@ fn op_target(
 
 /// The OPLOG line (`NoticeChannelOps`, src/client.cc 384-405): `<nick> (<user>) opped: <nick>, <nick>` (or deopped,
 /// voiced, devoiced) as a `WALLCHOPS` from X to the channel; not counted in the output flood.
-fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept: &[SessionId]) {
+fn oplog(
+    m: &Cservice,
+    ctx: &Ctx,
+    net: &State,
+    p: &Preamble,
+    own_nick: &str,
+    kind: Kind,
+    kept: &[SessionId],
+) {
     let nicks: Vec<&str> = kept
         .iter()
         .filter_map(|s| net.users.get(s).map(|u| u.nick.as_str()))
@@ -446,16 +454,16 @@ fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept:
         kind.verb(),
         nicks.join(", ")
     );
-    notice_channel_ops(ctx, &p.net_name, text);
+    notice_channel_ops(m, ctx, &p.net_name, text);
 }
 
 /// `NoticeChannelOps(channel, text)` (src/client.cc 384-405), the channel commands' OPLOG line: `text` as a
 /// `WALLCHOPS` from X to network channel `channel`; not counted in the output flood.
-pub(crate) fn notice_channel_ops(ctx: &Ctx, channel: &str, text: String) {
+pub(crate) fn notice_channel_ops(m: &Cservice, ctx: &Ctx, channel: &str, text: String) {
     let Some(me) = ctx.my_pseudo() else {
         return;
     };
-    act(
+    m.act(
         ctx,
         Action::Message {
             source: Source::Pseudo(me),

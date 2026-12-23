@@ -351,7 +351,7 @@ impl Cservice {
                         self.notice_response(ctx, session, CANT_INVITE_BANNED, &args);
                         continue;
                     }
-                    invite_to(ctx, net, &name, session);
+                    invite_to(self, ctx, net, &name, session);
                 }
                 continue;
             };

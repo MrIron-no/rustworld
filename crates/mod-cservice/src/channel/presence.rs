@@ -32,7 +32,7 @@ use rustworld_mesh::{Action, SessionId, Source, State};
 use rustworld_util::irc::casefold;
 use tracing::Level;
 
-use super::{AutoMode, LEVEL_OP, act, auto_mode, net_channel, responses, split_modes, strip_modes};
+use super::{AutoMode, LEVEL_OP, auto_mode, net_channel, responses, split_modes, strip_modes};
 use crate::Cservice;
 use crate::access::ADMIN_CHANNEL;
 use crate::cache::records::{channel_flags, user_flags};
@@ -131,12 +131,13 @@ impl Cservice {
             }
             let name = c.record.name.clone();
             if !c.record.has(channel_flags::F_AUTOJOIN) {
+                let in_chan = c.rt.in_chan;
                 if let Some(n) = netchan {
-                    act(ctx, plus_r(&n.name));
+                    self.act(ctx, plus_r(&n.name));
                     // T18: after a hot upgrade X may still be on a channel this load does not hold it in (one it
                     // joined by JOIN); a restart would not have joined it, so X leaves it.
-                    if let Some(me) = me.filter(|me| !c.rt.in_chan && n.members.contains_key(me)) {
-                        act(
+                    if let Some(me) = me.filter(|me| !in_chan && n.members.contains_key(me)) {
+                        self.act(
                             ctx,
                             Action::Part {
                                 session: me,
@@ -166,7 +167,7 @@ impl Cservice {
                 continue;
             }
             let (modes, args) = split_modes(&modes);
-            act(
+            self.act(
                 ctx,
                 Action::BurstJoin {
                     session: me,
@@ -227,7 +228,7 @@ impl Cservice {
             return;
         };
         if !netchan.modes.registered {
-            act(ctx, plus_r(&netchan.name));
+            self.act(ctx, plus_r(&netchan.name));
         }
         let Some(record) = self
             .cache

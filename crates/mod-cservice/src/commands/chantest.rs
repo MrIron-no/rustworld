@@ -75,7 +75,8 @@ pub(crate) async fn started(
     .await
 }
 
-/// `text` from `from` on `net`: whether it succeeded (counted by `totalCommands`) and the acts it sent.
+/// `text` from `from` on `net`: whether it succeeded (counted by `totalCommands`) and the acts it sent, those of
+/// paced batches (KICK's) after the others.
 pub(crate) async fn run(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -87,7 +88,9 @@ pub(crate) async fn run(
     let _ = log.take().await;
     let before = m.total_commands;
     ask(m, ctx, net, from, text).await;
-    (m.total_commands > before, log.take().await.0)
+    let (mut acts, paced) = log.take().await;
+    acts.extend(paced.into_iter().flat_map(|p| p.actions));
+    (m.total_commands > before, acts)
 }
 
 /// A notice from X to `to`.

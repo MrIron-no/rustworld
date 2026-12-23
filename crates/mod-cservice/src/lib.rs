@@ -187,6 +187,8 @@ pub struct Cservice {
     own_join: Option<(String, Option<rustworld_core::StateSeq>)>,
     /// The reop timer (`connection_check_frequency`), once armed.
     reop_timer: Option<u64>,
+    /// The channel acts refused while the current event is handled (logged once at its end).
+    refusals: crate::channel::Refusals,
 }
 
 impl Cservice {
@@ -211,6 +213,7 @@ impl Cservice {
             bursted: false,
             own_join: None,
             reop_timer: None,
+            refusals: crate::channel::Refusals::default(),
         }
     }
 
@@ -471,6 +474,7 @@ impl Module for Cservice {
                 }
                 _ => {}
             }
+            self.log_refusals(ctx);
             Ok(())
         })
     }

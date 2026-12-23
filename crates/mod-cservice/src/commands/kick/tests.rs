@@ -226,3 +226,32 @@ async fn kick_masks() {
         )
     );
 }
+
+/// B3 (audit, security M2): the kicks go as one paced batch, each member once however many targets name it.
+#[tokio::test]
+async fn kicks_are_one_paced_batch() {
+    let Some((mut m, ctx, log, net, _id, _db)) = started("kick_paced", "").await else {
+        return;
+    };
+    let _ = log.take().await;
+    crate::testkit::ask(
+        &mut m,
+        &ctx,
+        &net,
+        ALICE,
+        "KICK #cs-a *!*@*.example,carol,*!ca@*,bob",
+    )
+    .await;
+    let (plain, paced) = log.take().await;
+    assert_eq!(plain, []);
+    assert_eq!(paced.len(), 1);
+    assert_eq!(paced[0].per_interval, super::KICK_BURST);
+    assert_eq!(paced[0].interval, super::KICK_INTERVAL);
+    assert_eq!(
+        paced[0].actions,
+        [
+            kicked(BOB, "(alice) No reason supplied"),
+            kicked(CAROL, "(alice) No reason supplied"),
+        ]
+    );
+}

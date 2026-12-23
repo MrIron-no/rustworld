@@ -2,7 +2,11 @@
 //!
 //! `KICK <#channel> <nicks | *!*@*.host> [reason]` runs the channel preamble (50), then reads the third word's
 //! comma-separated targets in turn ([`kick`]). The members found are kicked by X, each once, with
-//! `(<user>) <reason>`, or `(<user>) No reason supplied`.
+//! `(<user>) <reason>`, or `(<user>) No reason supplied`, as one paced batch ([`KICK_BURST`] per [`KICK_INTERVAL`]); a
+//! batch the host refuses is logged once.
+//!
+//! A member's real host is matched as well as the one shown, as GNUWorld's KICK does (KICKCommand.cc 116-117): an
+//! op can kick a `+x` member by a mask of its real host, and learn from who left whether it matched (parity).
 //!
 //! GNUWorld's take-over protection (KICKCommand.cc 146-170) lands with NOTAKE in phase 9 and is inert until then: the
 //! kick goes ahead where GNUWorld would stop. GNUWorld stops, after each target, when all of these hold: the sender's
@@ -10,12 +14,16 @@
 //! as one); and every member of the channel, less the sender and the channel services each mask matched (counted
 //! again for each mask that matches them), is to be kicked, there being more than one.
 
-use rustworld_core::Ctx;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use rustworld_core::{Ctx, MIN_PACED_INTERVAL};
 use rustworld_mesh::{Action, SessionId, Source, State};
 use rustworld_util::irc::casefold;
+use tracing::Level;
 
 use crate::Cservice;
-use crate::channel::{act, net_channel};
+use crate::channel::net_channel;
 use crate::commands::common::{nick_user_host, real_nick_user_host};
 use crate::commands::op::{CANT_FIND_ON_CHAN, EmptyName, WOULDNT_APPRECIATE, channel_preamble};
 use crate::commands::verify::DONT_SEE_THEM;
@@ -31,6 +39,11 @@ pub const LEVEL_MASSKICK: i32 = 200;
 pub const NO_MATCH: i32 = 34;
 /// KICK's reason when none is given (KICKCommand.cc 207).
 pub const NO_REASON: &str = "No reason supplied";
+/// How many kicks the host sends per [`KICK_INTERVAL`]: a mask over a large channel is paced, where GNUWorld sends
+/// every kick at once.
+pub const KICK_BURST: u32 = 50;
+/// The pause between two bursts of kicks.
+pub const KICK_INTERVAL: Duration = MIN_PACED_INTERVAL;
 
 /// KICK `<#channel> <nicks | *!*@*.host> [reason]`. Each target of the third word (split on commas, empty pieces
 /// dropped), in order:
@@ -40,7 +53,7 @@ pub const NO_REASON: &str = "No reason supplied";
 /// - else a nick: not on the network (5, as typed), not on the channel (6), a channel service (66).
 ///
 /// Each refusal ends the command (false) with nothing kicked. Nobody taken is no match (34, false). The members are
-/// taken in the channel's order (by session, where GNUWorld goes by numeric) and kicked once each.
+/// taken in the channel's order (by session, where GNUWorld goes by numeric) and kicked once each, paced.
 pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
     if req.words.len() < 3 {
         m.notice(ctx, req.from, &req.command.usage());
@@ -61,7 +74,9 @@ pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
     let Some(chan) = net_channel(net, &p.net_name) else {
         return false;
     };
+    // Each member once, in the order found (T24); the set keeps a mask over a large channel linear.
     let mut to_boot: Vec<SessionId> = Vec::new();
+    let mut seen: BTreeSet<SessionId> = BTreeSet::new();
     for target in req.words[2].split(',').filter(|s| !s.is_empty()) {
         if valid_user_mask(target) && p.level >= LEVEL_MASSKICK {
             if !valid_cidr_length(target) {
@@ -80,6 +95,7 @@ pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
                 if (gnuworld_match(target, &shown) || gnuworld_match(target, &real))
                     && !user.umodes.chserv
                     && *session != req.from
+                    && seen.insert(*session)
                 {
                     to_boot.push(*session);
                 }
@@ -110,7 +126,9 @@ pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
             m.notice(ctx, req.from, &fill(&text, &[Arg::Str(&user.nick)]));
             return false;
         }
-        to_boot.push(session);
+        if seen.insert(session) {
+            to_boot.push(session);
+        }
     }
     if to_boot.is_empty() {
         let text = m.texts().response(lang, NO_MATCH, "No Match!");
@@ -126,20 +144,21 @@ pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
     let Some(me) = ctx.my_pseudo() else {
         return true;
     };
-    let mut kicked: Vec<SessionId> = Vec::new();
-    for target in to_boot {
-        if kicked.contains(&target) {
-            continue;
-        }
-        kicked.push(target);
-        act(
-            ctx,
-            Action::Kick {
-                source: Source::PseudoAct(me),
-                channel: p.net_name.clone(),
-                target,
-                reason: reason.clone(),
-            },
+    let kicks: Vec<Action> = to_boot
+        .into_iter()
+        .map(|target| Action::Kick {
+            source: Source::PseudoAct(me),
+            channel: p.net_name.clone(),
+            target,
+            reason: reason.clone(),
+        })
+        .collect();
+    let count = kicks.len();
+    if let Err(e) = ctx.submit_paced(kicks, KICK_BURST, KICK_INTERVAL) {
+        ctx.log_event(
+            Level::WARN,
+            None,
+            &format!("KICK of {count} member(s) on {} refused: {e}", p.net_name),
         );
     }
     true

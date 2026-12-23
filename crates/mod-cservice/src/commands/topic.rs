@@ -9,7 +9,6 @@ use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Source, State};
 
 use crate::Cservice;
-use crate::channel::act;
 use crate::commands::op::{EmptyName, channel_preamble};
 use crate::dispatch::Request;
 
@@ -43,7 +42,7 @@ pub async fn topic(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
     let Some(me) = ctx.my_pseudo() else {
         return true;
     };
-    act(
+    m.act(
         ctx,
         Action::Topic {
             source: Source::PseudoAct(me),

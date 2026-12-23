@@ -9,7 +9,7 @@ use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
 use tracing::Level;
 
-use super::{LEVEL_OP, act, net_channel, split_modes};
+use super::{LEVEL_OP, net_channel, split_modes};
 use crate::Cservice;
 use crate::cache::records::channel_flags;
 
@@ -133,7 +133,7 @@ impl Cservice {
         c.rt.last_topic = now_db;
         let name = c.record.name.clone();
         if let (Some(chan), Some(me)) = (net_channel(net, &name), ctx.my_pseudo()) {
-            act(
+            self.act(
                 ctx,
                 Action::Topic {
                     source: Source::PseudoAct(me),
@@ -180,7 +180,7 @@ impl Cservice {
         };
         if !mine.op {
             let channel = chan.name.clone();
-            act(
+            self.act(
                 ctx,
                 Action::Mode {
                     source: Source::Server,
@@ -194,7 +194,7 @@ impl Cservice {
                 .get(&me)
                 .map(|u| u.nick.clone())
                 .unwrap_or_default();
-            act(
+            self.act(
                 ctx,
                 Action::Mode {
                     source: Source::Server,
@@ -205,7 +205,7 @@ impl Cservice {
             );
             if !record.channel_mode.is_empty() {
                 let (modes, args) = split_modes(&record.channel_mode);
-                act(
+                self.act(
                     ctx,
                     Action::Mode {
                         source: Source::PseudoAct(me),
