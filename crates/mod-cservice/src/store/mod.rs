@@ -10,6 +10,7 @@ pub mod schema;
 #[allow(clippy::unwrap_used)]
 pub(crate) mod testdb;
 pub mod texts;
+pub mod users;
 
 use sqlx::PgPool;
 

@@ -365,7 +365,7 @@ impl Cservice {
     }
 
     /// Reloads the rows of `keys` and applies them.
-    async fn reload(&mut self, ctx: &Ctx, net: &State, keys: BTreeSet<Key>) {
+    pub(crate) async fn reload(&mut self, ctx: &Ctx, net: &State, keys: BTreeSet<Key>) {
         let Some(pool) = self.store.as_ref().map(|s| s.pool().clone()) else {
             return;
         };

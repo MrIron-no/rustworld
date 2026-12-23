@@ -1,0 +1,485 @@
+//! `authenticateUser` (cservice.cc 7025-7220) and `processAuthentication` (7223-7428) against PostgreSQL with
+//! GNUWorld's schema and data, `cservice.addme.sql` and the differential seed (alice, bob, carol; `*`, `#coder-com`).
+
+use rustworld_mesh::SessionId;
+
+use super::*;
+use crate::auth::crypto::{failed_login_checksum, password_with_salt};
+use crate::testkit::{ALICE, BOB, Sent, logged, module_started, notices_to, sent, user_id};
+
+/// The local and database time of the tests: long after the login delay.
+pub(crate) const NOW: i64 = 1_700_000_000;
+
+/// SQL giving alice the password `alicepass`, bob `bobpass` and carol `carolpass`, then `more`.
+pub(crate) fn passwords(more: &str) -> String {
+    let mut sql = String::new();
+    for (name, salt) in [
+        ("alice", "abcdefgh"),
+        ("bob", "ABCDEFGH"),
+        ("carol", "0123.$*_"),
+    ] {
+        let stored = password_with_salt(salt, &format!("{name}pass"));
+        sql.push_str(&format!(
+            "UPDATE users SET password = '{stored}' WHERE user_name = '{name}';"
+        ));
+    }
+    sql.push_str(more);
+    sql
+}
+
+/// The request LOGIN makes for `session` of the test network (LOGINCommand.cc 59-70): `user` and the words
+/// `password`.
+pub(crate) fn request(net: &State, session: SessionId, user: &str, password: &str) -> AuthRequest {
+    let u = net.users.get(&session).unwrap();
+    AuthRequest {
+        kind: AuthKind::Login,
+        username: user.to_owned(),
+        password: password.to_owned(),
+        ident: u.ident.clone(),
+        ip: u.ip.clone(),
+        fingerprint: String::new(),
+        session: Some(session),
+    }
+}
+
+/// Authenticates and processes `req` at [`NOW`].
+async fn login(
+    m: &mut Cservice,
+    ctx: &Ctx,
+    net: &State,
+    req: &AuthRequest,
+) -> (AuthResult, Processed) {
+    let auth = m.authenticate(ctx, net, req, NOW, NOW).await;
+    let processed = m
+        .process_authentication(ctx, net, req, auth, NOW, NOW)
+        .await;
+    (auth.result, processed)
+}
+
+/// Each failure's result and its text as GNUWorld's (cservice.cc 7239-7385, English from the translations), sent as
+/// a notice to the client; a success binds.
+#[tokio::test]
+async fn each_result_has_gnuworlds_text() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1 WHERE user_name = 'bob'; \
+         UPDATE users SET flags = 4096 WHERE user_name = 'carol';",
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("auth_texts", "", &setup).await else {
+        return;
+    };
+    let cases: [(&str, &str, AuthResult, &str); 5] = [
+        (
+            "nosuch",
+            "x",
+            AuthResult::UnknownUser,
+            "I don't know who nosuch is.",
+        ),
+        (
+            "alice",
+            "wrong",
+            AuthResult::InvalidPass,
+            "AUTHENTICATION FAILED as alice (Invalid Password)",
+        ),
+        // Step 4 before step 9: bob is suspended and his password is wrong (7053-7056).
+        (
+            "bob",
+            "wrong",
+            AuthResult::SuspendedUser,
+            "AUTHENTICATION FAILED as bob (Suspended)",
+        ),
+        (
+            "carol",
+            "carolpass",
+            AuthResult::CertOnly,
+            "AUTHENTICATION FAILED as carol (Password login disabled and fingerprint mismatch)",
+        ),
+        ("ALICE", "alicepass", AuthResult::Succeeded, ""),
+    ];
+    for (user, pass, result, text) in cases {
+        let req = request(&net, ALICE, user, pass);
+        let (got, processed) = login(&mut m, &ctx, &net, &req).await;
+        assert_eq!(got, result, "{user}");
+        if result == AuthResult::Succeeded {
+            assert_eq!(
+                processed,
+                Processed::Succeeded {
+                    user_id: user_id(&m, "alice")
+                }
+            );
+            assert_eq!(m.cache().bound_user(ALICE), Some(user_id(&m, "alice")));
+        } else {
+            assert_eq!(processed, Processed::Failed(text.to_owned()));
+            assert_eq!(notices_to(&log, ALICE).await, [text], "{user}");
+        }
+    }
+    // SASL EXTERNAL without a matching fingerprint (7072-7075); the text is the caller's, no notice.
+    let mut req = request(&net, BOB, "alice", "");
+    req.kind = AuthKind::Sasl(SaslMechanism::External);
+    let (got, processed) = login(&mut m, &ctx, &net, &req).await;
+    assert_eq!(got, AuthResult::InvalidFingerprint);
+    assert_eq!(
+        processed,
+        Processed::Failed("AUTHENTICATION FAILED as alice (Invalid fingerprint)".to_owned())
+    );
+    assert!(sent(&log).await.is_empty());
+}
+
+/// The login delay (7029-7035): `TOO_EARLY_TOLOGIN` with the seconds left, counting nothing (7240-7243); not for
+/// SASL; not when `USE_LOGIN_DELAY` is not 1.
+#[tokio::test]
+async fn too_early_counts_nothing_and_shows_the_seconds_left() {
+    let Some((mut m, ctx, log, net, db)) = module_started("auth_early", "", &passwords("")).await
+    else {
+        return;
+    };
+    m.start_login_delay(NOW - 100);
+    let req = request(&net, ALICE, "alice", "wrong");
+    let (got, _) = login(&mut m, &ctx, &net, &req).await;
+    assert_eq!(got, AuthResult::TooEarly);
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        [
+            "AUTHENTICATION FAILED as alice (Unable to login during reconnection, please try again in 260 seconds)"
+        ]
+    );
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 0);
+    assert_eq!(
+        m.cache()
+            .user(user_id(&m, "alice"))
+            .unwrap()
+            .rt
+            .failed_logins,
+        0
+    );
+    let mut sasl = req.clone();
+    sasl.kind = AuthKind::Sasl(SaslMechanism::Plain);
+    assert_eq!(
+        login(&mut m, &ctx, &net, &sasl).await.0,
+        AuthResult::InvalidPass
+    );
+    sqlx::raw_sql("UPDATE variables SET contents = '0' WHERE var_name = 'USE_LOGIN_DELAY'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    m.store.as_mut().unwrap().reload_texts().await.unwrap();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::InvalidPass
+    );
+}
+
+/// Wrong passwords count for the client and the user; after `MAX_FAILED_LOGINS` (20) on one client, the next login is
+/// `AUTH_FAIL_EXCEEDED` (7038-7043) with 177's default text (7364-7369), still counted for the client only.
+#[tokio::test]
+async fn the_client_limit_stops_after_twenty_failures() {
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("auth_fail_cap", "", &passwords("")).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    let req = request(&net, ALICE, "alice", "wrong");
+    for _ in 0..20 {
+        assert_eq!(
+            login(&mut m, &ctx, &net, &req).await.0,
+            AuthResult::InvalidPass
+        );
+    }
+    let _ = sent(&log).await;
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 20);
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 20);
+    let right = request(&net, ALICE, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &right).await.0,
+        AuthResult::FailExceeded
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["AUTHENTICATION FAILED as alice (Exceeded maximum login failures for this session)"]
+    );
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 21);
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 20);
+    // Another client is not held back.
+    let bob = request(&net, BOB, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &bob).await.0,
+        AuthResult::Succeeded
+    );
+}
+
+/// The alert (7274-7307): `FAILED_LOGINS` 50 is passed when the user's count before this failure is above it, so the
+/// 52nd wrong password alerts `priv_relay_channel` with the count (51) and the check digit; the next within
+/// `FAILED_LOGINS_RATE` (900) does not, one 901 s later does.
+#[tokio::test]
+async fn the_alert_fires_on_the_fifty_second_failure() {
+    let Some((mut m, ctx, log, net, _db)) = module_started("auth_alert", "", &passwords("")).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    m.cache.user_mut(alice).unwrap().rt.failed_logins = 50;
+    let req = request(&net, BOB, "alice", "wrong guess");
+    let auth = Authenticated {
+        result: AuthResult::InvalidPass,
+        user_id: Some(alice),
+    };
+    m.process_authentication(&ctx, &net, &req, auth, NOW, NOW)
+        .await;
+    assert_eq!(
+        sent(&log).await,
+        [Sent::ToUser(
+            BOB,
+            "AUTHENTICATION FAILED as alice (Invalid Password)".into()
+        )]
+    );
+    m.process_authentication(&ctx, &net, &req, auth, NOW + 1, NOW + 1)
+        .await;
+    let stored = m.cache().user(alice).unwrap().record.password.clone();
+    let checksum = failed_login_checksum(&stored, "wrong guess");
+    let alert = format!(
+        "[X] 51 failed logins for alice (last attempt by bob!bob@oper.example, checksum {checksum})."
+    );
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToChannel("#coder-com".into(), alert),
+            Sent::ToUser(
+                BOB,
+                "AUTHENTICATION FAILED as alice (Invalid Password)".into()
+            ),
+        ]
+    );
+    m.process_authentication(&ctx, &net, &req, auth, NOW + 901, NOW + 901)
+        .await;
+    assert_eq!(sent(&log).await.len(), 1);
+    m.process_authentication(&ctx, &net, &req, auth, NOW + 902, NOW + 902)
+        .await;
+    assert_eq!(sent(&log).await.len(), 2);
+}
+
+/// TOTP (7094-7114, 7161-7174) with `enable_totp` on: the last word is the token; one word only is
+/// `AUTH_NO_TOKEN`; a wrong token `AUTH_INVALID_TOKEN` (179), the SCRAM record already written (7141-7158, before
+/// step 10) with `last_updated_by` the client's mask; a bad key `AUTH_ERROR`, counting nothing; the right token
+/// logs in.
+#[tokio::test]
+async fn totp_tokens() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, log, net, db)) =
+        module_started("auth_totp", "enable_totp = true", &setup).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    let req = |p: &str| request(&net, ALICE, "alice", p);
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req("alicepass")).await.0,
+        AuthResult::NoToken
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["AUTHENTICATION FAILED as alice (Missing TOTP token)"]
+    );
+    let (scram, by): (String, String) = sqlx::query_as(
+        "SELECT COALESCE(scram_record, ''), COALESCE(last_updated_by, '') FROM users WHERE id = $1",
+    )
+    .bind(alice)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(scram.is_empty() && by != "alice!~al@host.example");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req("alicepass 000000")).await.0,
+        AuthResult::InvalidToken
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["AUTHENTICATION FAILED as alice (Invalid Token)"]
+    );
+    let (scram, by): (String, String) = sqlx::query_as(
+        "SELECT COALESCE(scram_record, ''), COALESCE(last_updated_by, '') FROM users WHERE id = $1",
+    )
+    .bind(alice)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(scram.starts_with("SCRAM-SHA-256$4096:"), "{scram}");
+    assert_eq!(by, "alice!~al@host.example");
+    assert_eq!(m.cache().user(alice).unwrap().record.scram_record, scram);
+    let flags: i32 = sqlx::query_scalar("SELECT flags FROM users WHERE id = $1")
+        .bind(alice)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(flags, 1024, "no F_LOGGEDIN written (R7)");
+    let token = crate::auth::crypto::hotp(
+        &crate::auth::crypto::base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap(),
+        (NOW / 30) as u64,
+        6,
+    );
+    let failed = m.flood().auth(ALICE).failed_logins;
+    m.cache.user_mut(alice).unwrap().record.totp_key = "1!".into();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req(&format!("alicepass {token}")))
+            .await
+            .0,
+        AuthResult::Error
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        [
+            "AUTHENTICATION FAILED as alice due to an error. Please contact a CService representative"
+        ]
+    );
+    assert_eq!(m.flood().auth(ALICE).failed_logins, failed);
+    m.cache.user_mut(alice).unwrap().record.totp_key = String::new();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req(&format!("alicepass {token}")))
+            .await
+            .0,
+        AuthResult::Error
+    );
+    let _ = sent(&log).await;
+    m.cache.user_mut(alice).unwrap().record.totp_key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req(&format!("alicepass {token}")))
+            .await
+            .0,
+        AuthResult::Succeeded
+    );
+}
+
+/// With `enable_totp` off (port decision 6, R11) a TOTP user logs in with the password alone, and a token is part of
+/// the password; the load warns once that such users exist.
+#[tokio::test]
+async fn enable_totp_off_ignores_the_token() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, _log, net, _db)) = module_started("auth_totp_off", "", &setup).await
+    else {
+        return;
+    };
+    let _ = logged();
+    m.warn_totp_switch(&ctx);
+    let warnings = logged();
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|(_, t)| t.contains("1 user(s) have TOTP enabled but enable_totp is off"))
+            .count(),
+        1,
+        "{warnings:?}"
+    );
+    let token = request(&net, ALICE, "alice", "alicepass 123456");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &token).await.0,
+        AuthResult::InvalidPass
+    );
+    let plain = request(&net, ALICE, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &plain).await.0,
+        AuthResult::Succeeded
+    );
+}
+
+/// MAXLOGINS (7177-7213, 7340-7360): over `maxlogins` (1) the client gets "Current Sessions: …" (displayed masks, in
+/// binding order) before the failure, named with the user's own name; 0 refuses every login.
+#[tokio::test]
+async fn maxlogins_lists_the_sessions_first() {
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("auth_maxlogins", "", &passwords("")).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(BOB, alice, 1));
+    let req = request(&net, ALICE, "ALICE", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::MlExceeded
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        [
+            "Current Sessions: bob!bob@oper.example",
+            "AUTHENTICATION FAILED as alice (Maximum concurrent logins exceeded)"
+        ]
+    );
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 1);
+    m.cache.unbind(BOB);
+    m.cache.user_mut(alice).unwrap().record.maxlogins = 0;
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::MlExceeded
+    );
+}
+
+/// The same-IP exception (7183-7207): with `maxlogins` 1 and `LOGINS_FROM_SAME_IP` 2, a second session from the
+/// first session's IP is allowed; with `LOGINS_FROM_SAME_IP_AND_IDENT` 1 only if the first session's ident is
+/// unverified (`~`) or the same.
+#[tokio::test]
+async fn the_same_ip_exception() {
+    let setup =
+        passwords("UPDATE variables SET contents = '2' WHERE var_name = 'LOGINS_FROM_SAME_IP';");
+    let Some((mut m, ctx, _log, net, db)) = module_started("auth_same_ip", "", &setup).await else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    // bob (ident `bob`) and alice share 192.0.2.1.
+    assert!(m.cache.bind(BOB, alice, 1));
+    let req = request(&net, ALICE, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::Succeeded
+    );
+    m.cache.unbind(ALICE);
+    sqlx::raw_sql(
+        "UPDATE variables SET contents = '1' WHERE var_name = 'LOGINS_FROM_SAME_IP_AND_IDENT'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    m.store.as_mut().unwrap().reload_texts().await.unwrap();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::MlExceeded
+    );
+    // The first session unverified: allowed.
+    m.cache.unbind(BOB);
+    assert!(m.cache.bind(ALICE, alice, 1));
+    let from_bob = request(&net, BOB, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &from_bob).await.0,
+        AuthResult::Succeeded
+    );
+}
+
+/// IPR at login (7120-7125, 7313-7333): `(IPR)`, the relay line with the real mask and the name as typed, counted.
+#[tokio::test]
+async fn a_failed_ipr_check_is_relayed() {
+    let setup = passwords(
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry) \
+         SELECT id, 5, 1, 1, '198.51.100.1', 0 FROM users WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("auth_ipr", "", &setup).await else {
+        return;
+    };
+    let req = request(&net, ALICE, "Alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::FailedIpr
+    );
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToChannel(
+                "#coder-com".into(),
+                "[X] alice!~al@host.example (Alice) failed IPR check.".into()
+            ),
+            Sent::ToUser(ALICE, "AUTHENTICATION FAILED as Alice (IPR)".into()),
+        ]
+    );
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 1);
+}

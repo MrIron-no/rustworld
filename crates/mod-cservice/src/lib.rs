@@ -122,6 +122,8 @@ pub struct Cservice {
     triggers: bool,
     /// Whether a missing `*` has been logged (R10).
     star_warning: crate::access::StarWarning,
+    /// The database time the login delay counts from (R2): the load and every `Resync`.
+    login_anchor: i64,
 }
 
 impl Cservice {
@@ -137,6 +139,7 @@ impl Cservice {
             cache_timer: None,
             triggers: true,
             star_warning: crate::access::StarWarning::default(),
+            login_anchor: 0,
         }
     }
 
@@ -257,6 +260,8 @@ impl Module for Cservice {
                     "cservice database ready"
                 );
             }
+            self.start_login_delay(self.current_time(Cservice::now()));
+            self.warn_totp_switch(ctx);
             self.bind_all(ctx, &ctx.snapshot(), Cservice::now());
             self.arm_cache(ctx)?;
             self.arm_expire(ctx)
@@ -301,6 +306,7 @@ impl Module for Cservice {
                     self.on_notify(ctx, channel, payload);
                 }
                 NetEvent::Resync => {
+                    self.start_login_delay(self.current_time(Cservice::now()));
                     self.reconcile(ctx, &d.snapshot).await;
                     self.bind_all(ctx, &d.snapshot, Cservice::now());
                 }

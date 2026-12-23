@@ -360,6 +360,24 @@ impl Cservice {
         }
     }
 
+    /// GNUWorld's `logPrivAdminMessage` (cservice.cc 3189-3208): `[<nick>] <text>` as a server notice to
+    /// `priv_relay_channel`, when it exists (GNUWorld's warning, its typo kept, when not).
+    pub fn log_priv_admin_message(&self, ctx: &Ctx, net: &State, text: &str) {
+        let channel = &self.config.priv_relay_channel;
+        if !net
+            .channels
+            .contains_key(&rustworld_util::irc::casefold(channel))
+        {
+            let warning = format!("Unable to locate prileved relay channel {channel} on network!");
+            ctx.log_event(Level::WARN, None, &warning);
+            return;
+        }
+        let line = format!("[{}] {text}", self.config.nick);
+        if let Err(e) = ctx.notice(Source::Server, MsgTarget::Channel(channel.clone()), &line) {
+            tracing::warn!(error = %e, "cservice privileged relay notice not sent");
+        }
+    }
+
     /// Tells an ignored client why and relays it when `FLOOD_MESSAGES` is 1 (cservice.cc 611-638, 649-670, 734-753).
     fn tripped(&mut self, ctx: &Ctx, net: &State, to: SessionId, trip: &Trip) {
         self.notice(ctx, to, trip.notice);

@@ -1,0 +1,185 @@
+//! The writes of the login chain and the account commands, column by column.
+//!
+//! GNUWorld's `sqlUser::commit` (sqlUser.cc 149-174) writes the whole row back, `F_LOGGEDIN` (0x02) in `flags`
+//! included, which cservice-api reads as a channel limit tier (db/queries/user.sql `GetUserChannelLimit`). These
+//! writes change only the columns the command changes, and never write 0x02 (specs/cservice-deviations.md R7). Times
+//! are the database's (`date_part('epoch', CURRENT_TIMESTAMP)::int`, as GNUWorld's queries). Every value is a bind
+//! parameter, so nothing needs GNUWorld's `escapeSQLChars`.
+
+use sqlx::PgPool;
+
+use crate::cache::records::user_flags;
+
+/// The database's time, as GNUWorld writes it.
+const NOW: &str = "date_part('epoch', CURRENT_TIMESTAMP)::int";
+
+/// The SCRAM record written at a login (cservice.cc 7141-7158): `scram_record`, `last_updated` and
+/// `last_updated_by` of user `id`.
+pub async fn set_scram_record(
+    pool: &PgPool,
+    id: i32,
+    record: &str,
+    by: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE users SET scram_record = $1, last_updated = {NOW}, last_updated_by = $2 WHERE id = $3"
+    ))
+    .bind(record)
+    .bind(by)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// NEWPASS's write (NEWPASSCommand.cc 128-150): `password`, the SCRAM record when there is a new one,
+/// `last_updated` and `last_updated_by`.
+pub async fn set_password(
+    pool: &PgPool,
+    id: i32,
+    password: &str,
+    scram_record: Option<&str>,
+    by: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE users SET password = $1, scram_record = COALESCE($2, scram_record), last_updated = {NOW}, \
+         last_updated_by = $3 WHERE id = $4"
+    ))
+    .bind(password)
+    .bind(scram_record)
+    .bind(by)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// SUSPENDME's write (SUSPENDMECommand.cc 69-70): `flags` (without `F_LOGGEDIN`), `last_updated` and
+/// `last_updated_by`.
+pub async fn set_flags(pool: &PgPool, id: i32, flags: u32, by: &str) -> Result<(), sqlx::Error> {
+    let flags = i32::try_from(flags & !user_flags::F_LOGGEDIN).unwrap_or(i32::MAX);
+    sqlx::query(&format!(
+        "UPDATE users SET flags = $1, last_updated = {NOW}, last_updated_by = $2 WHERE id = $3"
+    ))
+    .bind(flags)
+    .bind(by)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A `user_sec_history` row (`InsertUserHistory`, cservice.cc 9053-9075).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecHistory<'a> {
+    /// The user's id.
+    pub user_id: i32,
+    /// The user's name.
+    pub user_name: &'a str,
+    /// The command, upper case (`string_upper`, 9064).
+    pub command: &'a str,
+    /// The client's numeric IP (`GetNumericIP()`, 9065).
+    pub ip: &'a str,
+    /// The client's `nick!ident@host` with its real host (`getRealNickUserHost()`, 9066).
+    pub hostmask: &'a str,
+    /// The client's ident (`getUserName()`, 9067).
+    pub ident: &'a str,
+}
+
+/// `InsertUserHistory` (cservice.cc 9053-9075).
+pub async fn insert_sec_history(pool: &PgPool, row: &SecHistory<'_>) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "INSERT INTO user_sec_history (user_id, user_name, command, ip, hostmask, ident, timestamp) \
+         VALUES ($1, $2, $3, $4, $5, $6, {NOW})"
+    ))
+    .bind(row.user_id)
+    .bind(row.user_name)
+    .bind(row.command.to_ascii_uppercase())
+    .bind(row.ip)
+    .bind(row.hostmask)
+    .bind(row.ident)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `doCommonAuth`'s `users_lastseen` (cservice.cc 8411-8432; `setLastSeen`, sqlUser.h 144-150, and
+/// `commitLastSeen`, sqlUser.cc 177-196): a row made when there is none, then `last_seen`, `last_hostmask`,
+/// `last_ip` and `last_updated` set.
+pub async fn login_lastseen(
+    pool: &PgPool,
+    user_id: i32,
+    last_seen: i64,
+    hostmask: &str,
+    ip: &str,
+) -> Result<(), sqlx::Error> {
+    let exists = sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT last_seen FROM users_lastseen WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .is_some();
+    if !exists {
+        sqlx::query(&format!(
+            "INSERT INTO users_lastseen (user_id, last_seen, last_updated) VALUES ($1, {NOW}, {NOW})"
+        ))
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(&format!(
+        "UPDATE users_lastseen SET last_seen = $1, last_hostmask = $2, last_ip = $3, last_updated = {NOW} \
+         WHERE user_id = $4"
+    ))
+    .bind(i32::try_from(last_seen).unwrap_or(i32::MAX))
+    .bind(hostmask)
+    .bind(ip)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// `sqlUser::writeEvent` (sqlUser.cc 286-301): a `userlog` row, its message `<message> (By <by>)`.
+pub async fn insert_userlog(
+    pool: &PgPool,
+    user_id: i32,
+    event: i32,
+    message: &str,
+    by: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "INSERT INTO userlog (ts, user_id, event, message, last_updated) VALUES ({NOW}, $1, $2, $3, {NOW})"
+    ))
+    .bind(user_id)
+    .bind(event)
+    .bind(format!("{message} (By {by})"))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The saved notices of user `user_id`, oldest first (cservice.cc 8796-8807), as bytes decoded as the texts are.
+pub async fn notices(pool: &PgPool, user_id: i32) -> Result<Vec<String>, sqlx::Error> {
+    let rows: Vec<(Option<Vec<u8>>,)> = sqlx::query_as(
+        "SELECT convert_to(message, current_setting('server_encoding')) FROM notices WHERE user_id = $1 \
+         ORDER BY last_updated ASC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(m,)| crate::store::texts::decode(&m.unwrap_or_default()))
+        .collect())
+}
+
+/// Deletes the saved notices of user `user_id` (cservice.cc 8811-8815).
+pub async fn delete_notices(pool: &PgPool, user_id: i32) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM notices WHERE user_id = $1")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

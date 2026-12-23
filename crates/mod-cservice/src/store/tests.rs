@@ -47,10 +47,11 @@ fn first_missing_goes_in_order() {
     use std::collections::{BTreeMap, BTreeSet};
     let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (table, columns) in schema::NEEDED {
-        present.insert(
-            (*table).to_owned(),
-            columns.iter().map(|c| (*c).to_owned()).collect(),
-        );
+        // A table may be listed more than once (phase 3 adds columns of `users`).
+        present
+            .entry((*table).to_owned())
+            .or_default()
+            .extend(columns.iter().map(|c| (*c).to_owned()));
     }
     assert_eq!(schema::first_missing(schema::NEEDED, &present), None);
     present.get_mut("help").unwrap().remove("topic");

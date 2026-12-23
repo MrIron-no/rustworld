@@ -41,6 +41,29 @@ pub const NEEDED: &[(&str, &[&str])] = &[
     ),
     // The web relay (cservice.cc 3039-3074).
     ("webnotices", &["id", "created_ts", "contents"]),
+    // The login chain and the account commands (phase 3): InsertUserHistory (cservice.cc 9061-9068).
+    (
+        "user_sec_history",
+        &[
+            "user_id",
+            "user_name",
+            "command",
+            "ip",
+            "hostmask",
+            "ident",
+            "timestamp",
+        ],
+    ),
+    // sqlUser::writeEvent (sqlUser.cc 290-296).
+    (
+        "userlog",
+        &["ts", "user_id", "event", "message", "last_updated"],
+    ),
+    // doCommonAuth's saved notices (cservice.cc 8796-8815).
+    ("notices", &["user_id", "message", "last_updated"]),
+    // HELLO's INSERT (sqlUser.cc 333-343): the one column it writes that the cache does not read. The column-wise
+    // writes (store/users.rs) and `updateIPRlast_used` (cservice.cc 1653-1663) write columns the cache reads.
+    ("users", &["post_forms"]),
 ];
 
 /// Why the schema check failed.
