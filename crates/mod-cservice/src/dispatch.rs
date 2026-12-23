@@ -34,7 +34,8 @@ use tracing::Level;
 
 use crate::Cservice;
 use crate::commands::{
-    access, account, chaninfo, force, info, invite, kick, login, mode, op, status, topic, verify,
+    access, account, chaninfo, force, info, invite, joinpart, kick, login, mode, op, status, topic,
+    verify,
 };
 use crate::flood::{Limits, Sender, Trip};
 
@@ -254,8 +255,8 @@ pub static COMMANDS: &[CommandInfo] = &[
         3,
         async_handler!(account::newpass),
     ),
-    c("JOIN", "<#channel>", 8, 5),
-    c("PART", "<#channel>", 8, 5),
+    landed("JOIN", "<#channel>", 8, 5, async_handler!(joinpart::join)),
+    landed("PART", "<#channel>", 8, 5, async_handler!(joinpart::part)),
     landed(
         "CLEARMODE",
         "<#channel>",

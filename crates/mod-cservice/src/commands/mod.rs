@@ -2,8 +2,8 @@
 //! NEWPASS, SUSPENDME and HELLO ([`account`]). Phase 4: ACCESS ([`access`]), CHANINFO and INFO ([`chaninfo`]), STATUS
 //! ([`status`]), ISREG and VERIFY ([`verify`]), FORCE and UNFORCE ([`force`]), SHOWCOMMANDS' per-channel view, and
 //! what they share ([`common`]). Phase 5: OP, DEOP, VOICE and DEVOICE ([`op`]), INVITE ([`invite`]), TOPIC
-//! ([`topic`]), MODE and CLEARMODE ([`mode`]), KICK ([`kick`]). Each is the handler of its row of
-//! [`crate::dispatch::COMMANDS`].
+//! ([`topic`]), MODE and CLEARMODE ([`mode`]), KICK ([`kick`]), JOIN and PART ([`joinpart`]). Each is the handler of
+//! its row of [`crate::dispatch::COMMANDS`].
 
 pub mod access;
 pub mod account;
@@ -12,6 +12,7 @@ pub mod common;
 pub mod force;
 pub mod info;
 pub mod invite;
+pub mod joinpart;
 pub mod kick;
 pub mod login;
 pub mod mode;
