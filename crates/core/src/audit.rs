@@ -892,7 +892,7 @@ mod tests {
         let pool = sqlx::PgPool::connect(&format!("{base}/{name}"))
             .await
             .unwrap();
-        let (log, writer) = AuditLog::start(pool);
+        let (log, writer) = AuditLog::start(pool.clone());
         let ops = ctx("ops", Some(log.clone()));
         let other = ctx("other", Some(log.clone()));
         ops.audit(AuditRecord {
@@ -910,5 +910,11 @@ mod tests {
         let theirs = other.audit_recent(10).await.unwrap();
         assert_eq!(theirs.len(), 1);
         assert_eq!(theirs[0].command, "THEIRS");
+        drop((ops, other, log));
+        pool.close().await;
+        sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .execute(&admin)
+            .await
+            .unwrap();
     }
 }
