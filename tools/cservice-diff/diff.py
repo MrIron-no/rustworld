@@ -23,6 +23,8 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # seedgen.py (python3 -I does not add it)
+
 GW, RW = "X", "X2"  # the two services' nicks
 GW_SERVER, RW_SERVER = "services.testnet", "cs.testnet"
 RELAY_GW, RELAY_RW = "#coder-com", "#csdiff-relay"  # each side's relay_channel (see README.md)
@@ -983,6 +985,532 @@ class SyncStage:
             c.quit()
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Stage 3 (phase 3): the login stage
+
+RELAY_PRIV_RW = "#csdiff-priv"  # X2's priv_relay_channel in the run's config (GNUWorld's is #coder-com as well)
+TARGET = {GW: f"{GW}@{GW_SERVER}", RW: f"{RW}@{RW_SERVER}"}  # LOGIN, NEWPASS, SUSPENDME need nick@server
+NOW_SQL = "EXTRACT(EPOCH FROM NOW())::int"
+LOGIN_DELAY_NOTE = "X2's login_delay is 5 s in the run's config (GNUWorld's cservice.conf has 5)"
+
+
+def mesh_accounts(token, nicks):
+    """The (account, id, flags) the mesh holds for each of `nicks`, from hub1's admin API /state (read only)."""
+    req = urllib.request.Request("http://127.0.0.1:35500/state", headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        users = json.load(r)["state"]["users"]
+    out = {}
+    for u in (users.values() if isinstance(users, dict) else users):
+        if u["nick"] in nicks:
+            m = u.get("account_meta") or {}
+            out[u["nick"]] = (u["account"], m.get("id", 0), m.get("flags", 0)) if u.get("account") else None
+    return out
+
+
+def psql_rows(container, sql):
+    """Rows of every SELECT in `sql`, as lists of fields (unit separator between columns)."""
+    r = subprocess.run(["docker", "--context", DOCKER_CONTEXT, "exec", "-i", container, "psql", "-U", "cservice", "-X",
+                        "-q", "-A", "-t", "-F", "\x1f", "-v", "ON_ERROR_STOP=1", "cservice"],
+                       input=sql, capture_output=True, text=True, timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"psql on {container}: {r.stderr.strip()}\n{sql}")
+    return [l.split("\x1f") for l in r.stdout.split("\n") if l]
+
+
+class Side:
+    """One service's half of a scenario: its own clients (one per label), the service's nick and target."""
+
+    def __init__(self, svc, run, sid, runner):
+        self.svc, self.run, self.sid, self.runner = svc, run, sid, runner
+        self.suffix = "x" if svc == GW else "y"
+        self.clients = {}
+
+    def nick_of(self, label):
+        return f"lg{self.run}{self.sid:02d}{label}{self.suffix}"[:15]
+
+    def ident_of(self, label):
+        return f"i{self.run}{self.sid:02d}{label}"[:10]
+
+    def client(self, label, opts=None):
+        if label not in self.clients:
+            opts = opts or {}
+            self.runner.seq += 1
+            port = PORTS[(self.runner.seq + (1 if self.svc == RW else 0)) % len(PORTS)]
+            self.clients[label] = Client(self.nick_of(label), self.ident_of(label), port, oper=opts.get("oper", False),
+                                         sasl=opts.get("sasl"))
+        return self.clients[label]
+
+    def names(self):
+        """nick -> <label> for the normalisation."""
+        return {c.nick: f"<{l}>" for l, c in self.clients.items()}
+
+    def norm(self, text):
+        text = re.sub(r"(?<![\w.])X2(?![\w])", GW, text)
+        text = text.replace(RW_SERVER, GW_SERVER).replace(RELAY_RW, RELAY_GW).replace(RELAY_PRIV_RW, RELAY_GW)
+        for nick, lab in sorted(self.names().items(), key=lambda kv: -len(kv[0])):
+            text = re.sub(r"(?<![\w])" + re.escape(nick) + r"(?![\w])", lab, text)
+        text = re.sub(r"please try again in \d+ seconds", "please try again in <N> seconds", text)  # the login delay
+        # nicks of other scenarios (rows a user kept from an earlier scenario) and of the other side's clients
+        return re.sub(r"(?<![\w])lg[0-9a-f]{4}\d{2}([a-z0-9]+?)[xy](?![\w])", r"<\1>", text)
+
+
+class Scn:
+    """A scenario: the users it touches, and its steps (label, text[, options]); <<label>> in a text is that
+    label's nick on the side sending it. Options: wait (seconds before the step), mesh (read the mesh account of
+    every client after it), oper, sasl (client options, on the first step of that label)."""
+
+    def __init__(self, name, users, steps, expect=None, newpw=None, clients=None, group="login", src=None, srcdb=None, x2only=False):
+        # src: {step number: the lines GNUWorld's source gives X2's reply}, for a command GNUWorld's build has off
+        # (NEWPASS, D11): compared to X2's reply alone. srcdb: {table: regex} X2's rows of that table must match.
+        self.src, self.srcdb, self.x2only = src or {}, srcdb or {}, x2only
+        self.name, self.users, self.steps, self.expect = name, users, steps, expect or {}
+        self.newpw, self.clients, self.group = newpw or {}, clients or {}, group
+
+
+def login_scenarios():
+    import seedgen
+    P = seedgen.password_of
+
+    def L(label, user, pw=None, extra="", **o):
+        return (label, f"LOGIN {user} {P(user) if pw is None else pw}{extra}", o)
+
+    S = []
+
+    def j10(kind, g, r):
+        """GNUWorld sends no account flags over the gateway's J10 link (phase 2, finding 4: UpdateAccountFlags writes its AC
+        only for protocol 11+), so after SUSPENDME the mesh keeps the flags X2 pushed and not X's: only the flags differ."""
+        if kind != "mesh":
+            return None
+        strip = lambda ls: [re.sub(r", \d+\)$", ")", l) for l in ls]
+        return "J10" if strip(g) == strip(r) else None
+    D11 = {"all": lambda kind, g, r: "D11"}  # GNUWorld's NEWPASS body is off (USE_NEWPASS undefined); X2's is the full one
+    A = S.append
+    # --- success at each admin level; the greeting for level 0 and the relay lines for admins
+    A(Scn("success-level-0", ["lg_u0"], [L("c1", "lg_u0", mesh=True)]))
+    A(Scn("success-level-1", ["lg_a1"], [L("c1", "lg_a1", mesh=True)]))
+    A(Scn("success-level-899", ["lg_a899"], [L("c1", "lg_a899", mesh=True)]))
+    A(Scn("success-level-900", ["lg_a900"], [L("c1", "lg_a900", mesh=True)]))
+    A(Scn("success-level-950", ["lg_a950"], [L("c1", "lg_a950", mesh=True)]))
+    A(Scn("success-level-1000-Admin", ["Admin"], [L("c1", "Admin", "temPass2020@", mesh=True)]))
+    A(Scn("success-user-name-case", ["lg_cs"], [L("c1", "LG_CS", P("lg_cs"), mesh=True)]))
+    A(Scn("success-password-with-spaces", ["lg_sp"], [L("c1", "lg_sp", mesh=True)]))
+    A(Scn("success-password-with-quote", ["lg_q"], [L("c1", "lg_q", mesh=True)]))
+    A(Scn("success-language-fr", ["lg_fr"], [L("c1", "lg_fr", mesh=True)]))
+    A(Scn("success-flags-fraud", ["lg_fraud"], [L("c1", "lg_fraud", mesh=True)]))
+    A(Scn("success-flags-autohide", ["lg_hide"], [L("c1", "lg_hide", mesh=True)]))
+    A(Scn("success-flags-noadmin-level-500", ["lg_noadm"], [L("c1", "lg_noadm", mesh=True)]))
+    A(Scn("success-flags-alumni-level-500", ["lg_alumni"], [L("c1", "lg_alumni", mesh=True)]))
+    # --- usage, unknown user, wrong password, suspended, CERTONLY
+    A(Scn("usage", [], [("c1", "LOGIN"), ("c2", "LOGIN lg_u0"), ("c3", "login")]))
+    A(Scn("unknown-user", [], [L("c1", "lg_nobody", "x", mesh=True), L("c2", "lg_nobody2", "x")]))
+    A(Scn("wrong-password", ["lg_u0"], [L("c1", "lg_u0", "wrong", mesh=True)]))
+    A(Scn("suspended-user", ["lg_susp"], [L("c1", "lg_susp", mesh=True)]))
+    A(Scn("suspended-user-wrong-password", ["lg_susp"], [L("c1", "lg_susp", "wrong")]))
+    A(Scn("certonly", ["lg_cert"], [L("c1", "lg_cert", mesh=True)]))
+    # --- the alert after FAILED_LOGINS (2 in both copies): the 4th failure alerts, the 5th is rate limited, then the
+    # success tells the count and resets it, so the next failures start again
+    A(Scn("failed-logins-alert", ["lg_fail"],
+          [L("f1", "lg_fail", "bad1"), L("f2", "lg_fail", "bad2"), L("f3", "lg_fail", "bad3"),
+           L("f4", "lg_fail", "bad4 with words"), L("f5", "lg_fail", "bad5"), L("ok", "lg_fail", mesh=True)]))
+    A(Scn("failed-logins-reset-then-alert-again", ["lg_fail2"],
+          [L("f1", "lg_fail2", "b1"), L("f2", "lg_fail2", "b2"), L("f3", "lg_fail2", "b3"), L("f4", "lg_fail2", "b4"),
+           L("ok", "lg_fail2"),
+           L("g1", "lg_fail2", "b5"), L("g2", "lg_fail2", "b6"), L("g3", "lg_fail2", "b7"), L("g4", "lg_fail2", "b8")]))
+    A(Scn("client-over-max-failed-logins", ["lg_cap"],
+          [L("c1", "lg_cap", "w1"), L("c1", "lg_cap", "w2"), L("c1", "lg_cap", wait=31), L("c1", "lg_cap", "w3", wait=1)]))
+    # --- =nick, and LOGIN while logged in
+    A(Scn("equals-nick", ["lg_eq"],
+          [L("c1", "lg_eq", mesh=True), ("c2", "LOGIN =<<c1>>", dict(mesh=True)), ("c3", "LOGIN =<<nobody>>"),
+           ("c4", "LOGIN =<<c3>>")]))
+    A(Scn("equals-nick-with-password", ["lg_eq2"],
+          [L("c1", "lg_eq2"), ("c2", f"LOGIN =<<c1>> {P('lg_eq2')}", dict(mesh=True)), ("c3", "LOGIN =<<c1>> wrong")]))
+    A(Scn("login-while-logged-in", ["lg_again"],
+          [L("c1", "lg_again"), L("c1", "lg_again", mesh=True)]))
+    A(Scn("login-while-logged-in-as-another", ["lg_again", "lg_u0"],
+          [L("c1", "lg_again"), L("c1", "lg_u0", mesh=True)]))
+    # --- maxlogins
+    A(Scn("maxlogins-1-second-session", ["lg_ml1"], [L("c1", "lg_ml1", mesh=True), L("c2", "lg_ml1", mesh=True)]))
+    A(Scn("maxlogins-2-two-sessions-third-refused", ["lg_ml2"],
+          [L("c1", "lg_ml2"), L("c2", "lg_ml2"), L("c3", "lg_ml2", mesh=True)]))
+    A(Scn("maxlogins-2-multi-login-warning", ["lg_ml3"], [L("c1", "lg_ml3"), L("c2", "lg_ml3", mesh=True)]))
+    # --- TOTP: enable_totp is 0 in GNUWorld's cservice.conf and off (the default) in X2's
+    A(Scn("totp-user-password-alone", ["lg_totp"], [L("c1", "lg_totp", mesh=True)]))
+    A(Scn("totp-user-with-token", ["lg_totp"], [L("c1", "lg_totp", extra=" <<TOTP:lg_totp>>", mesh=True)]))
+    A(Scn("totp-user-no-key", ["lg_totpnokey"], [L("c1", "lg_totpnokey", mesh=True)]))
+    A(Scn("totp-admin-ip-denied-no-req-ipr (R31)", ["lg_totpadm"], [L("c1", "lg_totpadm", mesh=True)],
+          expect={"all": lambda kind, g, r: "R31"}))
+    A(Scn("totp-req-ipr-allowed", ["lg_totpreq"], [L("c1", "lg_totpreq", mesh=True)]))
+    A(Scn("totp-req-ipr-denied", ["lg_totpreqd"], [L("c1", "lg_totpreqd", mesh=True)]))
+    # --- IPR
+    A(Scn("ipr-allow-admin-level-1", ["lg_a1"], [L("c1", "lg_a1", mesh=True)]))
+    A(Scn("ipr-deny-admin", ["lg_ipdeny"], [L("c1", "lg_ipdeny", mesh=True), L("c2", "lg_ipdeny")]))
+    A(Scn("ipr-admin-without-rows", ["lg_ipnone"], [L("c1", "lg_ipnone", mesh=True)]))
+    A(Scn("ipr-only-expired-rows (R22)", ["lg_ipexp"], [L("c1", "lg_ipexp", mesh=True)]))
+    A(Scn("ipr-live-expiring-row-matches", ["lg_ipexpok"], [L("c1", "lg_ipexpok", mesh=True)]))
+    A(Scn("ipr-level-0-user-with-rows-denied", ["lg_ipuser"], [L("c1", "lg_ipuser", mesh=True)]))
+    A(Scn("ipr-level-0-user-with-rows-allowed", ["lg_ipuserok"], [L("c1", "lg_ipuserok", mesh=True)]))
+    A(Scn("ipr-wrong-password-after-ipr", ["lg_ipdeny"], [L("c1", "lg_ipdeny", "wrong")]))
+    # --- NEWPASS
+    NP = "NOTICE "
+    A(Scn("newpass-not-logged-in", [], [("c1", "NEWPASS something-new")], expect=D11,
+          src={1: [NP + "Sorry, You must be logged in to use this command."]}))
+    A(Scn("newpass-too-short", ["lg_np1"], [L("c1", "lg_np1"), ("c1", "NEWPASS abc12")], expect=D11,
+          src={2: [NP + "Your passphrase cannot be less than 6 characters."]}))
+    A(Scn("newpass-too-long", ["lg_np1"], [L("c1", "lg_np1"), ("c1", "NEWPASS " + "p" * 51)], expect=D11,
+          src={2: [NP + "Your passphrase cannot exceed 50 characters."]}))
+    A(Scn("newpass-equal-to-user-name", ["lg_np2"], [L("c1", "lg_np2"), ("c1", "NEWPASS LG_NP2")], expect=D11,
+          src={2: [NP + "Your passphrase cannot be your username or current nick - syntax is: NEWPASS <new passphrase>"]}))
+    A(Scn("newpass-equal-to-nick", ["lg_np3"], [L("c1", "lg_np3"), ("c1", "NEWPASS <<c1>>")], expect=D11,
+          src={2: [NP + "Your passphrase cannot be your username or current nick - syntax is: NEWPASS <new passphrase>"]}))
+    A(Scn("newpass-success-then-login", ["lg_np4"],
+          [L("c1", "lg_np4"), ("c1", "NEWPASS fresh pass 99"), ("c1", "!quit"),
+           ("c9", "LOGIN lg_np4 fresh pass 99", dict(mesh=True)), ("c9", "!quit"), L("c8", "lg_np4", mesh=True)],
+          newpw={"lg_np4": "fresh pass 99"}, expect=D11,
+          src={2: [NP + "Password successfully changed."],
+               4: [NP + "AUTHENTICATION SUCCESSFUL as lg_np4", NP + "Remember: Nobody from CService will ever ask you for your password, do NOT give out your password to anyone claiming to be CService."],
+               6: [NP + "AUTHENTICATION FAILED as lg_np4 (Invalid Password)"]},
+          srcdb={"user_sec_history": r"lg_np4: NEWPASS ip='172\.22\.0\.1'", "users": r"password=<new: verified> .* scram=SCRAM-SHA-256\$"}))
+    A(Scn("newpass-usage", ["lg_np5"], [L("c1", "lg_np5"), ("c1", "NEWPASS")], expect=D11,
+          src={2: [NP + "SYNTAX: NEWPASS <new passphrase>"]}))
+    # --- SUSPENDME
+    A(Scn("suspendme-not-logged-in", [], [("c1", "SUSPENDME whatever")]))
+    A(Scn("suspendme-one-session", ["lg_sm1"], [L("c1", "lg_sm1"), ("c1", f"SUSPENDME {P('lg_sm1')}")]))
+    A(Scn("suspendme-two-sessions-wrong-password", ["lg_sm2"],
+          [L("c1", "lg_sm2"), L("c2", "lg_sm2"), ("c1", "SUSPENDME wrong")]))
+    A(Scn("suspendme-two-sessions", ["lg_sm3"],
+          [L("c1", "lg_sm3"), L("c2", "lg_sm3"), ("c1", f"SUSPENDME {P('lg_sm3')}", dict(mesh=True)),
+           L("c3", "lg_sm3", mesh=True)], expect={"all": j10}))
+    A(Scn("suspendme-usage", ["lg_sm4"], [L("c1", "lg_sm4"), ("c1", "SUSPENDME")]))
+    # --- saved notices
+    A(Scn("saved-notices", ["lg_nt"], [L("c1", "lg_nt", mesh=True), L("c2", "lg_nt")]))
+    A(Scn("saved-notices-admin", ["lg_nta"], [L("c1", "lg_nta", mesh=True)]))
+    # --- R5: a session with an account, and an account name the mesh refuses
+    A(Scn("sasl-session-login", ["alice"],
+          [("c1", "LOGIN alice alice-secret", dict(mesh=True))], clients={"c1": {"sasl": ("alice", "alice-secret")}}))
+    A(Scn("account-name-too-long-for-the-mesh (R5)", ["lg_toolongname1"], [L("c1", "lg_toolongname1", mesh=True)],
+          expect={"all": lambda kind, g, r: "R5"}))
+    return S
+
+
+def login_extras():
+    """Scenarios for X2 alone, with the config GNUWorld's run cannot take (README.md, "Stage 3"): the login delay
+    (X2 started with `login_delay = "45s"`) and TOTP switched on (`enable_totp = true`). Each reply is compared to
+    what GNUWorld's source says (`src`)."""
+    import seedgen
+    P = seedgen.password_of
+    NP = "NOTICE "
+    REMEMBER = NP + "Remember: Nobody from CService will ever ask you for your password, do NOT give out your password to anyone claiming to be CService."
+
+    def L(label, user, pw=None, extra="", **o):
+        return (label, f"LOGIN {user} {P(user) if pw is None else pw}{extra}", o)
+
+    S = []
+    A = S.append
+    A(Scn("delay: LOGIN inside login_delay (R2)", ["lg_u0"], [L("c1", "lg_u0"), L("c2", "lg_u0", wait=36)], x2only=True, group="delay",
+          src={1: [NP + "AUTHENTICATION FAILED as lg_u0 (Unable to login during reconnection, please try again in <N> seconds)"],
+               2: [NP + "AUTHENTICATION SUCCESSFUL as lg_u0", REMEMBER]}))
+    tk = lambda u: f" <<TOTP:{u}>>"
+    ok = lambda u, admin=False: [NP + f"AUTHENTICATION SUCCESSFUL as {u}"] + ([] if admin else [REMEMBER])  # the greeting is for level 0
+    A(Scn("totp-on: valid token", ["lg_totp"], [L("c1", "lg_totp", extra=tk("lg_totp"))], x2only=True, group="totp",
+          src={1: ok("lg_totp")}))
+    A(Scn("totp-on: wrong token", ["lg_totp"], [L("c1", "lg_totp", extra=" 000000")], x2only=True, group="totp",
+          src={1: [NP + "AUTHENTICATION FAILED as lg_totp (Invalid Token)"]}))
+    A(Scn("totp-on: missing token", ["lg_totp"], [L("c1", "lg_totp")], x2only=True, group="totp",
+          src={1: [NP + "AUTHENTICATION FAILED as lg_totp (Missing TOTP token)"]}))
+    A(Scn("totp-on: wrong password with a token", ["lg_totp"], [L("c1", "lg_totp", "nope" + tk("lg_totp"))], x2only=True,
+          group="totp", src={1: [NP + "AUTHENTICATION FAILED as lg_totp (Invalid Password)"]}))
+    A(Scn("totp-on: no key (R11)", ["lg_totpnokey"], [L("c1", "lg_totpnokey", extra=" 123456")], x2only=True, group="totp",
+          src={1: [NP + "AUTHENTICATION FAILED as lg_totpnokey due to an error. Please contact a CService representative"]}))
+    A(Scn("totp-on: admin without TOTP_REQ_IPR is exempt from IPR (R31)", ["lg_totpadm"],
+          [L("c1", "lg_totpadm", extra=tk("lg_totpadm"))], x2only=True, group="totp", src={1: ok("lg_totpadm", True)}))
+    A(Scn("totp-on: TOTP_REQ_IPR, IP denied", ["lg_totpreqd"], [L("c1", "lg_totpreqd", extra=tk("lg_totpreqd"))], x2only=True,
+          group="totp", src={1: [NP + "AUTHENTICATION FAILED as lg_totpreqd (IPR)"]}))
+    A(Scn("totp-on: TOTP_REQ_IPR, IP allowed", ["lg_totpreq"], [L("c1", "lg_totpreq", extra=tk("lg_totpreq"))], x2only=True,
+          group="totp", src={1: ok("lg_totpreq", True)}))
+    A(Scn("totp-on: user without TOTP, an extra word", ["lg_u0"], [L("c1", "lg_u0", extra=" extra")], x2only=True,
+          group="totp", src={1: [NP + "AUTHENTICATION FAILED as lg_u0 (Invalid Password)"]}))
+    return S
+
+
+def seedgen_users():
+    import seedgen
+    return seedgen.USERS
+
+
+def totp_now(user):
+    import seedgen
+    return seedgen.totp(seedgen.totp_key_of(user), time.time())
+
+
+class LoginStage:
+    """Runs each scenario against X and X2 in lockstep: one set of clients per side (a client cannot log in to both
+    services: the second AccountSet would be refused), the same lines sent to each side's service, replies and relay
+    lines normalised and compared, then the mesh account of each client and the rows both databases hold."""
+
+    def __init__(self, args, runner):
+        self.args, self.runner, self.results = args, runner, []
+        with open(args.admin_token) as fh:
+            self.token = fh.read().strip()
+        self.sid = 0
+
+    # -- comparison ------------------------------------------------------------------------------------------------
+
+    def record(self, sc, step, kind, gw, rw, extra=None):
+        """kind: replies | relay | routing | mesh | db:<table>. Rules: scenario.expect and the R7 mask."""
+        verdict, tags = ("same", []) if gw == rw else ("unexpected", [])
+        if verdict == "unexpected" and kind == "replies":
+            v, applied = classify(gw, rw, [])  # P11 (Latin-1 texts) and the other reply rules
+            if v == "expected":
+                verdict, tags = v, applied
+        if verdict == "unexpected" and kind == "relay":
+            # B2: GNUWorld's logAdminMessage lines end in a NUL byte or a space (as seen by the client); X2's do not
+            stripped = [l.rstrip("\x00 ") for l in gw]
+            if stripped != gw and stripped == rw:
+                verdict, tags = "expected", ["B2"]
+        if verdict == "unexpected" and not kind.endswith("-vs-source"):
+            fn = sc.expect.get("all")
+            tag = fn(kind, gw, rw) if fn else None
+            if tag:
+                verdict, tags = "expected", [tag]
+        res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": verdict, "tags": tags,
+               "gw": gw, "rw": rw}
+        if extra:
+            res.update(extra)
+        self.results.append(res)
+        mark = {"same": "SAME      ", "expected": "EXPECTED  ", "unexpected": "UNEXPECTED"}[verdict]
+        tg = f" [{','.join(tags)}]" if tags else ""
+        n = len(gw) if isinstance(gw, list) else 1
+        m = len(rw) if isinstance(rw, list) else 1
+        print(f"{mark} {sc.name}: {step} ({kind}){tg}  (X {n}, X2 {m})", flush=True)
+        if verdict != "same" or self.args.verbose:
+            for l in (gw if isinstance(gw, list) else [gw]):
+                print(f"      X : {l}")
+            for l in (rw if isinstance(rw, list) else [rw]):
+                print(f"      X2: {l}")
+
+    # -- one step on one side --------------------------------------------------------------------------------------
+
+    def replies(self, side, marks):
+        out = []
+        for label, c in side.clients.items():
+            for _, line in c.since(marks.get(label, 0)):
+                m = SRC.match(line)
+                if m and m.group(1).lower() == side.svc.lower():
+                    out.append(f"{label}: " + side.norm(f"{m.group(4)} {m.group(6)}"))
+        return sorted(out, key=lambda s: s.split(":", 1)[0])  # by client, each client's own order kept (stable)
+
+    def step(self, sc, side, n, label, text, opts):
+        """One line from `label`'s client of `side` to its service; returns (step name, replies, mesh or None)."""
+        if opts.get("wait"):
+            time.sleep(opts["wait"])
+        side.client(label, sc.clients.get(label))
+        if text == "!quit":  # the client leaves (its sessions end); the pseudo-step has no replies
+            side.clients[label].quit()
+            time.sleep(1.5)
+            return f"{n}. {label}: quits", [], None
+        marks = {l: c.mark() for l, c in side.clients.items()}
+        t0 = time.time()
+        t = text
+        for lab in re.findall(r"<<(\w+)>>", t):
+            t = t.replace(f"<<{lab}>>", side.clients[lab].nick if lab in side.clients else "nobodyhere")
+        t = re.sub(r"<<TOTP:(\w+)>>", lambda m: totp_now(m.group(1)), t)
+        side.clients[label].send(f"PRIVMSG {TARGET[side.svc]} :{t}")
+        time.sleep(self.args.min_wait)
+        while time.time() < t0 + self.args.max_wait:
+            newest = max([t0 + self.args.min_wait] + [ts for lab, c in side.clients.items() for ts, _ in c.since(marks.get(lab, 0))])
+            if time.time() - newest >= self.args.quiet:
+                break
+            time.sleep(0.05)
+        shown = re.sub(r"<<TOTP:\w+>>", "<token>", text)
+        name = f"{n}. {label}: {shown if len(shown) < 70 else shown[:67] + '...'}"
+        mesh = None
+        if opts.get("mesh"):
+            time.sleep(0.4)
+            st = mesh_accounts(self.token, [c.nick for c in side.clients.values()])
+            mesh = [f"{lab}: {st.get(c.nick)}" for lab, c in side.clients.items()]
+        return name, self.replies(side, marks), mesh
+
+    # -- the database rows -----------------------------------------------------------------------------------------
+
+    def db_state(self, container, side, sc):
+        """The rows the scenario's users left, normalised: timestamps near now become <now>, nicks <label>, the
+        user's password as <seed> / the new password's form, the SCRAM record as its shape."""
+        import seedgen
+        if not sc.users:
+            return {}
+        names = ", ".join("'" + u.lower() + "'" for u in sc.users)
+        now = int(time.time())
+        ts = lambda v: "-" if v in ("", None) else ("0" if v == "0" else ("<now>" if abs(int(v) - now) < 900 else v))
+        out = {}
+        rows = psql_rows(container, f"SELECT id, user_name, password, flags, maxlogins, scram_record, totp_key, "
+                                    f"COALESCE(last_updated_by,''), last_updated, language_id FROM users WHERE lower(user_name) IN ({names}) ORDER BY id;")
+        users = {}
+        lines = []
+        for r in rows:
+            uid, name, pw, flags, ml, scram, key, by, upd, lang = r
+            users[uid] = name
+            seed_pw = seedgen.gw_password(seedgen.password_of(name), name=name) if name in seedgen.USERS else None
+            if pw == seed_pw:
+                pwd = "<seed>"
+            elif name.lower() in sc.newpw:
+                pwd = "<new: verified>" if seedgen.password_ok(pw, sc.newpw[name.lower()]) else f"<new: NOT the new password> {pw}"
+            else:
+                pwd = f"<changed: {'well-formed' if re.fullmatch(r'.{8}[0-9a-f]{32}', pw) else 'malformed'}>"
+            m = re.fullmatch(r"SCRAM-SHA-256\$(\d+):([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)", scram)
+            sh = "-" if not scram else (f"SCRAM-SHA-256${m.group(1)}:<salt {len(m.group(2))}>${len(m.group(3))}:{len(m.group(4))}" if m else f"<malformed: {scram[:30]}>")
+            lines.append(f"{name}: password={pwd} flags={int(flags):#06x} maxlogins={ml} scram={sh} totp_key={'<set>' if key else '-'} "
+                         f"last_updated_by={side.norm(by)!r} last_updated={ts(upd)} language={lang}")
+        out["users"] = lines
+        ids = ", ".join(users) or "0"
+        out["users_lastseen"] = [f"{users[r[0]]}: last_seen={ts(r[1])} hostmask={side.norm(r[2])!r} ip={r[3]!r} last_updated={ts(r[4])}"
+                                 for r in psql_rows(container, f"SELECT user_id, last_seen, COALESCE(last_hostmask,''), COALESCE(last_ip,''), last_updated FROM users_lastseen WHERE user_id IN ({ids}) ORDER BY user_id;")]
+        out["user_sec_history"] = [f"{r[1]}: {r[2]} ip={r[3]!r} hostmask={side.norm(r[4])!r} ident={r[5]!r} ts={ts(r[6])} deleted={r[7]}"
+                                   for r in psql_rows(container, f"SELECT user_id, user_name, command, ip, hostmask, ident, timestamp, deleted FROM user_sec_history WHERE user_id IN ({ids}) ORDER BY timestamp, command, hostmask;")]
+        out["ip_restrict"] = [f"{users[r[0]]}: {r[1]} type={r[2]} expiry={'permanent' if r[3] in ('0', '') else 'expiring'} last_used={ts(r[4])}"
+                              for r in psql_rows(container, f"SELECT user_id, value, type, COALESCE(expiry,0), last_used FROM ip_restrict WHERE user_id IN ({ids}) ORDER BY user_id, value;")]
+        out["userlog"] = [f"{users[r[0]]}: event={r[1]} message={side.norm(r[2])!r} ts={ts(r[3])}"
+                          for r in psql_rows(container, f"SELECT user_id, event, message, ts FROM userlog WHERE user_id IN ({ids}) ORDER BY ts, event, message;")]
+        out["notices"] = [f"{users[r[0]]}: {r[1]!r}" for r in psql_rows(container, f"SELECT user_id, message FROM notices WHERE user_id IN ({ids}) ORDER BY last_updated;")]
+        return out
+
+    # -- the relay channels ----------------------------------------------------------------------------------------
+
+    @staticmethod
+    def expected_channel(text):
+        """Which of X2's two channels GNUWorld's source sends a line to: logPrivAdminMessage for the failed-login
+        alerts and the login of a level 900 or higher admin (cservice.cc 7226-7234, 7274-7279, 8505-8514)."""
+        if re.search(r"\d+ failed logins for ", text) or re.search(r"has authenticated .*at level \d+\)$", text):
+            return "priv"
+        return "relay"
+
+    def relay_lines(self, obs, mark, side):
+        """The relay lines of one side after `mark`: (channel kind, kind of message, text); X's own housekeeping
+        lines ([I] ..., its timers) are left out."""
+        out = []
+        pat = re.compile(r"^:(\S+) (NOTICE|PRIVMSG) (#\S+) :(.*)$")
+        chans = (RELAY_GW,) if side.svc == GW else (RELAY_RW, RELAY_PRIV_RW)
+        for _, line in obs.since(mark):
+            m = pat.match(line)
+            if not m or m.group(3).lower() not in chans:
+                continue
+            text = side.norm(m.group(4))
+            if text.startswith("[X] [I] "):
+                continue
+            out.append((("priv" if m.group(3).lower() == RELAY_PRIV_RW else "relay"), m.group(2), text))
+        return out
+
+    # -- a scenario ------------------------------------------------------------------------------------------------
+
+    def play(self, sc, side, obs):
+        """Runs the scenario's steps on one side only, then reads its relay lines and its database's rows. The two
+        sides run one after the other: a client logged in through one service is seen by the other (it binds a
+        client the mesh gives an account, and counts it against MAXLOGINS), so lockstep runs would not be a test of
+        either service's own count."""
+        mark_obs = obs.mark()
+        steps, meshes = [], []
+        try:
+            for n, st in enumerate(sc.steps, 1):
+                opts = st[2] if len(st) > 2 else {}
+                name, rep, mesh = self.step(sc, side, n, st[0], st[1], opts)
+                steps.append((name, rep))
+                if mesh is not None:
+                    meshes.append((f"{n}. mesh account after {st[0]}'s step", mesh))
+            time.sleep(self.args.quiet + 0.8)
+            relay = self.relay_lines(obs, mark_obs, side)
+        finally:
+            for c in side.clients.values():
+                c.quit()
+            time.sleep(1.0)
+        return {"steps": steps, "meshes": meshes, "relay": relay, "side": side}
+
+    def run_scenario(self, sc, obs):
+        self.sid += 1
+        print(f"\n== {sc.name} ==", flush=True)
+        sides = (Side(GW, self.runner.run_id, self.sid, self.runner), Side(RW, self.runner.run_id, self.sid, self.runner))
+        if sc.x2only:
+            r = self.play(sc, sides[1], obs)
+            for n, want in sc.src.items():
+                got = [x.split(": ", 1)[1] for x in r["steps"][n - 1][1]]
+                self.record(sc, f"{r['steps'][n - 1][0]} against the source", "replies-vs-source", want, got)
+            return
+        g = self.play(sc, sides[0], obs)
+        r = self.play(sc, sides[1], obs)
+        for (name, gr), (_, rr) in zip(g["steps"], r["steps"]):
+            self.record(sc, name, "replies", gr, rr)
+        for (name, gm), (_, rm) in zip(g["meshes"], r["meshes"]):
+            self.record(sc, name, "mesh", gm, rm)
+        gl = [f"{k} {t}" for _, k, t in g["relay"]]
+        rl = [f"{k} {t}" for _, k, t in r["relay"]]
+        if gl or rl:
+            self.record(sc, "relay channel lines", "relay", gl, rl)
+            # routing: which of X2's two channels GNUWorld's source sends each line to
+            self.record(sc, "relay line routing (relay or priv channel, as GNUWorld's source)", "routing",
+                        [f"{self.expected_channel(t)}: {t}" for _, _, t in r["relay"]],
+                        [f"{ch}: {t}" for ch, _, t in r["relay"]])
+        for n, want in sc.src.items():  # X2's replies against GNUWorld's source (a command its build has off)
+            got = [x.split(": ", 1)[1] for x in r["steps"][n - 1][1]]
+            self.record(sc, f"{r['steps'][n - 1][0]} against the source", "replies-vs-source", want, got)
+        # the rows are read once both halves are done: a service also binds the clients the other half logged in at
+        # connect (SASL), and writes their rows to its own copy
+        dg, dr = self.db_state(DB_A, g["side"], sc), self.db_state(DB_B, r["side"], sc)
+        r["db"] = dr
+        for table, rx in sc.srcdb.items():
+            hit = [l for l in r["db"].get(table, []) if re.search(rx, l)]
+            self.record(sc, f"X2's rows of {table} hold /{rx}/ (as the source writes them)", "db-vs-source", ["match"],
+                        ["match"] if hit else ["no row matches: " + "; ".join(r["db"].get(table, []))])
+        for table in ("users", "users_lastseen", "user_sec_history", "ip_restrict", "userlog", "notices"):
+            a, b = dg.get(table, []), dr.get(table, [])
+            if not a and not b:
+                continue
+            # R7: GNUWorld's commit writes F_LOGGEDIN (0x02) into users.flags, X2 never does
+            if table == "users":
+                for i, l in enumerate(a):
+                    m = re.search(r" flags=(0x[0-9a-f]+) ", l)
+                    if m and int(m.group(1), 16) & 2:
+                        a[i] = l.replace(m.group(0), f" flags={int(m.group(1), 16) & ~2:#06x} ")
+                        self.r7 = getattr(self, "r7", 0) + 1
+                for l in b:
+                    m = re.search(r" flags=(0x[0-9a-f]+) ", l)
+                    if m and int(m.group(1), 16) & 2:
+                        self.record(sc, "X2 wrote F_LOGGEDIN (0x02) into users.flags", "db:users", [], [l])
+            self.record(sc, f"rows of {table}", f"db:{table}", a, b)
+        if any(seedgen_users().get(u, {}).get("notices") for u in sc.users):  # delivered and deleted
+            left = {}
+            for db in (DB_A, DB_B):
+                left[db] = [f"{u}: {psql(db, f'SELECT count(*) FROM notices n JOIN users x ON x.id = n.user_id WHERE lower(x.user_name) = lower($${u}$$)')} saved notice(s) left"
+                            for u in sc.users]
+            self.record(sc, "saved notices left in the table after the login", "db:notices-left", left[DB_A], left[DB_B])
+
+    def run(self):
+        obs = self.runner.new_client(label="o")
+        for ch in (RELAY_GW, RELAY_RW, RELAY_PRIV_RW):
+            obs.send(f"JOIN {ch}")
+        time.sleep(2.0)
+        only = self.args.only
+        for sc in (login_extras() if self.args.extras else login_scenarios()):
+            if only and not any(o in sc.name for o in only):
+                continue
+            self.run_scenario(sc, obs)
+        obs.quit()
+        if not self.args.extras and not only:
+            # R7: GNUWorld's commit writes F_LOGGEDIN (0x02) into users.flags; X2 must never write it
+            sc = Scn("users.flags F_LOGGEDIN (0x02) after the stage", [], [], expect={"all": lambda k, g, r: "R7" if r == ["0 user(s)"] else None})
+            n = lambda db: [psql(db, "SELECT count(*) FROM users WHERE (flags & 2) <> 0") + " user(s)"]
+            self.record(sc, "users with 0x02 set in users.flags", "db:flags", n(DB_A), n(DB_B))
+        if getattr(self, "r7", 0):
+            print(f"\nR7: X's commit wrote 0x02 into users.flags {self.r7} time(s); masked (X2 never wrote it)")
+        counts = {"same": 0, "expected": 0, "unexpected": 0}
+        by_tag = {}
+        for r in self.results:
+            counts[r["verdict"]] += 1
+            for t in r["tags"]:
+                by_tag[t] = by_tag.get(t, 0) + 1
+        print(f"\n== login stage ==\ncompared: {sum(counts.values())}  same: {counts['same']}  expected difference: "
+              f"{counts['expected']}  unexpected difference: {counts['unexpected']}  by tag: {by_tag}")
+        return counts["unexpected"]
+
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--only", action="append", help="run only cases whose name or group matches (repeatable)")
@@ -1001,17 +1529,20 @@ def main():
                    help="bearer token of the mesh's admin API (hub1 is on 127.0.0.1:35500; read only: /state)")
     p.add_argument("--accounts-file", default=os.path.expanduser("~/.config/ircu3/irc-up-cs/accounts.txt"),
                    help="the run's accounts.txt (the passwords of alice, bob and carol for X's LOGIN; read only)")
+    p.add_argument("--login", action="store_true", help="after the other stages, run the phase 3 login stage (README.md)")
+    p.add_argument("--login-only", action="store_true", help="run only the phase 3 login stage")
+    p.add_argument("--extras", action="store_true", help="with the login stage: run the X2-only scenarios (login delay, TOTP on; README.md)")
     p.add_argument("--json", help="write the results to this file")
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    if not args.sync_only:
+    if not args.sync_only and not args.login_only:
         r.run_cases(args.only)
-    if not args.no_flood and not args.only and not args.sync_only:
+    if not args.no_flood and not args.only and not args.sync_only and not args.login_only:
         r.flood_case("HELP")
         r.flood_case("SHOWIGNORE", 14)  # 3 points a line
         r.flood_case("HELP LOGIN", 12)  # a two-word command (the flood relay line names both words)
-    bad = r.summary() if not args.sync_only else 0
+    bad = r.summary() if not (args.sync_only or args.login_only) else 0
     if args.sync or args.sync_only:
         if not args.rw_log:
             sys.exit("--rw-log is needed by the sync stage")
@@ -1028,6 +1559,10 @@ def main():
             print(f"FAIL {x['step']}")
         bad += len(failed)
         r.results += ss.results
+    if args.login or args.login_only:
+        ls = LoginStage(args, r)
+        bad += ls.run()
+        r.results += ls.results
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(r.results, fh, indent=1)
