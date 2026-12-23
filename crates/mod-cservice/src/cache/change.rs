@@ -62,10 +62,16 @@ pub enum CacheChange {
         /// `channels.id`.
         id: i32,
     },
-    /// A held channel's row changed.
+    /// A held channel's row changed, with what the auto-topic reads of the row before (T4).
     ChannelChanged {
         /// `channels.id`.
         id: i32,
+        /// `channels.description` before.
+        description_before: String,
+        /// `channels.url` before.
+        url_before: String,
+        /// `channels.flags` before.
+        flags_before: u32,
     },
     /// A held channel is gone, or its `registered_ts` is 0: purged, with its levels and bans.
     ChannelPurged {

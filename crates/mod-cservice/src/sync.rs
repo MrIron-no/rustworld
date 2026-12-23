@@ -452,7 +452,11 @@ impl Cservice {
     /// Acts on what the cache reports, from `origin`.
     fn on_changes(&mut self, ctx: &Ctx, net: &State, origin: Origin, changes: &[CacheChange]) {
         self.log_clashes(ctx, changes);
-        self.mark_used(changes, self.current_time(Cservice::now()));
+        let now_db = self.current_time(Cservice::now());
+        self.mark_used(changes, now_db);
+        if origin == Origin::Notify {
+            self.web_auto_topics(ctx, net, changes, now_db);
+        }
         if origin != Origin::InitialLoad {
             // At the load the bindings are made from the snapshot afterwards (`bind_all`).
             self.account_changes(ctx, net, changes);
@@ -471,6 +475,33 @@ impl Cservice {
             };
             if let Some(chan) = self.cache.channel_mut(id) {
                 chan.rt.last_used = now_db;
+            }
+        }
+    }
+
+    /// T4: GNUWorld's `doAutoTopic` of every changed channel row (cservice.cc 2678), for a change from the web only (a
+    /// notified one): a row whose description or url changed, or whose AUTOTOPIC turned on. X's own writes (the idle
+    /// part's AUTOJOIN) set no topic.
+    fn web_auto_topics(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange], now_db: i64) {
+        for c in changes {
+            let CacheChange::ChannelChanged {
+                id,
+                description_before,
+                url_before,
+                flags_before,
+            } = c
+            else {
+                continue;
+            };
+            let Some(chan) = self.cache.channel(*id) else {
+                continue;
+            };
+            let at = crate::cache::records::channel_flags::F_AUTOTOPIC;
+            let changed = chan.record.description != *description_before
+                || chan.record.url != *url_before
+                || (flags_before & at == 0 && chan.record.has(at));
+            if changed {
+                self.do_auto_topic(ctx, net, *id, now_db);
             }
         }
     }

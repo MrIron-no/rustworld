@@ -348,15 +348,23 @@ when it is missing) set to now, as GNUWorld's cache timer does, so an account in
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "account.set",    # cservice: the account of a client at LOGIN and the account flags of logged-in clients (GNUWorld's UserLogin and sendAccountFlags)
-    "pseudo",         # cservice: its pseudo-user X: the command replies and CTCP answers
-    "server.notice",  # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
+    "account.set",        # cservice: the account of a client at LOGIN and the account flags of logged-in clients (GNUWorld's UserLogin and sendAccountFlags)
+    "channel.burst",      # cservice: X's joins of its registered channels, opped, with their modes (GNUWorld's BurstChannels and JOIN)
+    "channel.burst.ts",   # cservice: those joins with the channel's registration TS, which an older TS takes over
+    "channel.clearmode",  # cservice: CLEARMODE in registered channels
+    "channel.invite",     # cservice: INVITE and the auto-invite at login
+    "channel.kick",       # cservice: KICK in registered channels
+    "channel.mode",       # cservice: X's op, deop, voice and devoice in registered channels and the modes it sets there; the server's +R and its op of X (GNUWorld's doTheRightThing and mode enforcement)
+    "channel.register",   # cservice: +R on registered channels (at the burst, on a join and when X reops itself)
+    "channel.topic",      # cservice: the auto-topic and TOPIC in registered channels
+    "pseudo",             # cservice: its pseudo-user X: the command replies and CTCP answers
+    "server.notice",      # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
 ]
 nicks = [
-    "X",              # cservice: its pseudo-user
+    "X",                  # cservice: its pseudo-user
 ]
-max_pseudo_users = 1  # cservice: 1 pseudo-user
-umodes = "idk"        # cservice: +idk on its pseudo-user
+max_pseudo_users = 1      # cservice: 1 pseudo-user
+umodes = "idk"            # cservice: +idk on its pseudo-user
 ```
 
 `pseudo` is X itself; `server.notice` carries the flood warnings and the web notices to `relay_channel`, as

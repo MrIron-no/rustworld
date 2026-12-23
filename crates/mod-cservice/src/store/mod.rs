@@ -4,6 +4,7 @@
 //! ([`texts`]); the cache of phase 2 is [`crate::cache`]. GNUWorld's tables and columns are never created or altered;
 //! the only objects RustWorld adds are the notify triggers on them and its own schema ([`notify`]).
 
+pub mod channels;
 pub mod logs;
 pub mod notify;
 pub mod reads;

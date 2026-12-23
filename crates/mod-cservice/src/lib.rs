@@ -26,7 +26,14 @@
 //! The expiry timer runs every `expire_interval` (GNUWorld's `scheduleExpireCheck`, cservice.cc 2944-2953); in phase
 //! 1 it lifts the ignores that have ended. The cache timer runs every `cache_interval` (2955-2960): the
 //! `users_lastseen` refresh of users logged in for over a day, and every channel's FORCE cleared (phase 4). The
-//! sync's reconcile runs 5 s after the load and every 10 minutes ([`sync`]).
+//! sync's reconcile runs 5 s after the load and every 10 minutes ([`sync`]). Phase 5 adds the idle part to the cache
+//! timer and the reop timer, every `connection_check_frequency` ([`channel::presence`]).
+//!
+//! # Presence
+//!
+//! Phase 5 (specs/2026-12-23-mod-cservice-phase-5.md): X joins its AUTOJOIN channels when its pseudo-user appears,
+//! keeps itself opped, enforces NOOP, STRICTOP and SUSPEND, sets the auto-topic, ops and voices on join and parts idle
+//! channels ([`channel`]).
 //!
 //! # Config reload
 //!
@@ -58,6 +65,7 @@ use rustworld_core::{
     BoxFuture, Ctx, Delivery, EventKind, Manifest, Module, ModuleError, NetEvent, Scope,
     Subscription,
 };
+use rustworld_mesh::{InboundTarget, State};
 
 use crate::cache::Cache;
 pub use crate::config::Config;
@@ -121,6 +129,9 @@ pub fn manifest(config: &Config) -> Manifest {
             EventKind::UserKilled,
             EventKind::Timer,
             EventKind::DbNotify,
+            EventKind::Join,
+            EventKind::MemberStatus,
+            EventKind::ChannelModeChange,
         ]),
         scopes: SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
         network: NetworkNeeds {
@@ -168,6 +179,12 @@ pub struct Cservice {
     hello_blocks: std::collections::BTreeMap<String, i64>,
     /// The channels X joined (GNUWorld's `joinCount`).
     join_count: i64,
+    /// Whether this load has burst its channels (T8).
+    bursted: bool,
+    /// X's last join seen: the channel (casefolded) and its update ([`channel::presence`]).
+    own_join: Option<(String, Option<rustworld_core::StateSeq>)>,
+    /// The reop timer (`connection_check_frequency`), once armed.
+    reop_timer: Option<u64>,
 }
 
 impl Cservice {
@@ -189,6 +206,9 @@ impl Cservice {
             total_commands: 0,
             loaded_at: 0,
             join_count: 0,
+            bursted: false,
+            own_join: None,
+            reop_timer: None,
         }
     }
 
@@ -237,6 +257,27 @@ impl Cservice {
         Ok(())
     }
 
+    /// Arms the reop timer (GNUWorld's `scheduleDbConnectionCheck`, cservice.cc 2928-2935, T10).
+    fn arm_reop(&mut self, ctx: &Ctx) -> Result<(), ModuleError> {
+        let every = self
+            .config
+            .connection_check_frequency
+            .max(Duration::from_secs(1));
+        let id = ctx
+            .set_timer(every)
+            .map_err(|e| ModuleError::Other(format!("arming the reop timer: {e}")))?;
+        self.reop_timer = Some(id);
+        Ok(())
+    }
+
+    /// The reop timer: `performReops` (T10), the timer armed again.
+    pub(crate) fn on_reop_timer(&mut self, ctx: &Ctx, net: &State) {
+        self.perform_reops(ctx, net, self.current_time(Cservice::now()));
+        if let Err(e) = self.arm_reop(ctx) {
+            ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
+        }
+    }
+
     /// What the load does once the cache is up, at local time `now_ms`: the login delay (R2), the TOTP switch warning
     /// (R11) and the bindings of the snapshot.
     pub(crate) fn loaded(&mut self, ctx: &Ctx, now_ms: u64) {
@@ -257,6 +298,8 @@ impl Cservice {
             &format!("updated {refreshed} last_seen records for people logged in for >24 hours"),
         );
         self.clear_forces(ctx);
+        let now_db = self.current_time(Cservice::now());
+        self.part_idle_channels(ctx, &ctx.snapshot(), now_db).await;
         if let Err(e) = self.arm_cache(ctx) {
             ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
         }
@@ -323,6 +366,7 @@ impl Module for Cservice {
             }
             self.loaded(ctx, rustworld_util::time::now_unix_ms());
             self.arm_cache(ctx)?;
+            self.arm_reop(ctx)?;
             self.arm_expire(ctx)
         })
     }
@@ -337,6 +381,11 @@ impl Module for Cservice {
                 NetEvent::Message(msg) => {
                     let now = Cservice::now();
                     let now_db = self.current_time(now);
+                    if let InboundTarget::Channel(channel) = &msg.target {
+                        // `OnChannelMessage`, `OnChannelNotice` and `OnChannelCTCP` look the channel up first
+                        // (cservice.cc 914, 1069, 1159): a message in it marks it used (T5).
+                        self.touch_channel(channel, now_db);
+                    }
                     self.on_message(ctx, &d.snapshot, msg, now, now_db).await;
                 }
                 NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
@@ -349,6 +398,7 @@ impl Module for Cservice {
                         self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
                     self.on_user_connected(ctx, &d.snapshot, *session, *kind, now_ms, now_db)
                         .await;
+                    self.burst_on_connect(ctx, &d.snapshot, *session, now_db);
                 }
                 NetEvent::AccountChange { session, account } => {
                     let account = account.as_deref();
@@ -356,6 +406,36 @@ impl Module for Cservice {
                 }
                 NetEvent::Timer { id } if self.expire_timer == Some(*id) => {
                     self.on_expire(ctx, Cservice::now());
+                }
+                NetEvent::Timer { id } if self.reop_timer == Some(*id) => {
+                    self.on_reop_timer(ctx, &d.snapshot);
+                }
+                NetEvent::Join {
+                    channel, session, ..
+                } => {
+                    let now_db = self.current_time(Cservice::now());
+                    self.on_channel_join(ctx, &d.snapshot, channel, *session, d.seq, now_db);
+                }
+                NetEvent::MemberStatus {
+                    channel,
+                    session,
+                    op,
+                    was_op,
+                    by,
+                    ..
+                } => {
+                    let now_db = self.current_time(Cservice::now());
+                    self.on_member_status(
+                        ctx,
+                        &d.snapshot,
+                        channel,
+                        *session,
+                        *op,
+                        *was_op,
+                        *by,
+                        d.seq,
+                        now_db,
+                    );
                 }
                 NetEvent::Timer { id } if self.cache_timer == Some(*id) => {
                     self.on_cache_timer(ctx).await;
@@ -372,6 +452,7 @@ impl Module for Cservice {
                     // R2: a (re)established link starts the login delay; a `Resync` alone (a module that fell
                     // behind) does not, so an overflowed inbox cannot hold logins back.
                     self.start_login_delay(self.current_time(Cservice::now()));
+                    self.burst_on_ready(ctx, &d.snapshot, self.current_time(Cservice::now()));
                 }
                 NetEvent::Resync => {
                     self.reconcile(ctx, &d.snapshot).await;

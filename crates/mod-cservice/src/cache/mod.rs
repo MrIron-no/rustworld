@@ -499,7 +499,12 @@ impl Cache {
             Some(e) => {
                 let before = std::mem::replace(&mut e.record, c);
                 let old_key = name_key(&before.name);
-                out.push(CacheChange::ChannelChanged { id });
+                out.push(CacheChange::ChannelChanged {
+                    id,
+                    description_before: before.description.clone(),
+                    url_before: before.url.clone(),
+                    flags_before: before.flags,
+                });
                 if old_key != key {
                     let others = same_names(&self.channels, &old_key, |e| &e.record.name);
                     release(&mut self.channel_names, &old_key, id, others.into_iter());

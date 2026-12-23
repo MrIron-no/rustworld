@@ -471,6 +471,8 @@ async fn the_login_delay_starts_at_the_load_and_at_ready() {
         Sent::ToUser(BOB, "AUTHENTICATION SUCCESSFUL as bob".into())
     );
     m.handle(&ctx, deliver(NetEvent::Ready)).await.unwrap();
+    // The Ready also bursts X's channels (phase 5): the server's +R on #coder-com.
+    let _ = log.take().await;
     let (t, t_db) = at(&m, now + 60);
     m.on_message(
         &ctx,

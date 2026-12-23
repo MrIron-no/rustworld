@@ -320,7 +320,12 @@ fn each_change_is_reported() {
                 ..channel(2, "#c")
             })
         ),
-        [CacheChange::ChannelChanged { id: 2 }]
+        [CacheChange::ChannelChanged {
+            id: 2,
+            description_before: channel(2, "#c").description,
+            url_before: String::new(),
+            flags_before: channel(2, "#c").flags,
+        }]
     );
     let lk = Key::Level {
         channel_id: 2,

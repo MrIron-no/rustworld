@@ -23,6 +23,7 @@
 
 pub mod bans;
 pub mod enforce;
+pub mod presence;
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Channel as NetChannel, SessionId, Source, State};
