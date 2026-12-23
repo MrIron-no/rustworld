@@ -117,6 +117,7 @@ mod tests {
         assert!(sub.matches(&NetEvent::UserConnected {
             session: sid(1),
             nick: "n".into(),
+            kind: crate::event::ConnectKind::Live,
         }));
     }
 

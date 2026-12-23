@@ -592,6 +592,7 @@ fn nick_change_before_connect_taking_the_old_nick() {
             NetEvent::UserConnected {
                 session: sid(2),
                 nick: "Nick".into(),
+                kind: rustworld_core::ConnectKind::Burst,
             },
         ]
     );
@@ -741,6 +742,7 @@ fn new_user_gets_field_events_then_memberships() {
             NetEvent::UserConnected {
                 session: sid(1),
                 nick: "a".into(),
+                kind: rustworld_core::ConnectKind::Burst,
             },
             NetEvent::AccountChange {
                 session: sid(1),
@@ -1475,7 +1477,7 @@ fn minimal_and_ordered(old: &State, new: &State) -> Result<(), TestCaseError> {
             NetEvent::UserQuit { .. } | NetEvent::UserKilled { .. } => {
                 prop_assert!(!connected, "removal {} after a connect: {:#?}", i, events);
             }
-            NetEvent::UserConnected { session, nick } => {
+            NetEvent::UserConnected { session, nick, .. } => {
                 connected = true;
                 prop_assert!(
                     !held_by_other(&view, *session, nick),

@@ -332,6 +332,7 @@ async fn a_user_connecting_or_logging_in_with_an_oper_account_is_opered() {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     assert_eq!(h.modes(), [(sid(1), oper_as(Some("admin")))]);
     // carol logs in as bob.
@@ -341,6 +342,7 @@ async fn a_user_connecting_or_logging_in_with_an_oper_account_is_opered() {
     h.deliver(NetEvent::UserConnected {
         session: sid(5),
         nick: "eve".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     h.set_account(4, Some("dave"));
     assert!(h.modes().is_empty());
@@ -352,6 +354,7 @@ async fn a_confirmed_oper_is_logged_like_gnuworlds_remote_oper() {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     // The runner is told to pass its outcome on, until it came.
     let acts = h.acts();
@@ -394,6 +397,7 @@ async fn a_level_change_re_classes_a_user_it_opered() {
     h.deliver(NetEvent::UserConnected {
         session: sid(2),
         nick: "bob".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     h.confirm_all();
     h.logs();
@@ -420,6 +424,7 @@ fn alice_opered() -> Harness {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     h.confirm_all();
     h.logs();
@@ -572,6 +577,7 @@ async fn a_refused_class_is_logged_once_and_not_asked_again() {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     h.set_account(7, Some("alice"));
     let refused = Outcome::Refused("refused: service: operator class not granted".into());
@@ -621,6 +627,7 @@ async fn without_the_instance_scope_it_is_inert_and_warns_once() {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     assert!(h.modes().is_empty());
     assert_eq!(
@@ -696,6 +703,7 @@ fn alice_oper_pending() -> (Harness, (ActionId, SessionId, UserOpMode)) {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     let mut acts = h.acts();
     assert_eq!(acts.len(), 1);
@@ -833,6 +841,7 @@ async fn a_demotion_to_a_class_the_grant_lacks_deopers() {
     h.deliver(NetEvent::UserConnected {
         session: sid(1),
         nick: "alice".into(),
+        kind: rustworld_core::ConnectKind::Live,
     });
     assert_eq!(h.confirm_all(), [(sid(1), oper_as(Some("admin")))]);
     h.logs();

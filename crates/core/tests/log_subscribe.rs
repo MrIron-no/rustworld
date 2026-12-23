@@ -416,6 +416,7 @@ async fn log_records_leave_room_in_the_inbox_for_network_events() {
             event: NetEvent::UserConnected {
                 session: rustworld_mesh::SessionId(n),
                 nick: format!("u{n}"),
+                kind: rustworld_core::ConnectKind::Live,
             },
             snapshot: Arc::new(State::new()),
             seq: None,

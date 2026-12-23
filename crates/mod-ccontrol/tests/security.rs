@@ -2201,6 +2201,7 @@ async fn a_guest_reconnect_at_exactly_the_limit_is_not_glined() {
             NetEvent::UserConnected {
                 session: sid(3000),
                 nick: "Guest12345".to_owned(),
+                kind: rustworld_core::ConnectKind::Live,
             },
             None,
         )
@@ -2224,6 +2225,7 @@ async fn a_guest_reconnect_at_exactly_the_limit_is_not_glined() {
             NetEvent::UserConnected {
                 session: sid(3001),
                 nick: "Guest54321".to_owned(),
+                kind: rustworld_core::ConnectKind::Live,
             },
             None,
         )
@@ -2268,6 +2270,7 @@ async fn unidented_clients_are_never_denied_or_glined_for_their_ident() {
                 NetEvent::UserConnected {
                     session: sid(session),
                     nick,
+                    kind: rustworld_core::ConnectKind::Live,
                 },
                 None,
             )
@@ -2331,6 +2334,7 @@ async fn automatic_glines_are_never_wider_than_a_16_or_a_32() {
                     NetEvent::UserConnected {
                         session: sid(s),
                         nick,
+                        kind: rustworld_core::ConnectKind::Live,
                     },
                     None,
                 )

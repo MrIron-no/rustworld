@@ -55,6 +55,8 @@ pub enum NetEvent {
         session: SessionId,
         /// Its nick.
         nick: String,
+        /// A new connection or a user brought by a burst, a heal or a correction (see [`ConnectKind`]).
+        kind: ConnectKind,
     },
     /// A user quit.
     UserQuit {
@@ -417,6 +419,19 @@ pub enum JoinKind {
     Create,
     /// A membership that came with a net burst (GNUWorld's `JoinKind::Burst`): a P10 `BURST`, a service's burst join,
     /// a merge of a linking server, or any membership no join event accounts for.
+    Burst,
+}
+
+/// How a user arrived on the network ([`NetEvent::UserConnected`]), as GNUWorld tells a client's `NICK` from a net
+/// burst (`OnNick` and `isBursting()`). RustWorld reads it from the ircu3 events that introduced the user (see
+/// [`crate::derive`], "Connect kinds").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ConnectKind {
+    /// A new connection: a mesh client connect or introduction in the update's events, or a P10 `NICK` introduction
+    /// from a server that is not bursting.
+    Live,
+    /// Any other arrival: a `Merge` (a linking server or a netsplit heal), a P10 burst, a correction of a full
+    /// update, or a user no introducing event accounts for.
     Burst,
 }
 

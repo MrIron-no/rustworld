@@ -38,7 +38,8 @@ pub use ctx::{
     SubmitError,
 };
 pub use event::{
-    Delivery, EventKind, GoneReason, JoinKind, NetEvent, PoolEvent, StateSeq, Subscription,
+    ConnectKind, Delivery, EventKind, GoneReason, JoinKind, NetEvent, PoolEvent, StateSeq,
+    Subscription,
 };
 pub use grant::{Grant, NetworkNeeds, RegistrationCheck};
 pub use handover::{

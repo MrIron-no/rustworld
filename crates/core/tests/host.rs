@@ -271,6 +271,7 @@ fn connected(n: u128) -> NetEvent {
     NetEvent::UserConnected {
         session: SessionId(n),
         nick: format!("u{n}"),
+        kind: rustworld_core::ConnectKind::Live,
     }
 }
 

@@ -175,6 +175,7 @@ async fn connect_and_account_change_bind() {
         NetEvent::UserConnected {
             session: FRANK,
             nick: "frank".into(),
+            kind: rustworld_core::ConnectKind::Live,
         },
     )
     .await;

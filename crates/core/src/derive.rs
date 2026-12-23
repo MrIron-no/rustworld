@@ -55,6 +55,16 @@
 //! [`JoinKind::Burst`]. The channel's existence is judged by `old` and the earlier hints, so a channel emptied and
 //! joined again within one update counts its rejoin as live.
 //!
+//! # Connect kinds
+//! Each `UserConnected` carries a [`ConnectKind`], GNUWorld's tell of a client's `NICK` from a net burst (`OnNick` with
+//! `isBursting()`, mod.cservice cservice.cc 4467-4473):
+//! - a mesh `UserConnect`, `UserRegister`, `UserIntroduce` or `HydraIntroduce` among `hints`: [`ConnectKind::Live`];
+//! - a P10 `NICK` introduction (in `P10Ops`) from a server that is not bursting, nor any server between it and the
+//!   border, as `old` and the earlier hints leave them (a `SERVER` line's `bursting`, cleared by `END_OF_BURST`):
+//!   [`ConnectKind::Live`];
+//! - any other user (a `Merge` of a linking server or a heal, which brings users in its side states and replays no
+//!   connect, a P10 burst, a correction of a full update): [`ConnectKind::Burst`].
+//!
 //! # Rejected hints
 //! The log also holds events ircu3 refused when applying them (a kick by a non-op, a kill by a non-oper, an act
 //! whose authority a rewind voided). Such a hint must not label a removal that something else caused, so kick and kill
@@ -132,14 +142,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ircu3_core::event::{Payload, ServiceAct};
 use ircu3_core::oper::Target;
-use ircu3_core::p10::P10Op;
+use ircu3_core::p10::{P10Op, ServerNumeric};
 use ircu3_core::privs::Priv;
 use ircu3_core::rules::{casefold_rfc1459, oper_authority};
 use ircu3_core::service::{Scope, grant_of};
 use ircu3_core::state::{Channel, Membership, User};
 use rustworld_mesh::{Event, SessionId, State};
 
-use crate::event::{JoinKind, NetEvent};
+use crate::event::{ConnectKind, JoinKind, NetEvent};
 use crate::footprint::Footprint;
 use crate::query::{GlineInfo, JupeInfo, member_absent_since_ms, member_linked};
 use crate::view::{PARAM_MODES, channel_modes, umode_letters};
@@ -169,6 +179,10 @@ struct Hints {
     leaves: BTreeMap<String, BTreeMap<SessionId, Leave>>,
     /// Casefolded channel → member → the kind of its last arrival among the hints (module docs, "Join kinds").
     joins: BTreeMap<String, BTreeMap<SessionId, JoinKind>>,
+    /// The sessions a live connect among the hints introduced (module docs, "Connect kinds").
+    connects: BTreeSet<SessionId>,
+    /// The P10 servers as the hints leave them so far: whether each is bursting, and its uplink.
+    p10: BTreeMap<ServerNumeric, (bool, ServerNumeric)>,
 }
 
 impl Hints {
@@ -187,6 +201,29 @@ impl Hints {
             m.remove(&session);
         }
         self.joins.entry(key).or_default().insert(session, kind);
+    }
+
+    /// Whether P10 server `numeric`, or a server on its way to the border, is bursting (GNUWorld's `isBursting()` of
+    /// the uplink or the client's server, cservice.cc 4467-4470).
+    fn p10_bursting(&self, numeric: ServerNumeric) -> bool {
+        let mut at = numeric;
+        for _ in 0..=self.p10.len() {
+            match self.p10.get(&at) {
+                Some((true, _)) => return true,
+                Some((false, up)) if *up != at => at = *up,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The kind of `session`'s connect: [`ConnectKind::Live`] when a live connect among the hints introduced it.
+    fn connect_kind(&self, session: SessionId) -> ConnectKind {
+        if self.connects.contains(&session) {
+            ConnectKind::Live
+        } else {
+            ConnectKind::Burst
+        }
     }
 
     /// The kind of `session`'s arrival in the channel under casefolded `key`: [`JoinKind::Burst`] when no hint made it.
@@ -212,9 +249,23 @@ enum Arrival {
 
 impl Hints {
     fn from_events(events: &[Event], old: &State, new: &State) -> Self {
-        let mut h = Hints::default();
+        let mut h = Hints {
+            p10: old
+                .p10
+                .servers
+                .iter()
+                .map(|(n, s)| (*n, (s.bursting, s.uplink)))
+                .collect(),
+            ..Hints::default()
+        };
         for e in events {
             match &e.payload {
+                Payload::UserConnect { session, .. }
+                | Payload::UserRegister { session, .. }
+                | Payload::UserIntroduce { session, .. }
+                | Payload::HydraIntroduce { session, .. } => {
+                    h.connects.insert(*session);
+                }
                 Payload::UserKill {
                     session,
                     target,
@@ -240,6 +291,29 @@ impl Hints {
                 Payload::P10Ops { ops } => {
                     for op in ops {
                         match op {
+                            P10Op::Server {
+                                numeric,
+                                uplink,
+                                bursting,
+                                ..
+                            } => {
+                                h.p10.insert(*numeric, (*bursting, *uplink));
+                            }
+                            P10Op::EndOfBurst { numeric } => {
+                                if let Some(s) = h.p10.get_mut(numeric) {
+                                    s.0 = false;
+                                }
+                            }
+                            P10Op::Squit { numeric, .. } => {
+                                h.p10.remove(numeric);
+                            }
+                            P10Op::Nick {
+                                session, server, ..
+                            } => {
+                                if !h.p10_bursting(*server) {
+                                    h.connects.insert(*session);
+                                }
+                            }
                             P10Op::Join {
                                 session, channel, ..
                             } => h.arrive(old, channel, *session, Arrival::Join),
@@ -401,6 +475,7 @@ pub fn derive(old: &State, new: &State, hints: &[Event]) -> Vec<NetEvent> {
         out.push(NetEvent::UserConnected {
             session: *session,
             nick: u.nick.clone(),
+            kind: hints.connect_kind(*session),
         });
         user_fields(*session, None, u, &mut out);
     }

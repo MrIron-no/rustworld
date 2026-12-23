@@ -328,6 +328,7 @@ async fn clients_are_scored_when_they_connect_and_forgotten_when_they_leave() {
     let connect = NetEvent::UserConnected {
         session: SessionId(101),
         nick: "qqqqq0".to_owned(),
+        kind: rustworld_core::ConnectKind::Live,
     };
     deliver(&mut m, &ctx, &net, connect.clone()).await;
     assert!(

@@ -96,7 +96,8 @@ async fn a_join_rolled_back_by_a_rewind_is_dropped_silently() {
         after,
         vec![NetEvent::UserConnected {
             session: sid(3),
-            nick: "carol".into()
+            nick: "carol".into(),
+            kind: rustworld_core::ConnectKind::Burst
         }],
         "the rewind was announced"
     );

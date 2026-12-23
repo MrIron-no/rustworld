@@ -232,6 +232,7 @@ impl Harness {
         self.deliver(NetEvent::UserConnected {
             session: sid(session),
             nick,
+            kind: rustworld_core::ConnectKind::Live,
         });
     }
 

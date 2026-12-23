@@ -15,12 +15,14 @@ impl PartialEq for NetEvent {
                 E::UserConnected {
                     session: s1,
                     nick: n1,
+                    kind: k1,
                 },
                 E::UserConnected {
                     session: s2,
                     nick: n2,
+                    kind: k2,
                 },
-            ) => s1 == s2 && n1 == n2,
+            ) => s1 == s2 && n1 == n2 && k1 == k2,
             (
                 E::UserQuit {
                     session: s1,
@@ -327,10 +329,15 @@ impl fmt::Debug for NetEvent {
             E::Ready => f.write_str("Ready"),
             E::Resync => f.write_str("Resync"),
             E::LinkLost { reason } => f.debug_struct("LinkLost").field("reason", reason).finish(),
-            E::UserConnected { session, nick } => f
+            E::UserConnected {
+                session,
+                nick,
+                kind,
+            } => f
                 .debug_struct("UserConnected")
                 .field("session", session)
                 .field("nick", nick)
+                .field("kind", kind)
                 .finish(),
             E::UserQuit {
                 session,

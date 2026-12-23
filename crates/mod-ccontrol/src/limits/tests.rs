@@ -1255,6 +1255,7 @@ async fn the_auto_gline_is_stored_with_its_tracking_id_at_once() {
     f.deliver(rustworld_core::NetEvent::UserConnected {
         session: SessionId(2),
         nick: "b".to_owned(),
+        kind: rustworld_core::ConnectKind::Live,
     })
     .await;
     f.replies(0).await;
@@ -1336,6 +1337,7 @@ async fn a_resync_keeps_an_auto_gline_the_network_does_not_show_yet() {
     f.deliver(rustworld_core::NetEvent::UserConnected {
         session: SessionId(2),
         nick: "b".to_owned(),
+        kind: rustworld_core::ConnectKind::Live,
     })
     .await;
     assert!(f.store().gline("*@10.9.0.1/32").await.unwrap().is_some());
@@ -1413,6 +1415,7 @@ async fn this_members_own_users_are_not_glined() {
     f.deliver(rustworld_core::NetEvent::UserConnected {
         session: SessionId(2),
         nick: "b".to_owned(),
+        kind: rustworld_core::ConnectKind::Live,
     })
     .await;
     f.replies(0).await;

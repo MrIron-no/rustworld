@@ -444,7 +444,8 @@ async fn live_events_reach_subscribed_module_with_matching_snapshot() {
         *event,
         NetEvent::UserConnected {
             session: sid(1),
-            nick: "alice".into()
+            nick: "alice".into(),
+            kind: rustworld_core::ConnectKind::Burst
         }
     );
     assert!(

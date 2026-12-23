@@ -216,6 +216,7 @@ mod tests {
         let connected = NetEvent::UserConnected {
             session: SessionId(1),
             nick: "a".to_owned(),
+            kind: rustworld_core::ConnectKind::Live,
         };
         let config = Config::parse(
             &toml::from_str(

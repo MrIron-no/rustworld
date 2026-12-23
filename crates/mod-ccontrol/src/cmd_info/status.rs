@@ -667,6 +667,7 @@ mod tests {
             event: NetEvent::UserConnected {
                 session: SessionId(n),
                 nick: format!("u{n}"),
+                kind: rustworld_core::ConnectKind::Live,
             },
             snapshot: users(n),
             seq: None,
@@ -734,6 +735,7 @@ mod tests {
                 event: NetEvent::UserConnected {
                     session: SessionId(n),
                     nick: format!("u{n}"),
+                    kind: rustworld_core::ConnectKind::Live,
                 },
                 snapshot: users(n),
                 seq: None,

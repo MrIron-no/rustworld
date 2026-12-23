@@ -273,7 +273,7 @@ impl ServiceView {
     ///   `PacedDone`, `TempDone`, `PoolUser`, `DbNotify`, `Timer`, `LogRecord`, `Custom`, `Shutdown`) changes nothing.
     pub fn apply(&mut self, event: &NetEvent) {
         match event {
-            NetEvent::UserConnected { session, nick } => {
+            NetEvent::UserConnected { session, nick, .. } => {
                 self.users.insert(
                     *session,
                     ViewUser {
@@ -591,6 +591,7 @@ mod tests {
         let (mut before, after) = applied(NetEvent::UserConnected {
             session: sid(3),
             nick: "Carol".into(),
+            kind: crate::event::ConnectKind::Live,
         });
         before.users.insert(
             sid(3),
@@ -973,6 +974,7 @@ mod tests {
             NetEvent::UserConnected {
                 session: sid(2),
                 nick: "Bob".into(),
+                kind: crate::event::ConnectKind::Live,
             },
             NetEvent::UserModeChange {
                 session: sid(2),
