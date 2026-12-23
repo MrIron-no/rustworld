@@ -79,7 +79,8 @@ pub const KIND: &str = "cservice";
 pub const SCOPE_NOTES: [(Scope, &str); 11] = [
     (
         Scope::Pseudo,
-        "its pseudo-user X: the command replies and CTCP answers",
+        "its pseudo-user X: the command replies and CTCP answers, its parts, and the OPLOG notices to channel \
+         operators (WALLCHOPS)",
     ),
     (
         Scope::ServerNotice,

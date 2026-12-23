@@ -23,10 +23,16 @@ relay lines, the saved notices and the network account ([Logins](#logins)). Comm
 answered in its user's language, and admins (a level on `*`) are exempt from the flood limits. What a login does to
 channels (bans, auto-op, auto-voice, auto-invite) lands with phases 5 and 8.
 
-**Phase 4** (this state): GNUWorld's access computation ([Access levels](#access-levels)), FORCE and UNFORCE, the
+**Phase 4**: GNUWorld's access computation ([Access levels](#access-levels)), FORCE and UNFORCE, the
 read commands ACCESS, CHANINFO, INFO, STATUS (with `STATUS *`), ISREG and VERIFY (with the coder-role answers),
 SHOWCOMMANDS' per-channel view, and the `adminlog` row of every successful command of an admin
 ([The admin log](#the-admin-log)).
+
+**Phase 5** (this state): X in its registered channels ([Channel presence](#channel-presence)): it joins its
+AUTOJOIN channels when it appears on the network, keeps itself opped, enforces NOOP, STRICTOP and SUSPEND, sets the
+auto-topic, ops and voices users when they join and when they log in, invites at login, and leaves channels that have
+been idle for `part_idle_chan`; and the commands OP, DEOP, VOICE, DEVOICE, INVITE, TOPIC, MODE, KICK, CLEARMODE, JOIN
+and PART.
 
 ## Setup
 
@@ -78,15 +84,15 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 | `output_flood` | `output_flood` | 20480 | Bytes X may send a client in the window |
 | `expire_interval` | `expire_interval` | `3600` | How often expired ignores (later also bans, suspensions, G-lines and whitelist entries) are removed |
 | `update_interval` | `update_interval` | `180` | How often the judge's traffic pass and the chanfix OPLIST requests run (phase 12); no polling (the database is followed by LISTEN/NOTIFY) |
-| `connection_check_frequency` | `connection_check_frequency` | `10` | How often the reop pass runs (phase 5); the core's pool does the reconnecting |
+| `connection_check_frequency` | `connection_check_frequency` | `10` | How often the reop pass runs ([Keeping op](#keeping-op)); the core's pool does the reconnecting |
 | `cache_interval` | `cache_interval` | `3600` | How often the `users_lastseen` rows of users logged in for over a day are refreshed; nothing is evicted (every row is cached) |
 | `channels_flood_period`, `floodpro_relaxtime` | the same | `30`, `300` | Channel flood protection (phase 9) |
-| `topic_duration` | `topic_duration` | `1800` | Shortest time between topics X sets in a channel that is not idle (phase 5) |
+| `topic_duration` | `topic_duration` | `1800` | Shortest time between auto-topics X sets when users join ([The auto-topic](#the-auto-topic)) |
 | `pending_duration`, `pending_notif_duration` | the same | `180`, `1800` | Pending channel commits and notifications (phase 12) |
 | `limit_check` | `limit_check` | `30` | How often floating limits are checked (phase 9) |
 | `limitjoin_max_lowest`, `limitjoin_max_highest`, `limitjoin_secs_lowest`, `limitjoin_secs_highest`, `limitjoin_allowedmodes`, `limitjoin_period_highest` | the same | 2, 10, 1, 60, `DbcCikmMPrs`, 600 | SET JOINMAX, JOINMODE and JOINPERIOD ranges (phase 7) |
 | `login_delay` | `login_delay` | `360` | Logins refused this long after start (phase 3) |
-| `part_idle_chan` | `part_idle_chan` | `172800` | X leaves a channel idle this long (phase 5) |
+| `part_idle_chan` | `part_idle_chan` | `172800` | X leaves a channel unused this long ([Idle channels](#idle-channels)) |
 | `enable_totp` | `enable_totp` | false | TOTP logins ([Switches](#switches)) |
 | `allow_hello` | build switch `ALLOW_HELLO` | false | The HELLO command |
 | `hello_block_period` | `hello_block_period` | `3600` | HELLO floods blocked this long (with `allow_hello`) |
@@ -129,6 +135,13 @@ the text.
 | `ISREG <#channel>` | `<channel> is registered.` or `<channel> is not registered.`; no login needed |
 | `VERIFY <nick>` | Whether the client is logged in and as whom, a service, an IRC operator, an admin (Representative 1-500, Administrator 501-949, Developer 950-1000, Alumni) or a coder on `coder_channel` (Representative 1-199, Contributer 200-399, Developer 400-498, Senior 499 and above); no login needed |
 | `FORCE <#channel>`, `UNFORCE <channel>` | An admin's temporary access on a channel, its admin level ([FORCE](#force)) |
+| `OP <#channel> [nick] [nick] ..`, `DEOP …`, `VOICE …`, `DEVOICE …` | Level 100 (OP, DEOP) or 25 (VOICE, DEVOICE): X ops, deops, voices or devoices the nicks, or the sender when none is named ([Channel commands](#channel-commands)) |
+| `INVITE <#channel> [#channel] ..` | Level 100: X invites the sender to each channel, at most 9 (10 when comma-separated) |
+| `TOPIC <#channel> <topic>` | Level 50: X sets the topic `(<user>) <topic>`; at most 145 bytes |
+| `MODE <#channel> <modes> [arguments]` | Level 100: X sets the channel modes, then tells the modes the channel has |
+| `KICK <#channel> <nicks \| *!*@*.host> [reason]` | Level 50 (a mask from 200): X kicks the members, with `(<user>) <reason>` |
+| `CLEARMODE <#channel>` | Level 400: X clears the channel's modes |
+| `JOIN <#channel>`, `PART <#channel>` | Level 450 (JOIN) or 500 (PART): X joins or leaves the channel. AUTOJOIN is not changed, so a channel X left by PART is joined again at the next start |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); `=nick` logs in as the user that nick is logged in as |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password, as GNUWorld; the account's other sessions are told who changed it |
@@ -198,6 +211,146 @@ row: the user, the command, its arguments joined by single spaces, the database'
 `nick!ident@host`. LOGIN, NEWPASS and SUSPENDME are never written. The arguments and the mask are cut to 255 bytes
 (the columns' width; GNUWorld's row would be lost). It does not depend on `log_commands`.
 
+## Channel presence
+
+X is **in** a registered channel (GNUWorld's `in_chan`, kept in memory) from its join at the start (AUTOJOIN) or by
+JOIN until PART or the idle part. What follows applies to registered channels X is in unless it says otherwise. X's
+acts in a channel are its own (it needs no op for them, as GNUWorld's X); the `+R` and X's own op when it lost it are
+the server's. An op, deop, voice or devoice that changes nothing (of a member already opped, of a channel service
+`+k`) is not sent, and a member named twice is sent once.
+
+A channel is **used** (`last_used`, GNUWorld's `getChannelRecord`) when it is loaded or registered, when one of its
+levels changes, and whenever a command, a join, a mode change, a message, a notice or a CTCP in it, or a login of a
+user with a level on it, looks it up. A row reload keeps the time. Only unused channels are left ([Idle
+channels](#idle-channels)).
+
+### The start
+
+GNUWorld joins its channels when it links (`BurstChannels`); X does when its pseudo-user appears on the network, or,
+after a hot upgrade, at the first `Ready` that already shows it. For each registered channel but `*`:
+
+- when the network's channel is older than the channel's TS (`channel_ts`), X takes the network's TS (in memory);
+- an AUTOJOIN channel is joined, X opped, with the channel's TS (an older TS takes the channel over) and its
+  `channel_mode`, `R` added to the letters and, under FLOATLIM, `l` and its limit left out; X then runs
+  [`doTheRightThing`](#keeping-op) on it when its join comes back;
+- any other registered channel that exists on the network is set `+R` by the server.
+
+Then X logs `Channel join complete.` at INFO. The burst runs once per link: a pseudo-user that stays on the network
+across a link loss keeps its channels and joins nothing again, and after a hot upgrade a channel X is already in is not
+joined again but gets `doTheRightThing` at once.
+
+**The TS of `+R`**: until the mesh carries a server mode with a TS (deviation T13), the `+R` of a channel X does not
+join, and of a client's join, goes without it: such a channel keeps its own TS where GNUWorld's would take the
+registration TS.
+
+### Keeping op
+
+`doTheRightThing`, in GNUWorld's order: when X is not opped, the server sets `+R` and ops X, X sets the channel's
+`channel_mode` (as stored, `l` included), and `Performed reop for channel <channel>` is logged at INFO; then the
+auto-topic; then under NOOP or SUSPEND every op but channel services is deopped, and under STRICTOP every op not
+logged in or with an access below 100 (but channel services). It runs on X's join, when X is opped, and every
+`connection_check_frequency` (10 s) on every channel X is a member of without op (the reop pass; it acts only on a
+registered channel X is in). The members' ban check of `BAN_CHECK_ON_BURST` lands with bans (phase 8). NOVOICE is
+never read (deviation T2), so X never devoices a channel.
+
+### Joins
+
+When a client joins a registered channel, the server sets `+R` if the channel lacks it, also when X is not in it. In a
+channel X is in, then, in GNUWorld's order: the client's bans (phase 8; until then nobody is banned on join); the
+auto-topic, once `topic_duration` has passed since the last; nothing more for a client not logged in, with an
+effective access of 0 or without a level row; AUTOVOICE voices it, and nothing more; nothing more under NOOP, or under
+STRICTOP below access 100; AUTOOP ops it. The join limit (JOINLIM) lands with phase 9. As GNUWorld, AUTOVOICE wins over
+AUTOOP on join, but not at login.
+
+### Mode enforcement
+
+When a member is opped in a channel X is in, it is deopped again:
+
+- under NOOP (but a channel service);
+- when its user is globally suspended; the setter is told `The user <user> (<nick>) has been suspended by a CService
+  Administrator.`;
+- under STRICTOP when it is not logged in or has an access below 100 (but a channel service);
+- when a ban of level 75 or less matches it (but a channel service); it is told `You are not allowed to be opped on
+  <channel>`, the setter `<nick> isn't allowed to be opped on <channel>`.
+
+All but NOOP deop the setter too, unless it is a channel service. When anyone is deopped, the setter is told `The NOOP
+flag is set on <channel>` and `The STRICTOP flag is set on <channel>` as the flags are set, and the deops go as one
+change. A server's mode, a burst, a CLEARMODE and a TS takeover have no setter. When X is opped it runs
+`doTheRightThing`; when X is deopped, `relay_channel` gets `I've been deopped on <channel>!` and X ops itself again.
+MASSDEOPPRO lands with phase 9; a voice is never checked (T2). The texts are English, as GNUWorld's.
+
+### The auto-topic
+
+With AUTOTOPIC, X sets the topic to the channel's description, followed by ` ( <url> )` when the url is set: in
+`doTheRightThing`, on a join once `topic_duration` (30 minutes) has passed since the last one, and when another writer
+of the database (the web) changes the channel's description or url or turns AUTOTOPIC on. X's own writes (the idle
+part's) set none.
+
+### Idle channels
+
+At every cache timer (`cache_interval`), each channel X is in that is not SPECIAL and has not been used for
+`part_idle_chan` (two days) is left: AUTOJOIN is cleared and written to the database (the web sees it), a
+`channellog` row (event 11) is written, `I've just left <channel> because its too quiet.` is logged at INFO, and X
+parts with `So long! (And thanks for all the fish)`. A last use in the future (the database's clock gone back) counts
+as none; GNUWorld would part the channel.
+
+### At login
+
+After a login ([Logins](#logins)), each channel of the client's is looked up for its bans (phase 8; nothing yet).
+Then, for each of the user's levels with AUTOOP, AUTOVOICE or AUTOINVITE, by channel id, on a channel that is held, not
+suspended, on the network, with X in it and opped, and a level that is not suspended:
+
+- a user not in the channel, with AUTOINVITE and an access of 100 or more, is invited, unless a ban of level 75 or
+  more matches it: `Can't invite you to channel <channel>, you are banned`;
+- a user in the channel, unless the channel is NOOP, is opped with AUTOOP when not opped, or else voiced with
+  AUTOVOICE when not voiced. STRICTOP is not checked at login, as GNUWorld.
+
+### Channel commands
+
+OP, DEOP, VOICE, DEVOICE, TOPIC, MODE, KICK and CLEARMODE first check, in GNUWorld's order, each refusal told in the
+sender's language and failing the command: logged in; the channel registered (`The channel <channel> doesn't appear to
+be registered`); X in it (`I'm not in that channel!`); the sender's effective access at the command's level; the channel
+on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART read their own subset:
+
+- **OP, DEOP, VOICE, DEVOICE** (100, 100, 25, 25): OP and DEOP need X opped (OP's `I'm not opped in <channel>` is
+  response 171, which has no English text, so the built-in one shows; DEOP's is hard-coded). OP is refused under
+  NOOP. The targets are the words after the channel, or, when the third word holds a comma, the rest of the line split
+  on commas; none is the sender. Each target is refused with its notice (not on the network, not in the channel,
+  already opped or voiced, not opped or voiced, a channel service for DEOP; for OP a globally suspended user,
+  STRICTOP's two refusals and a ban of 75 or less) or kept once. A kept target other than the sender is told in its own
+  language (`You're opped by <nick> (<user>) on <channel>` and the like). The kept targets go as one change, and with
+  OPLOG the channel's operators get `<nick> (<user>) opped: <nick>, <nick>` (or deopped, voiced, devoiced). VOICE and
+  DEVOICE do not check that X is opped, and VOICE never reads NOVOICE, as GNUWorld's build.
+- **INVITE** (100): each channel named, at most 9 (10 when comma-separated, as GNUWorld counts them), is tried in
+  turn, a refusal told and the next one tried: not registered, X not in it, an access below 100, a ban of level 75 or
+  more on the sender (`Can't invite you to channel <channel>, you are banned`). X invites the sender to each channel
+  that passes. There is no empty-channel check.
+- **TOPIC** (50): the topic, at most 145 bytes as typed (else `ERROR: Topic cannot exceed 145 chars`), is set as
+  `(<user>) <topic>`.
+- **MODE** (100): the modes must start with a sign. `o` and `v` are not set: the sender is told to use OP and the
+  like. `b` takes a `nick!user@host` mask; `k` needs the key: a `+k` on a keyed channel is dropped, one over 23
+  bytes refused, a `-k` that is not the channel's key refused; `+l` takes a number and goes last; `i p r s m n t c
+  C D` are passed on, `u` and `M` dropped (GNUWorld sends them only to a P11 uplink, and its uplink on this network is
+  P10). The change goes as one; X waits up to 2 s for the network to apply it, then tells `Mode for <channel> is now:
+  <modes>` as the network has them, the bans set, and with OPLOG the operators get `<nick> (<user>) set mode: <modes>
+  <arguments>`.
+- **KICK** (50): the third word's comma-separated targets. From access 200 a `nick!user@host` mask kicks every member
+  whose shown or real mask matches it, but the sender and channel services; a mask over an IPv6 block wider than /32
+  is refused. Any other target is a nick: not on the network, not in the channel, or a channel service refuses the
+  command with nothing kicked. No member found is `No Match!`. Each member is kicked once, with `(<user>) <reason>` or
+  `(<user>) No reason supplied`. NOTAKE's take-over protection lands with phase 9; until then such a kick goes ahead.
+- **CLEARMODE** (400): X clears `mstnipklrDcCuMZ` (`<channel>: Cleared channel modes.`; OPLOG `<nick> (<user>) cleared
+  channel modes.`). X need not be opped.
+- **JOIN** (450): checked in the order registered, access, then X not already in it (`I'm already in that channel!`);
+  a `channellog` row (event 2), and X joins, opped, with `+R` and the channel's TS.
+- **PART** (500): checked in the order registered, X in it, then access. X parts with `At the request of <user>` and
+  a `channellog` row (event 3); an admin with forced access gets `At the request of a CService Administrator` and the
+  row `[CS-ADMIN]`.
+
+JOIN and PART leave AUTOJOIN as it is (as GNUWorld; to ask, T7): a channel X left by PART is joined again at the next
+start, and one it joined by JOIN is not joined at the next start unless it has AUTOJOIN. The flood points are
+GNUWorld's: OP, DEOP, VOICE and DEVOICE 3, INVITE 2, TOPIC, MODE, KICK and CLEARMODE 4, JOIN and PART 8.
+
 ## The cache and its sync
 
 At load X reads, in one consistent snapshot, every row of `users`; every `channels` row with `registered_ts <> 0` (a
@@ -224,8 +377,10 @@ Changes reach the cache in two ways:
   core's listener reconnecting, and after a network resync.
 
 GNUWorld polled `users`, `channels` and `levels` by `last_updated` every 180 s and never saw a deletion, a purge or a
-web ban; X sees all of them. What a web change does on the network (joining a newly registered channel, parting a
-purged one, the auto-topic, logging out a deleted user) lands with the phases that own it (3 and 5).
+web ban; X sees all of them. What a web change does on the network: a deleted user's clients are unbound
+([Accounts](#accounts)), and a web change of a channel's description, url or AUTOTOPIC sets the auto-topic ([The
+auto-topic](#the-auto-topic)); joining a newly registered channel (X joins it at its next start, or by JOIN) and parting
+a purged one land with later phases.
 
 ### Web notices
 
@@ -357,7 +512,7 @@ scopes = [
     "channel.mode",       # cservice: X's op, deop, voice and devoice in registered channels and the modes it sets there; the server's +R and its op of X (GNUWorld's doTheRightThing and mode enforcement)
     "channel.register",   # cservice: +R on registered channels (at the burst, on a join and when X reops itself)
     "channel.topic",      # cservice: the auto-topic and TOPIC in registered channels
-    "pseudo",             # cservice: its pseudo-user X: the command replies and CTCP answers
+    "pseudo",             # cservice: its pseudo-user X: the command replies and CTCP answers, its parts, and the OPLOG notices to channel operators (WALLCHOPS)
     "server.notice",      # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
 ]
 nicks = [
@@ -371,6 +526,13 @@ umodes = "idk"            # cservice: +idk on its pseudo-user
 GNUWorld's `logAdminMessage` sends them, and the login relay lines; `account.set` sets the account of a client that
 logs in (GNUWorld's `AC`) and pushes the account flags of logged-in clients when their users' flags change, as
 GNUWorld's `sendAccountFlags`.
+
+The channel scopes are X in its registered channels ([Channel presence](#channel-presence)): `channel.burst` and
+`channel.burst.ts` its joins, opped, with the channel's modes and TS, at the start and by JOIN (`pseudo` covers its
+parts); `channel.mode` the modes it sets as itself (op, deop, voice and devoice, enforcement, MODE, the stored modes)
+and the server's `+R` and op of X; `channel.register` the `+R` itself; `channel.topic`, `channel.invite`,
+`channel.kick` and `channel.clearmode` the auto-topic and TOPIC, INVITE and the auto-invite, KICK and CLEARMODE. The
+OPLOG lines go as `WALLCHOPS` from X, under `pseudo`: X need not be in the channel or opped to send them.
 
 ## Differences from GNUWorld
 
@@ -408,6 +570,19 @@ none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-delet
 users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
 third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
 keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
+
+Phase 5's are in the deviations file's phase 5 section (T1-T29): the core changes it needed (the member status actor,
+`WALLCHOPS`, and a server mode with a TS still to come: until then `+R` goes without the registration TS); NOVOICE
+never read; bans matched now, their actions in phase 8; the auto-topic of a web change only when the description,
+url or AUTOTOPIC changed; X's burst when its pseudo-user appears, once per link; MODE's reply read from the network
+once it has applied the change; the order of the deops of a burst; `R` added to the burst's letters (GNUWorld adds it
+after a key); a future `last_used` not parting a channel; MODE without `u` and `M` (as GNUWorld on a P10 uplink, to
+ask); CLEARMODE's letters sent as they are; MODE's changes sent unfiltered; KICK's take-over protection not yet; the
+levels walked by channel id at login. Kept as GNUWorld, to ask: JOIN and PART leave AUTOJOIN alone; AUTOVOICE before
+NOOP and STRICTOP on join but AUTOOP first at login; no STRICTOP check at login; INVITE's caps; DEOP's hard-coded
+text and OP's untranslated one; the English enforcement notices; VOICE, DEVOICE and CLEARMODE without the op check;
+TOPIC's limit on the typed text. Later: X joins a channel registered on the web at its next start or by JOIN (phases
+10 and 12).
 
 **User decisions (2026-12-24)** on phase 3's "to ask" rows, each recorded as fixed in the deviations file:
 - R22: an admin whose IP restriction rows have all expired is refused, as an admin with none.

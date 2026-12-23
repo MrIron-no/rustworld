@@ -105,7 +105,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 
 | # | GNUWorld | Behaviour | RustWorld | Test | Status |
 |---|---|---|---|---|---|
-| G1 | cs:100-160 (`OnAttach`), example.conf 23-28 | The pseudo-user X, in no channel yet | R config.rs `presence`, lib.rs `manifest` | tests::the_manifest_declares_the_pseudo_user, config::tests::the_presence_is_the_pseudo_user_in_no_channel | same (channels: phase 5) |
+| G1 | cs:100-160 (`OnAttach`), example.conf 23-28 | The pseudo-user X, in no channel yet | R config.rs `presence`, lib.rs `manifest` | tests::the_manifest_declares_the_pseudo_user, config::tests::the_presence_is_the_pseudo_user_in_no_channel | same (from phase 5 X joins its channels itself, W12) |
 | G2 | - | Scopes `pseudo`, `server.notice` with their notes; the grant block | R lib.rs `SCOPE_NOTES` | rustworld grant.rs the_docs_quote_the_commands_output | new |
 | G3 | bin/cservice.example.conf | `examples/modules/cservice.toml`: every key at its default; the disabled entry in `examples/rustworld.toml` | examples/ | config::tests::the_example_file_is_the_defaults; cservice_config.rs the_example_is_valid_with_cservice_enabled | same |
 
@@ -192,7 +192,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 |---|---|---|---|---|---|
 | Y1 | cs:2622-2916 | Changes by other writers: polled by `last_updated` every 180 s; here the notified keys gathered for 200 ms and reloaded with one SELECT per table (`= ANY`), over 200 keys by the reconcile | R sync.rs `on_notify`, `flush`, `reload`; cache/load.rs `load_keys` | sync::tests::web_writes_reach_the_cache, sync::tests::notifications_are_reloaded_in_batches | deviation (D2, Q16) |
 | Y2 | cs:2683-2712, 2724-2731 | A newly registered channel: its levels loaded (GNUWorld: only with a pending manager, through `sqlRegisterChannel`) | R sync.rs `reload`, cache/load.rs `load_channel_rows` | sync::tests::web_writes_reach_the_cache | deviation (Q13); the network side later (phases 5, 10) |
-| Y3 | cs:2678 | `doAutoTopic` on a channel update | `ChannelChanged` reported | cache::tests::each_change_is_reported | later (phase 5) |
+| Y3 | cs:2678 | `doAutoTopic` on a channel update | `ChannelChanged` reported, with the description, url and flags before; R sync.rs `web_auto_topics` (phase 5, W20) | cache::tests::each_change_is_reported, channel::presence::tests::the_web_sets_the_auto_topic | deviation (closed in phase 5: T4) |
 | Y4 | cs:2916 | `updateBans` empty | Web bans seen | sync::tests::web_writes_reach_the_cache | deviation (Q5) |
 | Y5 | cs:2899-2913 | `updateFingerprints` skips an empty table | An emptied table empties the map | sync::tests::web_writes_reach_the_cache (the last fingerprint goes with its user) | fixed (Q6) |
 | Y6 | - | The reconcile: 5 s after the load, every 10 minutes, within 1 s of a reconnect (debounced), after a `Resync` | R sync.rs `on_sync_timer`, `on_notify`, lib.rs `handle` | sync::tests::the_reconcile_finds_missed_changes, sync::tests::a_reconnect_schedules_one_reconcile | new (D2) |
@@ -220,7 +220,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 | A8 | cs:2884-2887 | A changed user's flags sent to every client bound to it | R accounts.rs `account_changes` | accounts::tests::a_web_flag_change_reaches_every_bound_session | same |
 | A9 | cs:2387-2422; sqlUser.cc 200-218 | Users bound for over a day: `users_lastseen` made if missing, `last_seen` set to now (one INSERT and one UPDATE for all of them; a user deleted meanwhile left out, so it cannot fail the batch) | R accounts.rs `refresh_lastseen`, lib.rs `on_cache_timer` | accounts::tests::the_lastseen_refresh_makes_and_updates_rows, accounts::tests::the_lastseen_refresh_skips_a_deleted_user | same; the day's start: deviation (Q10) |
 | A10 | cs:2428-2436 | Idle users evicted from the cache | - | - | gone (D1) |
-| A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | R commands/force.rs `clear_forces` (phase 4, V16); the parting later | commands::force::tests::the_cache_timer_clears_every_force | FORCE: same (closed in phase 4); idle parting: later (phase 5; Q8) |
+| A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | R commands/force.rs `clear_forces` (phase 4, V16); channel/presence.rs `part_idle_channels` (phase 5, W19) | commands::force::tests::the_cache_timer_clears_every_force, channel::presence::tests::the_idle_part | FORCE: same (closed in phase 4); idle parting: same (closed in phase 5; T6, the clock fixed: T17) |
 | A12 | example.conf 129; cs:2955-2960 | `cache_interval` kept (3600): the refresh's timer | R config.rs | config::tests::defaults_are_gnuworlds_example, config::tests::the_example_file_is_the_defaults | deviation (Q8) |
 | A13 | - | Scope `account.set` with its note; the grant block | R lib.rs `SCOPE_NOTES` | tests::the_manifest_declares_the_pseudo_user; rustworld grant.rs the_docs_quote_the_commands_output | new |
 | A14 | util irc.rs 47-53 | A name the mesh does not allow as an account is never a session's account, so never bound | (nothing needed) | - | same (nothing to test) |
@@ -235,7 +235,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 - In GNUWorld's schema a user cannot be deleted while it has levels (`levels_users_id_ref`); its fingerprints go by
   `ON DELETE CASCADE`, and the cascade fires the fingerprints' trigger.
 
-Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11; A11's FORCE part became same in phase 4), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test; A11's FORCE part is tested from phase 4).
+Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11; A11's FORCE part became same in phase 4), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test; A11's FORCE part is tested from phase 4). Phase 5 closed Y3 (now deviation, T4) and A11's idle part (same).
 
 ## Phase 3: LOGIN and accounts (2026-12-24)
 
@@ -314,7 +314,7 @@ Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the dev
 | L47 | cs:8537-8539 | AUTOHIDE's `+x` | - | - | later (R21) |
 | L48 | cs:8545-8549 | The global suspension notice (reachable by a live connect only), then nothing more | R auth/common.rs `SUSPENDED_NOTICE` | commands::login::tests::a_suspended_user_is_told_and_nothing_more | same |
 | L49 | cs:8554-8561 | Bans on the client's channels | hook | - | later (phase 8) |
-| L50 | cs:8563-8685 | Auto-op, auto-voice, auto-invite | hook | - | later (phase 5) |
+| L50 | cs:8563-8685 | Auto-op, auto-voice, auto-invite | R auth/common.rs `auto_modes_at_login` (phase 5, W38) | auth::common::tests::auto_op_and_auto_voice, auth::common::tests::each_skip | same (closed in phase 5; T12, T27) |
 | L51 | cs:8691-8765 | Supporter notices | hook | - | later (phase 12) |
 | L52 | cs:8791-8815 | The saved notices, oldest first, then deleted | R store/users.rs `notices`, `delete_notices` | commands::login::tests::a_login_as_gnuworld | fixed (R17: sent as written) |
 | L53 | LOGINCommand.cc 40-77 | LOGIN: usage, "already authenticated as" (1) failing, the chain | R commands/login.rs `login` | commands::login::tests::a_logged_in_client_is_told_as_whom, commands::login::tests::a_login_as_gnuworld | same |
@@ -360,7 +360,7 @@ Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the dev
 - `lower(users.email)` is indexed in GNUWorld's schema (`users_email_idx`, doc/cservice.sql 253), so HELLO's
   `lower(email) = lower($1)` uses it; nothing is added to the schema.
 
-Status tally (L1-L67; 67 rows): new 4 (L1, L37, L66, L67), same 46 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L31, L32, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L59, L60, L61), fixed 7 (L5, L7, L29, L52, L56, L62, L63), deviation 6 (L13, L20, L23, L54, L64, L65), later 4 (L47, L49, L50, L51). Untested: L47, L49, L50, L51 (nothing ported).
+Status tally (L1-L67; 67 rows): new 4 (L1, L37, L66, L67), same 46 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L31, L32, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L59, L60, L61), fixed 7 (L5, L7, L29, L52, L56, L62, L63), deviation 6 (L13, L20, L23, L54, L64, L65), later 4 (L47, L49, L50, L51). Untested: L47, L49, L50, L51 (nothing ported). Phase 5 closed L50 (same, tested).
 
 ## Phase 4: access computation and read commands (2026-12-24)
 
@@ -459,3 +459,115 @@ Status tally (V40-V43; 4 rows): same 4. Phase 4 in all (V1-V43; 43 rows): same 3
   fingerprint is refused before step 4 (auth::tests::sasl_kinds_and_account_state, which also has SCRAM keep the
   reasons). R22's row expiring at the database time is in force (auth::ipr::tests::a_row_expiring_now_is_in_force).
   Rows L22-L25 and L32 as before.
+
+## Phase 5: channel presence and op commands (2026-12-23)
+
+Spec: specs/2026-12-23-mod-cservice-phase-5.md. Deviations T1-T29 are in the deviations file's phase 5 section.
+`P` = channel::presence::tests, `C` = channel::tests.
+
+### Helpers and bans (task 4)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W1 | cs:1552-1600; 3454-3464, 6391, 6421, 6463 (loads); 2742, 2803 (`updateLevels`) | `getChannelRecord` marks the channel used: every ported lookup (phase 4's read commands included), a load, a registration, a level added or changed; a row reload keeps it | R channel/mod.rs `touch_channel`; sync.rs `mark_used` | C::last_used_follows_gnuworld | same (T5) |
+| W2 | cs:914, 1069, 1159 | A channel message, notice or CTCP looks the channel up, so marks it used | R lib.rs `handle` (`NetEvent::Message`) | P::a_channel_message_marks_the_channel_used | same (T5) |
+| W3 | libgnuworld/misc.cc 618-660 | `stripModes`: the letters `lkAU` take their arguments in order | R channel/mod.rs `strip_modes` | C::strip_modes_is_gnuworlds, C::split_modes_takes_the_first_word | same |
+| W4 | banMatcher.cc 40-55; libgnuworld/match.cc 59-75 | `banMatch`: no `@` matches nothing; `match` against nick, ident and the real host, shown host or IP; the hidden form for an account without `+x` | R channel/bans.rs `ban_match`; text.rs `match_client` | C::ban_match_is_gnuworlds, text::tests::the_client_match_is_gnuworlds | same (T3) |
+| W5 | cs:5023-5041 | `isBannedOnChan`: the first ban by id that matches; expiry not tested | R channel/bans.rs `is_banned_on_chan` | C::is_banned_on_chan_takes_the_first_ban | same (T3) |
+| W6 | cs:5051-5075, 4707-4737 | `checkBansOnJoin`, `doAllBansOnChan` | stubs (no ban) | - | later (phase 8, T3) |
+| W7 | cs:4516-4705 | The four deop and devoice helpers: registered, X in and opped; deop skips `+k`, devoice does not; STRICTOP's below 100 or not logged in; the suspended user's sessions | R channel/enforce.rs | C::the_deop_helpers_and_their_guards | same |
+| W8 | cs:5406-5421 | `doAutoTopic`: AUTOTOPIC, the description and ` ( url )`, the last topic time set whether or not the channel exists | R channel/enforce.rs `do_auto_topic` | C::the_auto_topic | same |
+| W9 | cs:4739-4793 | `doTheRightThing`: X not opped: server `+R`, server op, X's stored modes, the INFO line; the auto-topic; `BAN_CHECK_ON_BURST`; NOOP or SUSPEND; STRICTOP | R channel/enforce.rs `do_the_right_thing` | C::do_the_right_thing_order | same (NOVOICE: T2; `+R` without the TS: T13; the stored modes unfiltered: T23) |
+| W10 | JOINCommand.cc 84-89; PARTCommand.cc 86-102; SETCommand.cc 1341-1360 | X into or out of a registered channel: `in_chan`, the join count, the join with `+R`, the TS and op, or the part | R channel/mod.rs `join_registered_channel`, `part_registered_channel` | C::join_and_part_helpers | same |
+| W11 | src/server.cc 2037-2096, 2135-2170 | `changeMembers`: a target not on the channel, a deop of `+k` and a change that changes nothing dropped; one act | R channel/mod.rs `change_members` | C::the_deop_helpers_and_their_guards, commands::op::tests::op_targets | same (a repeat sent once: T24) |
+
+### Presence (task 5)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W12 | cs:414-481 | `BurstChannels`: every held channel but `*`; an older network TS taken; AUTOJOIN joined opped with the TS and the modes (`R` added, `l` stripped under FLOATLIM), `in_chan` and the join count; any other existing channel `+R` by the server; "Channel join complete." | R channel/presence.rs `burst_channels`, `burst_modes` | P::the_burst_modes, P::the_burst_joins_and_registers | same (`R` in the letters: fixed, T16; `+R` without the TS: T13) |
+| W13 | cs:414 (at each link) | The burst's trigger: X's `UserConnected`, or a `Ready` holding X before this load burst; once per link-up; a channel X is on after a hot upgrade not joined again | R channel/presence.rs `burst_on_connect`, `burst_on_ready` | P::the_burst_runs_once_per_link_up | deviation (T8, T18) |
+| W14 | cs:3105-3115, 457-463 | X's own join runs `doTheRightThing`; X's op from the same update is not a mode event | R channel/presence.rs `on_channel_join`, `on_member_status` | P::own_join_runs_the_right_thing_once | same (T19) |
+| W15 | cs:4804-5007 | `handleChannelJoin` in GNUWorld's order: `+R` also when X is out; X in; bans; auto-topic after `topic_duration`; logged in, access, level row; AUTOVOICE and stop; NOOP; STRICTOP below 100; AUTOOP | R channel/presence.rs `handle_channel_join` | P::a_join_in_gnuworlds_order | same (bans: T3; the judge's branch: later, phase 12; the join limit: later, phase 9; the welcome: gone, T15; NOVOICE: T2) |
+| W16 | cs:4180-4330 | `OnChannelModeO`: NOOP, global suspension, STRICTOP and a ban at 75 or less undone with their notices; the bad setter deopped but `+k`; the NOOP and STRICTOP notices; one deop; X opped runs `doTheRightThing`; X deopped relays "I've been deopped on %s!" and reops | R channel/presence.rs `on_member_status` | P::member_status_enforcement, P::x_deopped_and_opped | same (T11, T20; the relay line: B2; MASSDEOPPRO: later, phase 9) |
+| W17 | cs:4120-4177 | `OnChannelModeV`: the NOVOICE flag cleared from memory, the rest compiled out | marks the channel used only | P::member_status_enforcement (a voice change) | deviation (T2, T15) |
+| W18 | cs:2489-2502, 2928-2935 | `performReops` every `connection_check_frequency` | R channel/presence.rs `perform_reops`; lib.rs `on_reop_timer` | P::the_reop_timer | same (T10) |
+| W19 | cs:2459-2477 | The idle part: registered, unused for `part_idle_chan`, `in_chan`, not SPECIAL; `in_chan`, AUTOJOIN written, the join count, channellog 11, the INFO line, the part | R channel/presence.rs `part_idle_channels` | P::the_idle_part | same (T6; a future `last_used`: fixed, T17) |
+| W20 | cs:2678 | `doAutoTopic` on a changed row | R sync.rs `web_auto_topics` | P::the_web_sets_the_auto_topic | deviation (T4) |
+| W21 | - | Scopes `channel.mode`, `channel.kick`, `channel.topic`, `channel.invite`, `channel.clearmode`, `channel.register`, `channel.burst`, `channel.burst.ts` with their notes (and `pseudo`'s note naming OPLOG); the subscription to `Join`, `MemberStatus`, `ChannelModeChange`; the grant block | R lib.rs `SCOPE_NOTES`, `manifest` | tests::the_manifest_declares_the_pseudo_user; rustworld grant.rs the_docs_quote_the_commands_output | new |
+
+### OP, DEOP, VOICE, DEVOICE (task 6)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W22 | OPCommand.cc 57-108 (and the same in the other commands) | The channel preamble: logged in, registered (7), X in it (18), the access with notices (3), the channel on the network (4) | R commands/op.rs `channel_preamble` | commands::op::tests::op_refusals_in_order | same |
+| W23 | OPCommand.cc 113-147; DEOPCommand.cc 100-108 | OP and DEOP need X opped (171 with its default; DEOP's hard-coded text); OP refused under NOOP (84) | R commands/op.rs `members` | commands::op::tests::levels_and_x_not_opped, commands::op::tests::op_refusals_in_order | same (T12) |
+| W24 | OPCommand.cc 149-276; DEOPCommand.cc 121-218; VOICECommand.cc 123-210; DEVOICECommand.cc 107-185 | The targets: space-separated, or comma-separated from a third word with a comma; none is the sender; each refused with its notice (5, 6, 11, 12, 15, 16, 66, 85, 86, the suspension and the ban) or kept once | R commands/op.rs `targets`, `check_target`, `op_target` | commands::op::tests::the_target_words, commands::op::tests::op_targets, commands::op::tests::op_suspended_strictop_and_banned, commands::op::tests::deop_targets, commands::op::tests::voice_and_devoice_targets | same |
+| W25 | OPCommand.cc 262-275 (and the same in the others) | A kept target other than the sender told in its own language (8, 13, 9, 14) | R commands/op.rs `members` | commands::op::tests::target_language | same |
+| W26 | OPCommand.cc 280-300; src/client.cc 384-405 | One mode act of the kept targets from X; OPLOG `<nick> (<user>) opped: <nicks>` as `WALLCHOPS` | R commands/op.rs `members`, `oplog`, `notice_channel_ops` | commands::op::tests::oplog_as_wallchops | same |
+| W27 | cs:862-880 | The return values (the usage true, a refusal false, true once the preamble and X's op passed) and the adminlog rows | R commands/op.rs `members` | commands::op::tests::adminlog_rows | same |
+
+### INVITE, TOPIC, MODE, KICK, CLEARMODE (task 7)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W28 | INVITECommand.cc 42-128 | INVITE: the caps (9 words, 10 comma pieces), per channel 7, 18, 3, a ban at 75 or more; X's invite of the sender; no empty check | R commands/invite.rs | commands::invite::tests::invite_refusals_and_the_invite, commands::invite::tests::invite_ban_notice, commands::invite::tests::invite_caps | same (T12) |
+| W29 | TOPICCommand.cc 46-104 | TOPIC: the preamble (the empty notice as typed), 145 bytes of `assemble(2)` (141), `(<user>) <topic>` from X | R commands/topic.rs | commands::topic::tests::topic_in_order, commands::topic::tests::topic_at_145_and_146 | same (T12) |
+| W30 | MODECommand.cc 89-286 | MODE's letters: `o`/`v` the hint, `b` masks, `k`'s rules (223, 224), `+l` a number, last, the kept letters, the signs | R commands/mode.rs `parse_modes` | commands::mode::tests::the_letters, commands::mode::tests::the_signs, commands::mode::tests::the_bans, commands::mode::tests::the_key, commands::mode::tests::the_limit, commands::mode::tests::u_and_m_need_protocol_11 | same (`u`, `M`: T21; sent unfiltered: T23) |
+| W31 | MODECommand.cc 45-88, 287-319 | MODE: the usage and preamble; one act; the reply (221), the bans (222), OPLOG, the hint (220) | R commands/mode.rs `mode` | commands::mode::tests::mode_refusals_in_order, commands::mode::tests::the_reply_after_the_wait, commands::mode::tests::the_reply_after_a_timeout, commands::mode::tests::mode_adminlog | deviation (T9) |
+| W32 | KICKCommand.cc 41-219 | KICK: masks from 200 with the CIDR check, the sender and `+k` skipped; nick targets 5, 6, 66 end it; no match (34); the reason forms; X's kicks | R commands/kick.rs | commands::kick::tests::kick_refusals_in_order, commands::kick::tests::kick_nicks, commands::kick::tests::kick_masks | same (each member once: T24; NOTAKE: later, T25) |
+| W33 | libgnuworld/misc.cc 185-192, 300-333 | `IsNumeric`, `validUserMask`, `validCIDRLength` | R text.rs `is_numeric`, `valid_user_mask`, `valid_cidr_length` | text::tests::the_numeric_check_is_gnuworlds, text::tests::the_user_mask_check_is_gnuworlds, text::tests::the_cidr_length_check_is_gnuworlds | same (T26) |
+| W34 | CLEARMODECommand.cc 45-115 | CLEARMODE: the preamble (400, the empty notice as typed), `mstnipklrDcCuMZ` cleared, 156, OPLOG | R commands/mode.rs `clearmode` | commands::mode::tests::clearmode | deviation (T22; no op check: T12) |
+
+### JOIN, PART, login auto-modes (task 8)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W35 | JOINCommand.cc 40-92 | JOIN: 7, the access (3) before X in it (167); channellog 2; the join | R commands/joinpart.rs `join` | commands::joinpart::tests::join_in_order, commands::joinpart::tests::join_without_a_channel_ts | same (T7) |
+| W36 | PARTCommand.cc 40-103 | PART: 7, X in it (18) before the access (3); the forced and normal reasons and channellog rows | R commands/joinpart.rs `part` | commands::joinpart::tests::part_refusals_in_order, commands::joinpart::tests::part_normal_and_forced | same (T7, T28) |
+| W37 | cs:8554-8561 | The login's ban check of the client's channels X is in | R auth/common.rs `do_common_auth` (inert) | auth::common::tests::the_clients_channels_are_looked_up_for_bans | later (phase 8, T29) |
+| W38 | cs:8563-8685 | The login's auto-op, auto-voice and auto-invite, each skip, NOOP, no STRICTOP check, the invite's ban notice | R auth/common.rs `auto_modes_at_login` | auth::common::tests::auto_op_and_auto_voice, auth::common::tests::each_skip, auth::common::tests::noop_and_no_strictop, auth::common::tests::auto_invite_and_the_ban_notice, auth::common::tests::only_a_real_login_runs_the_hook, auth::common::tests::a_suspended_user_gets_no_auto_modes | same (T12, T27) |
+
+### Core: member status actors and WALLCHOPS (tasks 1, 2, 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| W39 | libircu/msg_B.cc 373-392; cs:4180-4181 (`theChanUser`) | `MemberStatus` carries `by` (the mode's user: a member, a service granted `channel.mode`, a `PseudoAct`'s pseudo-user; `None` for a server, a burst, a CLEARMODE, a TS takeover, a refused or no-op mode), `was_op` and `was_voice` | crates/core/src/derive.rs, derive/hints.rs, event/mod.rs | rustworld-core derive_member_status (a_members_mode_names_the_actor, server_burst_and_clearmode_give_no_actor, ts_takeover_gives_no_actor, a_non_members_mode_gives_no_actor, pseudo_act_names_the_pseudo_user, deop_then_op_gives_no_event, previous_status_is_kept_across_op, a_refused_mode_does_not_take_the_credit, clearmode_wipes_only_its_letters and the others) | new (T1) |
+| W40 | src/client.cc 384-405 (`NoticeChannelOps`) | `MsgKind::Wallchops`, outbound only, from a pseudo-user to a channel; refused from the server or to a user or a broadcast; mapped to ircu3's kind; inbound still dropped | crates/mesh/src/types.rs, crates/core/src/scope.rs, crates/mesh-ircu3/src/mapping.rs | rustworld-core scope::tests::a_wallchops_goes_from_a_pseudo_user_to_a_channel_only; rustworld-mesh-ircu3 mapping::tests::kinds, wallchops a_wallchops_reaches_the_channel_operators_only | new (T1) |
+| W41 | cs:472, 4926 (`Mode` with the registration TS) | A server `Mode` with a TS (G2) | - | - | later (task 3; T13 until then) |
+
+### Notes
+
+- Phase 5 closes L50 (W38), Y3 (W20) and A11's idle part (W19); G1's channels are X's own joins (W12).
+- GNUWorld's channel message, notice and CTCP handlers (cs:914, 1069, 1159) look the channel up first, so a message
+  in a registered channel marks it used (W2): parity, no deviation row. X receives the messages of the channels it is
+  in, as GNUWorld's registered channel events.
+- A web purge (`registered_ts` set to 0, phase 2's `ChannelPurged`, Q4) drops the channel from the cache, but X stays
+  in it on the network, unenforced: parting a purged channel is not in this phase (GNUWorld's PURGE parts it; the
+  command is phase 10's). Q4's "lands in phases 3 and 5" is not met for the purge.
+- Not ported because nothing uses it yet: `OnChannelModeO`'s `deopCounter` (MASSDEOPPRO, phase 9), the judge's branch
+  of `handleChannelJoin` (cs:4814-4900, phase 12), `doJoinLimit` and `updateLimits` (phase 9), `handleChannelPart`
+  (phase 9).
+- The flood points of the phase's commands are phase 1's (F-rows): OP, DEOP, VOICE and DEVOICE 3, INVITE 2, TOPIC,
+  MODE, KICK and CLEARMODE 4, JOIN and PART 8.
+- **Differential stage (task 11)**: tags the tester will need besides phases 1-4's (J5 and S18 are now "same"):
+  - T13: the TS of every registered channel X does not join (not AUTOJOIN) or that gets its `+R` from a client's
+    join: GNUWorld's X gives it the registration TS, X2 leaves the channel's own, until G2 lands;
+  - T11: the order of the deop lines of a burst or an enforcement (normalised);
+  - T8 and T18: when the burst runs (X2's when its pseudo-user appears; a hot upgrade joins nothing);
+  - T4: GNUWorld sets the auto-topic for any changed row at its poll (up to `update_interval` later), X2 only for a
+    change of the description, url or AUTOTOPIC, within a second;
+  - T9: MODE's reply after the network's answer;
+  - T16: a stored `channel_mode` with a key (GNUWorld's key gains an `R`);
+  - T22: CLEARMODE's lines (X2 sends one clear-mode act; GNUWorld's X a mode change of what is set, nothing when not
+    opped);
+  - T23: MODE (and the reop's stored modes) of a change that changes nothing (X2 sends it, GNUWorld's X does not);
+  - T24: KICK of a member named twice, or matched by two masks (X2 kicks once);
+  - T25: KICK on a NOTAKE channel;
+  - B2: the relay line `I've been deopped on %s!`;
+  - T14: a channel registered during the run (X2 joins it only at its next start).
+
+Status tally (W1-W41; 41 rows): same 30 (W1-W5, W7-W12, W14-W16, W18, W19, W22-W30, W32, W33, W35, W36, W38), new 3
+(W21, W39, W40), deviation 5 (W13, W17, W20, W31, W34), later 3 (W6, W37, W41). W9, W11, W12, W15, W16, W19, W23,
+W24, W28-W30, W32, W33, W35, W36 and W38 also carry a deviation or a fix in their status. Untested: W6, W41 (nothing
+ported).
