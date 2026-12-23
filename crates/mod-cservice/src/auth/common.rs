@@ -31,7 +31,8 @@ use crate::cache::records::{User, user_flags};
 use crate::store::texts::{Arg, fill};
 use crate::store::users::{self, SecHistory};
 
-/// How long the login's `AccountSet` is awaited (M2: a stalled network must not hold the module's event loop).
+/// How long the login's `AccountSet` is awaited (M2). The wait holds the module's event loop, but for at most this
+/// long when the network does not answer.
 pub const ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `language::auth_success` (responses.h 34).

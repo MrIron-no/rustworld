@@ -2502,6 +2502,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "hmac",
+ "ircu3-core",
  "md-5",
  "rand 0.10.5",
  "rustworld-core",

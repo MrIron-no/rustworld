@@ -314,7 +314,8 @@ async fn a_logged_in_client_is_told_as_whom() {
 
 /// R3: a client that connects with an account after the load and within 10 s of now is logged in as `OnNick` does
 /// (its flags checked, then `doCommonAuth` as `LoC`: the notices, no account sent); one of a burst (connect time
-/// unknown) or of a netsplit heal (connected after the load but long before now) is bound silently.
+/// unknown), of a netsplit heal (connected after the load but long before now), of a P10 server still bursting
+/// (connected 1 s ago) or with a connect time far ahead of now is bound silently.
 #[tokio::test]
 async fn a_live_connect_is_logged_in_and_a_burst_bound() {
     let mut state = (*network()).clone();
@@ -325,6 +326,8 @@ async fn a_live_connect_is_logged_in_and_a_burst_bound() {
         (7u128, "dan", now_ms - 2000),
         (8, "erin", 0),
         (9, "fay", now_ms - 3_600_000),
+        (10, "gus", now_ms - 1000),
+        (11, "hal", now_ms + 60_000),
     ] {
         let mut u = state.users.get(&ALICE).unwrap().clone();
         u.nick = nick.into();
@@ -332,6 +335,29 @@ async fn a_live_connect_is_logged_in_and_a_burst_bound() {
         u.connected_ms = connected;
         state.users.insert(SessionId(session), u);
     }
+    // gus is a P10 user of a server still bursting (ircu3 p10.rs 262-263: ircu2's `IsBurst`), connected 1 s ago.
+    use ircu3_core::p10::{ClientNumeric, ForeignServer, ForeignUser, ServerFlags, ServerNumeric};
+    state.p10.servers.insert(
+        ServerNumeric(5),
+        ForeignServer {
+            name: "irc.p10.example".into(),
+            uplink: ServerNumeric(1),
+            hops: 1,
+            start_ts: 0,
+            link_ts: 0,
+            protocol: 10,
+            bursting: true,
+            flags: ServerFlags::default(),
+            description: String::new(),
+        },
+    );
+    state.p10.users.insert(
+        SessionId(10),
+        ForeignUser {
+            server: ServerNumeric(5),
+            numeric: ClientNumeric(1),
+        },
+    );
     let net = Arc::new(state);
     let setup = passwords("UPDATE users SET maxlogins = 4 WHERE user_name = 'alice';");
     let Some((mut m, ctx, log, net, _db)) =
@@ -340,15 +366,24 @@ async fn a_live_connect_is_logged_in_and_a_burst_bound() {
         return;
     };
     let alice = user_id(&m, "alice");
-    m.on_user_connected(&ctx, &net, SessionId(8), NOW, NOW)
+    m.on_user_connected(&ctx, &net, SessionId(8), now_ms, NOW)
         .await;
     assert_eq!(m.cache().bound_user(SessionId(8)), Some(alice));
     assert!(sent(&log).await.is_empty());
-    m.on_user_connected(&ctx, &net, SessionId(9), NOW, NOW)
+    m.on_user_connected(&ctx, &net, SessionId(9), now_ms, NOW)
         .await;
     assert_eq!(m.cache().bound_user(SessionId(9)), Some(alice));
     assert!(sent(&log).await.is_empty(), "a heal binds silently");
-    m.on_user_connected(&ctx, &net, SessionId(7), NOW, NOW)
+    for (s, why) in [
+        (10u128, "a bursting P10 server"),
+        (11, "a connect time far ahead"),
+    ] {
+        m.on_user_connected(&ctx, &net, SessionId(s), now_ms, NOW)
+            .await;
+        assert_eq!(m.cache().bound_user(SessionId(s)), Some(alice), "{why}");
+        assert!(sent(&log).await.is_empty(), "{why} binds silently");
+    }
+    m.on_user_connected(&ctx, &net, SessionId(7), now_ms, NOW)
         .await;
     assert_eq!(m.cache().bound_user(SessionId(7)), Some(alice));
     let all = sent(&log).await;

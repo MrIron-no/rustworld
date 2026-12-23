@@ -253,8 +253,8 @@ with a registered fingerprint is not possible. SASL EXTERNAL (phase 11) will use
 
 **TOTP**: with `enable_totp` off (the default, as GNUWorld's example), a TOTP user logs in with its password alone, and
 X logs one warning at load naming how many such users there are. Such users are then IP-checked as users without
-TOTP (GNUWorld exempts a TOTP user without TOTP_REQ_IPR, which is safe only while the token is checked). A TOTP user without a key, or with one that is not
-base32, gets the internal error text.
+TOTP (GNUWorld exempts a TOTP user without TOTP_REQ_IPR, which is safe only while the token is checked). A TOTP user
+without a key, or with one that is not base32, gets the internal error text.
 
 **IP restrictions**: a user is checked against its `ip_restrict` rows of type 1 when it is an admin (any level above 0
 on `*`), has TOTP_REQ_IPR, or has such a row; with `enable_totp` on, a TOTP user without TOTP_REQ_IPR is not
@@ -276,9 +276,10 @@ ASCII case): every client with an account when X loads and after a network resyn
 account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
 is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
 after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
-name are bound to whoever holds the name now. A client that connects with an account after X has loaded and less
-than 10 s before X sees it (a live connect, not one of a network burst or a netsplit heal, which bring users back with
-their old connect times) is logged in as by LOGIN, without setting the account it already has: its
+name are bound to whoever holds the name now. A client that connects with an account after X has loaded, less
+than 10 s from now by its connect time, and (for a client behind a P10 server) not while its server is still bursting
+(a live connect, not one of a network burst or a netsplit heal, which bring users back with their old connect times)
+is logged in as by LOGIN, without setting the account it already has: its
 other sessions are warned, the notices sent and the rows written. The others are bound silently.
 
 **Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,

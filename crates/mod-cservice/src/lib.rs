@@ -303,9 +303,10 @@ impl Module for Cservice {
                     self.on_session_gone(*session);
                 }
                 NetEvent::UserConnected { session, .. } => {
-                    let now = Cservice::now();
-                    let now_db = self.current_time(now);
-                    self.on_user_connected(ctx, &d.snapshot, *session, now, now_db)
+                    let now_ms = rustworld_util::time::now_unix_ms();
+                    let now_db =
+                        self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
+                    self.on_user_connected(ctx, &d.snapshot, *session, now_ms, now_db)
                         .await;
                 }
                 NetEvent::AccountChange { session, account } => {

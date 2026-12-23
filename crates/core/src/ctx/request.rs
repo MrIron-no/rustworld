@@ -187,24 +187,23 @@ pub enum HostRequest {
 impl HostRequest {
     /// The request's kind for a log line (`submit message`, `set_timer`, ...): never its free text, which may carry a
     /// secret (a password in a notice).
-    pub fn kind_name(&self) -> String {
-        let name = match self {
-            HostRequest::Submit { action, .. } => return format!("submit {}", action.kind_name()),
-            HostRequest::Ask { .. } => "ask",
-            HostRequest::SubmitPaced { .. } => "submit_paced",
-            HostRequest::PacedTick { .. } => "paced_tick",
-            HostRequest::SetTimer { .. } => "set_timer",
-            HostRequest::CancelTimer { .. } => "cancel_timer",
-            HostRequest::Publish { .. } => "publish",
-            HostRequest::Call { .. } => "call",
-            HostRequest::Listen { .. } => "listen",
-            HostRequest::SubscribeLog { .. } => "subscribe_log",
-            HostRequest::SendAsTemp { .. } => "send_as_temp",
-            HostRequest::SpawnUsers { .. } => "spawn_users",
-            HostRequest::QuitPoolUser { .. } => "quit_pool_user",
-            HostRequest::Control { .. } => "control",
-        };
-        name.to_owned()
+    pub fn kind_name(&self) -> std::borrow::Cow<'static, str> {
+        match self {
+            HostRequest::Submit { action, .. } => format!("submit {}", action.kind_name()).into(),
+            HostRequest::Ask { .. } => "ask".into(),
+            HostRequest::SubmitPaced { .. } => "submit_paced".into(),
+            HostRequest::PacedTick { .. } => "paced_tick".into(),
+            HostRequest::SetTimer { .. } => "set_timer".into(),
+            HostRequest::CancelTimer { .. } => "cancel_timer".into(),
+            HostRequest::Publish { .. } => "publish".into(),
+            HostRequest::Call { .. } => "call".into(),
+            HostRequest::Listen { .. } => "listen".into(),
+            HostRequest::SubscribeLog { .. } => "subscribe_log".into(),
+            HostRequest::SendAsTemp { .. } => "send_as_temp".into(),
+            HostRequest::SpawnUsers { .. } => "spawn_users".into(),
+            HostRequest::QuitPoolUser { .. } => "quit_pool_user".into(),
+            HostRequest::Control { .. } => "control".into(),
+        }
     }
 
     /// The requesting instance and the load generation of its `Ctx`.
@@ -504,5 +503,32 @@ impl CallEnvelope {
 impl fmt::Debug for CallEnvelope {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CallEnvelope").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod kind_name_tests {
+    use rustworld_mesh::{Action, ActionId, MsgKind, MsgTarget, SessionId, Source};
+
+    use super::HostRequest;
+
+    /// A notice's text never reaches the log line: the kind names the request and the action only.
+    #[test]
+    fn a_submit_names_its_kind_without_its_text() {
+        let req = HostRequest::Submit {
+            instance: "cservice".into(),
+            generation: 1,
+            id: ActionId(7),
+            action: Action::Message {
+                source: Source::Server,
+                target: MsgTarget::User(SessionId(1)),
+                kind: MsgKind::Notice,
+                text: "secret".into(),
+            },
+            reply: None,
+        };
+        let name = req.kind_name();
+        assert_eq!(name, "submit message");
+        assert!(!name.contains("secret"));
     }
 }
