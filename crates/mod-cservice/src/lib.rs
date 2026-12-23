@@ -41,6 +41,7 @@ use rustworld_core::{
     Subscription,
 };
 
+use crate::cache::Cache;
 pub use crate::config::Config;
 use crate::flood::Flood;
 use crate::store::{Store, Texts};
@@ -93,6 +94,8 @@ pub struct Cservice {
     store: Option<Store>,
     /// The flood state and the ignores.
     flood: Flood,
+    /// GNUWorld's cached tables and the account bindings.
+    cache: Cache,
     /// The expiry timer, once armed.
     expire_timer: Option<u64>,
 }
@@ -104,6 +107,7 @@ impl Cservice {
             config,
             store: None,
             flood: Flood::default(),
+            cache: Cache::new(),
             expire_timer: None,
         }
     }
@@ -116,6 +120,11 @@ impl Cservice {
     /// The flood state and the ignores.
     pub fn flood(&self) -> &Flood {
         &self.flood
+    }
+
+    /// The cache of GNUWorld's tables and the account bindings.
+    pub fn cache(&self) -> &Cache {
+        &self.cache
     }
 
     /// The local time, unix seconds.

@@ -1,485 +1,558 @@
-//! The records and their loads, against PostgreSQL loaded with GNUWorld's schema, `cservice.addme.sql` and the
-//! differential seed ([`crate::store::testdb`]), and the cache.
+//! The cache: its indexes, its case rule, what it holds and the changes [`Cache::apply`] reports. The records and
+//! their loads are tested in [`records`].
 
-use super::load::{Key, Row, Table, load_all, load_channel_rows, load_row};
-use super::records::*;
-use crate::store::schema::{self, SchemaError};
-use crate::store::testdb::{Encoding, gnuworld_database_in, seeded_database};
+mod records;
 
-/// The row of `key`, which must exist.
-async fn row(pool: &sqlx::PgPool, key: Key) -> Row {
-    load_row(pool, &key).await.unwrap().unwrap()
+use rustworld_mesh::SessionId;
+
+use super::records::{Ban, Channel, Fingerprint, Gline, IpRestrict, Level, NoReg, User, Whitelist};
+use super::*;
+
+fn user(id: i32, name: &str) -> User {
+    User {
+        id,
+        user_name: name.into(),
+        ..User::default()
+    }
 }
 
-async fn exec(pool: &sqlx::PgPool, sql: &str) {
-    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+fn channel(id: i32, name: &str) -> Channel {
+    Channel {
+        id,
+        name: name.into(),
+        registered_ts: 1000,
+        ..Channel::default()
+    }
 }
 
-/// A user, channel, level and ban written as GNUWorld writes them (sqlUser.cc 333-343, sqlChannel.cc 296-302,
-/// sqlLevel.cc 139-147, sqlBan.cc 107-114) load with every column.
-#[tokio::test]
-async fn records_load_every_column_from_gnuworlds_inserts() {
-    let Some(db) = seeded_database("records_gnuworld").await else {
-        return;
-    };
-    let p = &db.pool;
-    exec(
-        p,
-        "INSERT INTO users (user_name,password,language_id,flags,last_updated_by,last_updated,post_forms,signup_ts,\
-         email,scram_record) VALUES ('Dave','abcdefgh0123456789abcdef0123456789abcdef',1,0,'X!x@y',1700000000,\
-         1700432000,1700000000,'dave@example.test','SCRAM-SHA-256$4096:c2FsdA==$a:b');\
-         UPDATE users SET url='http://d.example', flags=1036, maxlogins=3, verificationdata='42', \
-         totp_key='JBSWY3DPEHPK3PXP' WHERE user_name='Dave';\
-         INSERT INTO channels (name, flags, registered_ts, channel_ts, channel_mode, last_updated, no_take) VALUES \
-         ('#gnu', 33554432, 1690000000, 1680000000, '+tn', 1700000001, 1);\
-         UPDATE channels SET mass_deop_pro=7, flood_pro=6247695, url='http://c', description='desc', comment='cmt', \
-         keywords='kw', userflags=1, limit_offset=4, limit_period=30, limit_grace=2, limit_max=50, max_bans=20, \
-         welcome='hi', limit_joinmax=5, limit_joinsecs=2, limit_joinperiod=120, limit_joinmode='+r' \
-         WHERE name='#gnu';",
-    )
-    .await;
-    let uid: i32 = sqlx::query_scalar("SELECT id FROM users WHERE user_name='Dave'")
-        .fetch_one(p)
-        .await
-        .unwrap();
-    let cid: i32 = sqlx::query_scalar("SELECT id FROM channels WHERE name='#gnu'")
-        .fetch_one(p)
-        .await
-        .unwrap();
-    exec(
-        p,
-        &format!(
-            "INSERT INTO levels (channel_id,user_id,access,flags,added,added_by,last_modif,last_modif_by,last_updated) \
-             VALUES ({cid}, {uid}, 450, 9, 1690000100, 'Admin', 1690000200, 'Admin', 1700000002);\
-             UPDATE levels SET suspend_expires=1800000000, suspend_level=400, suspend_by='Admin', \
-             suspend_reason='why' WHERE channel_id={cid} AND user_id={uid};\
-             INSERT INTO bans (channel_id,banmask,set_by,set_ts,level,expires,reason,last_updated) VALUES \
-             ({cid}, '*!*@bad.example', 'Dave', 1690000300, 75, 1690086700, 'go away', 1700000003);"
-        ),
-    )
-    .await;
-    let Row::User(u) = row(p, Key::User(uid)).await else {
-        panic!()
-    };
-    assert_eq!(
-        u,
-        User {
-            id: uid,
-            user_name: "Dave".into(),
-            password: "abcdefgh0123456789abcdef0123456789abcdef".into(),
-            url: "http://d.example".into(),
-            language_id: 1,
-            flags: 1036,
-            last_updated_by: "X!x@y".into(),
-            last_updated: 1700000000,
-            signup_ts: 1700000000,
-            email: "dave@example.test".into(),
-            maxlogins: 3,
-            verificationdata: "42".into(),
-            totp_key: "JBSWY3DPEHPK3PXP".into(),
-            scram_record: "SCRAM-SHA-256$4096:c2FsdA==$a:b".into(),
-        }
-    );
-    assert!(u.has(user_flags::F_TOTP_ENABLED) && u.has(user_flags::F_FRAUD));
-    let Row::Channel(c) = row(p, Key::Channel(cid)).await else {
-        panic!()
-    };
-    let mut want = Channel {
-        id: cid,
-        name: "#gnu".into(),
-        flags: channel_flags::F_FLOODPRO,
-        mass_deop_pro: 7,
-        flood_pro: 6247695,
-        url: "http://c".into(),
-        description: "desc".into(),
-        comment: "cmt".into(),
-        keywords: "kw".into(),
-        registered_ts: 1690000000,
-        channel_ts: 1680000000,
-        channel_mode: "+tn".into(),
-        userflags: 1,
-        last_updated: c.last_updated,
-        limit_offset: 4,
-        limit_period: 30,
-        limit_grace: 2,
-        limit_max: 50,
-        max_bans: 20,
-        no_take: 1,
-        welcome: "hi".into(),
-        limit_joinmax: 5,
-        limit_joinsecs: 2,
-        limit_joinperiod: 120,
-        limit_joinmode: "+r".into(),
-        flood: FloodPeriods {
-            msg_period: 15,
-            notice_period: 5,
-            ctcp_period: 5,
-            flood_period: 15,
-            repeat_count: 5,
-        },
-    };
-    assert_eq!(c, want);
-    assert!(c.registered() && c.has(channel_flags::F_FLOODPRO));
-    let Row::Level(l) = row(
-        p,
-        Key::Level {
-            channel_id: cid,
-            user_id: uid,
-        },
-    )
-    .await
-    else {
-        panic!()
-    };
-    assert_eq!(
-        l,
-        Level {
-            channel_id: cid,
-            user_id: uid,
-            access: 450,
-            flags: level_flags::F_AUTOOP | level_flags::F_AUTOVOICE,
-            suspend_expires: 1800000000,
-            suspend_level: 400,
-            suspend_by: "Admin".into(),
-            added: 1690000100,
-            added_by: "Admin".into(),
-            last_modif: 1690000200,
-            last_modif_by: "Admin".into(),
-            last_updated: 1700000002,
-            suspend_reason: "why".into(),
-        }
-    );
-    let ban_id: i32 = sqlx::query_scalar("SELECT id FROM bans WHERE banmask='*!*@bad.example'")
-        .fetch_one(p)
-        .await
-        .unwrap();
-    let Row::Ban(b) = row(
-        p,
-        Key::Ban {
-            id: ban_id,
-            channel_id: cid,
-        },
-    )
-    .await
-    else {
-        panic!()
-    };
-    assert_eq!(
-        b,
-        Ban {
-            id: ban_id,
-            channel_id: cid,
-            banmask: "*!*@bad.example".into(),
-            set_by: "Dave".into(),
-            set_ts: 1690000300,
-            level: 75,
-            expires: 1690086700,
-            reason: "go away".into(),
-            last_updated: 1700000003,
-        }
-    );
-    // The full load holds the same records, and only registered channels.
-    exec(
-        p,
-        "UPDATE channels SET registered_ts = 0 WHERE name = '#gnu'",
-    )
-    .await;
-    want.registered_ts = 0;
-    assert_eq!(
-        row(p, Key::Channel(cid)).await,
-        Row::Channel(want.clone()),
-        "a load by key reads an unregistered channel too"
-    );
-    let all = load_all(p).await.unwrap();
-    let (_, channels) = all.iter().find(|(t, _)| *t == Table::Channels).unwrap();
-    assert!(channels.iter().all(|r| r.key() != Key::Channel(cid)));
-    let (_, users) = all.iter().find(|(t, _)| *t == Table::Users).unwrap();
-    assert!(users.contains(&Row::User(u)));
-    assert_eq!(
-        load_channel_rows(p, cid).await.unwrap(),
-        [Row::Level(l), Row::Ban(b)]
-    );
+fn level(channel_id: i32, user_id: i32, access: i32) -> Level {
+    Level {
+        channel_id,
+        user_id,
+        access,
+        ..Level::default()
+    }
 }
 
-/// The web's writes (cservice-api db/queries: user.sql `CreateUser`, channel.sql
-/// `CreateChannelForInstantRegistration` 166-190 and `AddChannelOwner` 192-206) load with every column.
-#[tokio::test]
-async fn records_load_from_cservice_apis_inserts() {
-    let Some(db) = seeded_database("records_api").await else {
-        return;
-    };
-    let p = &db.pool;
-    exec(
-        p,
-        "INSERT INTO users (user_name, password, flags, email, last_updated, last_updated_by, language_id, \
-         question_id, verificationdata, post_forms, signup_ts, signup_ip, maxlogins) VALUES \
-         ('webby', 'saltsaltdeadbeefdeadbeefdeadbeefdeadbeef', 0, 'webby@example.test', 1700000000, \
-         'cservice-api', 1, 2, 'answer', 0, 1700000000, '192.0.2.4', 1);\
-         INSERT INTO channels (name, mass_deop_pro, flood_pro, flags, limit_offset, limit_period, limit_grace, \
-         limit_max, userflags, url, description, keywords, registered_ts, channel_ts, channel_mode, comment, \
-         last_updated) VALUES ('#web', 0, 0, 0, 3, 20, 1, 0, 0, '', '', '', 1700000000, 1700000000, '', '', \
-         1700000000);\
-         INSERT INTO levels (channel_id, user_id, access, added, added_by, last_modif, last_modif_by, last_updated) \
-         SELECT c.id, u.id, 500, 1700000000, '*** REGPROC ***', 1700000000, '*** REGPROC ***', 1700000000 \
-         FROM channels c, users u WHERE c.name = '#web' AND u.user_name = 'webby';",
-    )
-    .await;
-    let all = load_all(p).await.unwrap();
-    let rows = |t: Table| all.iter().find(|(x, _)| *x == t).unwrap().1.clone();
-    let u = rows(Table::Users)
-        .into_iter()
-        .find_map(|r| match r {
-            Row::User(u) if u.user_name == "webby" => Some(u),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(
-        u,
-        User {
-            id: u.id,
-            user_name: "webby".into(),
-            password: "saltsaltdeadbeefdeadbeefdeadbeefdeadbeef".into(),
-            url: String::new(),
-            language_id: 1,
-            flags: 0,
-            last_updated_by: "cservice-api".into(),
-            last_updated: 1700000000,
-            signup_ts: 1700000000,
-            email: "webby@example.test".into(),
-            maxlogins: 1,
-            verificationdata: "answer".into(),
-            totp_key: String::new(),
-            scram_record: String::new(),
-        }
-    );
-    let c = rows(Table::Channels)
-        .into_iter()
-        .find_map(|r| match r {
-            Row::Channel(c) if c.name == "#web" => Some(c),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(
-        (
-            c.flood_pro,
-            c.flood,
-            c.limit_grace,
-            c.max_bans,
-            c.welcome.as_str()
-        ),
-        (0, FloodPeriods::default(), 1, 0, "")
-    );
-    assert_eq!(
-        (c.limit_joinmax, c.limit_joinsecs, c.limit_joinperiod),
-        (3, 1, 180),
-        "the schema's defaults"
-    );
-    assert_eq!(c.limit_joinmode, "+rb *!~*@*");
-    let l = rows(Table::Levels)
-        .into_iter()
-        .find_map(|r| match r {
-            Row::Level(l) if l.channel_id == c.id => Some(l),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(
-        l,
-        Level {
-            channel_id: c.id,
-            user_id: u.id,
-            access: 500,
-            flags: 0,
-            suspend_expires: 0,
-            suspend_level: 0,
-            suspend_by: String::new(),
-            added: 1700000000,
-            added_by: "*** REGPROC ***".into(),
-            last_modif: 1700000000,
-            last_modif_by: "*** REGPROC ***".into(),
-            last_updated: 1700000000,
-            suspend_reason: String::new(),
-        }
-    );
+fn ban(channel_id: i32, id: i32, mask: &str) -> Ban {
+    Ban {
+        id,
+        channel_id,
+        banmask: mask.into(),
+        ..Ban::default()
+    }
 }
 
-/// NULL reads as GNUWorld's `atoi("")` and `""`: 0 and the empty string; so does every other table's.
-#[tokio::test]
-async fn nulls_read_as_zero_and_empty() {
-    let Some(db) = seeded_database("records_nulls").await else {
-        return;
-    };
-    let p = &db.pool;
-    exec(
-        p,
-        "INSERT INTO users (user_name, password, last_updated, language_id, maxlogins, totp_key) VALUES \
-         ('nully', '', 5, NULL, NULL, NULL);\
-         INSERT INTO channels (name, channel_ts, last_updated, registered_ts, userflags, limit_offset, \
-         limit_period, limit_grace, limit_max, no_take, max_bans, welcome, limit_joinmax, limit_joinsecs, \
-         limit_joinperiod, limit_joinmode) VALUES ('#nully', 1, 2, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, \
-         NULL, NULL, NULL, NULL, NULL);\
-         INSERT INTO noreg (type) VALUES (3);\
-         INSERT INTO ip_restrict (user_id, added, added_by, value, expiry) VALUES (1, 1, 1, '10.0.0.0/8', 0);\
-         INSERT INTO whitelist (ip, addedby, addedon, expiresat) VALUES ('192.0.2.7', 'Admin', 1, 2);\
-         INSERT INTO glines (host, addedby, addedon, expiresat) VALUES ('*@bad.example', 'Admin', 1, 2);",
-    )
-    .await;
-    let all = load_all(p).await.unwrap();
-    let rows = |t: Table| all.iter().find(|(x, _)| *x == t).unwrap().1.clone();
-    let u = rows(Table::Users)
-        .into_iter()
-        .find_map(|r| match r {
-            Row::User(u) if u.user_name == "nully" => Some(u),
-            _ => None,
-        })
-        .unwrap();
+/// Applies `row` under its own key.
+fn put(c: &mut Cache, row: Row) -> Vec<CacheChange> {
+    c.apply(&row.key(), Some(row))
+}
+
+/// A cache with users 1 (Alice) and 2 (bob), channels 10 (#Foo) and 11 (#a[), levels and bans.
+fn sample() -> Cache {
+    let mut c = Cache::new();
+    for row in [
+        Row::User(user(1, "Alice")),
+        Row::User(user(2, "bob")),
+        Row::Channel(channel(10, "#Foo")),
+        Row::Channel(channel(11, "#a[")),
+        Row::Level(level(10, 1, 500)),
+        Row::Level(level(10, 2, 100)),
+        Row::Level(level(11, 1, 200)),
+        Row::Ban(ban(10, 7, "*!*@bad.example")),
+        Row::Ban(ban(10, 8, "*!*@worse.example")),
+        Row::Ban(ban(11, 9, "*!*@x")),
+    ] {
+        put(&mut c, row);
+    }
+    c
+}
+
+#[test]
+fn every_index_finds_its_rows() {
+    let mut c = sample();
+    for row in [
+        Row::Fingerprint(Fingerprint {
+            fingerprint: "AB:CD".into(),
+            user_id: 1,
+        }),
+        Row::IpRestrict(IpRestrict {
+            id: 3,
+            user_id: 1,
+            value: "10.0.0.0/8".into(),
+            ..IpRestrict::default()
+        }),
+        Row::IpRestrict(IpRestrict {
+            id: 4,
+            user_id: 1,
+            value: "192.0.2.1".into(),
+            ..IpRestrict::default()
+        }),
+        Row::IpRestrict(IpRestrict {
+            id: 5,
+            user_id: 2,
+            ..IpRestrict::default()
+        }),
+        Row::NoReg(NoReg {
+            id: 6,
+            channel_name: "#evil".into(),
+            ..NoReg::default()
+        }),
+        Row::Whitelist(Whitelist {
+            id: 7,
+            ip: "192.0.2.7".into(),
+            ..Whitelist::default()
+        }),
+        Row::Gline(Gline {
+            id: 8,
+            host: "*@Bad.Example".into(),
+            ..Gline::default()
+        }),
+    ] {
+        put(&mut c, row);
+    }
+    assert_eq!(c.counts(), [2, 2, 3, 3, 1, 3, 1, 1, 1]);
+    assert_eq!(c.user(2).unwrap().record.user_name, "bob");
+    assert_eq!(c.user_by_name("ALICE").unwrap().record.id, 1);
+    assert_eq!(c.channel(11).unwrap().record.name, "#a[");
+    assert_eq!(c.channel_by_name("#foo").unwrap().record.id, 10);
+    assert_eq!(c.level(2, 10).unwrap().record.access, 100);
+    assert!(c.level(2, 11).is_none());
+    let on_foo: Vec<i32> = c.channel_levels(10).map(|l| l.record.user_id).collect();
+    assert_eq!(on_foo, [1, 2]);
+    let of_alice: Vec<i32> = c.user_levels(1).map(|l| l.record.channel_id).collect();
+    assert_eq!(of_alice, [10, 11]);
+    let bans: Vec<i32> = c.channel_bans(10).map(|b| b.id).collect();
+    assert_eq!(bans, [7, 8]);
+    assert_eq!(c.ban(11, 9).unwrap().banmask, "*!*@x");
+    assert_eq!(c.fingerprint_user("AB:CD"), Some(1));
     assert_eq!(
-        (
-            u.language_id,
-            u.maxlogins,
-            u.signup_ts,
-            u.url,
-            u.email,
-            u.totp_key,
-            u.scram_record
-        ),
-        (
-            0,
-            0,
-            0,
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new()
-        )
+        c.fingerprint_user("ab:cd"),
+        None,
+        "fingerprints are case-sensitive"
     );
-    let c = rows(Table::Channels)
-        .into_iter()
-        .find_map(|r| match r {
-            Row::Channel(c) if c.name == "#nully" => Some(c),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(
-        Channel {
-            id: 0,
-            last_updated: 0,
-            channel_ts: 0,
-            registered_ts: 0,
-            name: String::new(),
-            mass_deop_pro: 0,
-            ..c
-        },
-        Channel::default()
-    );
-    let [Row::NoReg(n)] = &rows(Table::NoReg)[..] else {
-        panic!()
-    };
-    assert_eq!(
-        NoReg {
-            id: 0,
-            kind: 0,
-            ..n.clone()
-        },
-        NoReg::default(),
-        "{n:?}"
-    );
-    let [Row::IpRestrict(r)] = &rows(Table::IpRestrict)[..] else {
-        panic!()
-    };
-    assert_eq!(
-        (r.value.as_str(), r.description.as_str()),
-        ("10.0.0.0/8", "")
-    );
+    let ipr: Vec<i32> = c.user_ip_restricts(1).map(|r| r.id).collect();
+    assert_eq!(ipr, [3, 4]);
+    assert_eq!(c.noreg(6).unwrap().channel_name, "#evil");
+    assert_eq!(c.noregs().count(), 1);
+    assert_eq!(c.whitelist_by_ip("192.0.2.7").unwrap().id, 7);
+    assert_eq!(c.gline_by_host("*@Bad.Example").unwrap().id, 8);
     assert!(
-        r.last_updated > 0,
-        "the column's default, the time of the insert"
-    );
-    let [Row::Whitelist(w)] = &rows(Table::Whitelist)[..] else {
-        panic!()
-    };
-    assert_eq!(
-        (w.ip.as_str(), w.added_by.as_str(), w.reason.as_str()),
-        ("192.0.2.7", "Admin", ""),
-        "an inet as PostgreSQL writes it: a host address without /32"
-    );
-    let [Row::Gline(g)] = &rows(Table::Glines)[..] else {
-        panic!()
-    };
-    assert_eq!(
-        (g.host.as_str(), g.added_on, g.expires_at, g.reason.as_str()),
-        ("*@bad.example", 1, 2, "")
+        c.gline_by_host("*@bad.example").is_none(),
+        "G-lines by host are case-sensitive (cservice.h 211)"
     );
 }
 
-/// `setAllFlood` (sqlChannel.cc 312-329) unpacks `flood_pro`: GNUWorld's defaults (`setDefaultFloodproValues`,
-/// 379-387: 15, 5, 5, 15, 5, packed by the setters 331-377 as 0x5F550F), a value with bits above the repeat count,
-/// and a negative value (C's truncating `div`, each remainder in an `unsigned short`).
+/// Names compare as `strcasecmp` (ASCII), not rfc1459: `#Foo` is `#foo`, `#a[` is not `#a{`.
 #[test]
-fn flood_pro_unpacks_as_set_all_flood() {
-    let p = |m, n, c, f, r| FloodPeriods {
-        msg_period: m,
-        notice_period: n,
-        ctcp_period: c,
-        flood_period: f,
-        repeat_count: r,
-    };
-    assert_eq!(FloodPeriods::unpack(0x5F_550F), p(15, 5, 5, 15, 5));
-    assert_eq!(FloodPeriods::unpack(0x1234_5678), p(0x78, 6, 5, 4, 3));
-    assert_eq!(FloodPeriods::unpack(-1), p(65535, 0, 0, 0, 0));
-    assert_eq!(FloodPeriods::unpack(-0x101), p(65535, 65535, 0, 0, 0));
-    assert_eq!(FloodPeriods::unpack(0), FloodPeriods::default());
+fn names_compare_as_ascii_strcasecmp() {
+    let c = sample();
+    assert_eq!(c.channel_by_name("#FOO").unwrap().record.id, 10);
+    assert_eq!(c.channel_by_name("#A[").unwrap().record.id, 11);
+    assert!(c.channel_by_name("#a{").is_none());
+    assert!(c.user_by_name("BOB").is_some());
+    assert_eq!(name_key("Ünï[X]"), "Ünï[x]", "only ASCII letters fold");
 }
 
-/// A row of values parses as `atoi` reads them: missing columns and junk read as 0 and "".
+/// A level or ban of a channel not held is dropped (cservice.cc 6425-6426, 6461-6462).
 #[test]
-fn values_read_as_atoi_and_get_value() {
-    let v: Vec<Vec<u8>> = vec![b"12abc".to_vec(), b"bob".to_vec(), b"".to_vec()];
-    let u = User::from_values(&v);
-    assert_eq!(
-        (u.id, u.user_name.as_str(), u.password.as_str()),
-        (12, "bob", "")
-    );
-    assert_eq!((u.flags, u.scram_record.as_str()), (0, ""));
-    let l = Level::from_values(&[b"1".to_vec(), b"2".to_vec(), b"3".to_vec(), b"-1".to_vec()]);
-    assert_eq!(l.flags, u32::MAX, "C's int to unsigned conversion");
+fn rows_of_an_unheld_channel_are_dropped() {
+    let mut c = sample();
+    assert!(put(&mut c, Row::Level(level(99, 1, 100))).is_empty());
+    assert!(put(&mut c, Row::Ban(ban(99, 1, "*!*@y"))).is_empty());
+    assert!(c.level(1, 99).is_none() && c.channel_bans(99).count() == 0);
 }
 
-/// Text in a `SQL_ASCII` database holding Latin-1 bytes reads as Latin-1 (phase 1's rule); UTF-8 stays UTF-8.
-#[tokio::test]
-async fn latin1_text_reads_as_latin1() {
-    let Some(db) = gnuworld_database_in("records_latin1", Encoding::SqlAscii).await else {
-        return;
-    };
-    let p = &db.pool;
-    exec(
-        p,
-        "INSERT INTO users (user_name, password, url, email, last_updated) VALUES \
-         (E'jos\\xe9', '', E'caf\\xe9', E'na\\xc3\\xafve', 1)",
-    )
-    .await;
-    let all = load_all(p).await.unwrap();
-    let [Row::User(u)] = &all[0].1[..] else {
-        panic!("{:?}", all[0])
+/// `registered_ts = 0` (a purge) or a deleted row: `ChannelPurged`, its levels and bans gone; a channel loaded with
+/// `registered_ts = 0` is never held.
+#[test]
+fn a_purged_channel_takes_its_levels_and_bans() {
+    let mut c = sample();
+    let purged = Channel {
+        registered_ts: 0,
+        ..channel(10, "#Foo")
     };
     assert_eq!(
-        (u.user_name.as_str(), u.url.as_str(), u.email.as_str()),
-        ("josé", "café", "naïve")
+        put(&mut c, Row::Channel(purged.clone())),
+        [CacheChange::ChannelPurged {
+            id: 10,
+            name: "#Foo".into()
+        }]
     );
+    assert!(c.channel(10).is_none() && c.channel_by_name("#foo").is_none());
+    assert_eq!(c.channel_levels(10).count(), 0);
+    assert_eq!(c.channel_bans(10).count(), 0);
+    let of_alice: Vec<i32> = c.user_levels(1).map(|l| l.record.channel_id).collect();
+    assert_eq!(of_alice, [11]);
+    assert_eq!(c.user_levels(2).count(), 0);
+    assert!(
+        put(&mut c, Row::Channel(purged)).is_empty(),
+        "not held, nothing to do"
+    );
+    assert_eq!(
+        c.apply(&Key::Channel(11), None),
+        [CacheChange::ChannelPurged {
+            id: 11,
+            name: "#a[".into()
+        }]
+    );
+    assert_eq!(c.counts()[..4], [2, 0, 0, 0]);
 }
 
-/// The schema check covers the cache's columns: a missing `levels.suspend_reason` is named.
-#[tokio::test]
-async fn the_schema_check_names_a_missing_cache_column() {
-    let Some(db) = seeded_database("records_schema").await else {
-        return;
-    };
-    assert_eq!(schema::check(&db.pool).await.unwrap(), Ok(()));
-    exec(&db.pool, "ALTER TABLE levels DROP COLUMN suspend_reason").await;
+/// A removed user takes its levels and its bindings.
+#[test]
+fn a_removed_user_takes_its_levels_and_bindings() {
+    let mut c = sample();
+    assert!(c.bind(SessionId(5), 1, 100));
     assert_eq!(
-        schema::check(&db.pool).await.unwrap(),
-        Err(SchemaError::MissingColumn {
-            table: "levels".into(),
-            column: "suspend_reason".into()
+        c.apply(&Key::User(1), None),
+        [CacheChange::UserRemoved {
+            id: 1,
+            user_name: "Alice".into(),
+            sessions: vec![SessionId(5)]
+        }]
+    );
+    assert!(c.user_by_name("alice").is_none());
+    assert_eq!(c.user_levels(1).count(), 0);
+    let on_foo: Vec<i32> = c.channel_levels(10).map(|l| l.record.user_id).collect();
+    assert_eq!(on_foo, [2]);
+    assert_eq!(c.channel_levels(11).count(), 0);
+    assert_eq!(c.bound_user(SessionId(5)), None);
+    assert!(c.apply(&Key::User(1), None).is_empty());
+}
+
+/// A reloaded row keeps the runtime fields (where `sqlUser::setAllMembers` zeroes `failed_logins`, sqlUser.cc
+/// 136-137).
+#[test]
+fn runtime_fields_survive_a_reload() {
+    let mut c = sample();
+    c.bind(SessionId(5), 2, 100);
+    c.user_mut(2).unwrap().rt.failed_logins = 3;
+    c.channel_mut(10).unwrap().rt.in_chan = true;
+    c.level_mut(2, 10).unwrap().rt.forced_access = 450;
+    let changes = put(
+        &mut c,
+        Row::User(User {
+            flags: 1,
+            ..user(2, "bob")
+        }),
+    );
+    assert_eq!(
+        changes,
+        [CacheChange::UserChanged {
+            id: 2,
+            flags_before: 0,
+            flags_after: 1
+        }]
+    );
+    put(
+        &mut c,
+        Row::Channel(Channel {
+            flags: 4,
+            ..channel(10, "#Foo")
+        }),
+    );
+    put(&mut c, Row::Level(level(10, 2, 150)));
+    let u = c.user(2).unwrap();
+    assert_eq!(
+        (u.record.flags, u.rt.failed_logins, u.rt.bound_since),
+        (1, 3, 100)
+    );
+    assert!(u.rt.sessions.contains(&SessionId(5)));
+    let ch = c.channel(10).unwrap();
+    assert!(ch.rt.in_chan && ch.record.flags == 4);
+    let l = c.level(2, 10).unwrap();
+    assert_eq!((l.record.access, l.rt.forced_access), (150, 450));
+}
+
+/// Two users whose names fold to the same key: the lower id holds the name (as `map::insert` keeps the first of a load
+/// in id order), the other is reachable by id, a clash names both; when the holder goes, the other takes the name.
+#[test]
+fn a_name_held_twice_goes_to_the_lower_id() {
+    let mut c = Cache::new();
+    put(&mut c, Row::User(user(9, "Twin")));
+    let clash = CacheChange::NameClash {
+        table: Table::Users,
+        name: "twin".into(),
+        kept: 4,
+        other: 9,
+    };
+    assert_eq!(
+        put(&mut c, Row::User(user(4, "TWIN"))),
+        [CacheChange::UserAdded { id: 4 }, clash.clone()]
+    );
+    assert_eq!(c.user_by_name("twin").unwrap().record.id, 4);
+    assert_eq!(c.user(9).unwrap().record.user_name, "Twin");
+    let mut d = Cache::new();
+    put(&mut d, Row::User(user(4, "TWIN")));
+    assert_eq!(
+        put(&mut d, Row::User(user(9, "Twin"))),
+        [CacheChange::UserAdded { id: 9 }, clash]
+    );
+    assert_eq!(d.user_by_name("Twin").unwrap().record.id, 4);
+    c.apply(&Key::User(4), None);
+    assert_eq!(c.user_by_name("twin").unwrap().record.id, 9);
+    // A rename moves the name.
+    put(&mut c, Row::User(user(9, "Other")));
+    assert!(c.user_by_name("twin").is_none());
+    assert_eq!(c.user_by_name("other").unwrap().record.id, 9);
+}
+
+/// Every change of every table, and none for a row that is the same.
+#[test]
+fn each_change_is_reported() {
+    let mut c = Cache::new();
+    assert_eq!(
+        put(&mut c, Row::User(user(1, "a"))),
+        [CacheChange::UserAdded { id: 1 }]
+    );
+    assert!(put(&mut c, Row::User(user(1, "a"))).is_empty());
+    assert_eq!(
+        put(&mut c, Row::Channel(channel(2, "#c"))),
+        [CacheChange::ChannelRegistered { id: 2 }]
+    );
+    assert_eq!(
+        put(
+            &mut c,
+            Row::Channel(Channel {
+                url: "u".into(),
+                ..channel(2, "#c")
+            })
+        ),
+        [CacheChange::ChannelChanged { id: 2 }]
+    );
+    let lk = Key::Level {
+        channel_id: 2,
+        user_id: 1,
+    };
+    let (channel_id, user_id) = (2, 1);
+    assert_eq!(
+        put(&mut c, Row::Level(level(2, 1, 100))),
+        [CacheChange::LevelAdded {
+            channel_id,
+            user_id
+        }]
+    );
+    assert!(put(&mut c, Row::Level(level(2, 1, 100))).is_empty());
+    assert_eq!(
+        put(&mut c, Row::Level(level(2, 1, 200))),
+        [CacheChange::LevelChanged {
+            channel_id,
+            user_id
+        }]
+    );
+    assert_eq!(
+        c.apply(&lk, None),
+        [CacheChange::LevelRemoved {
+            channel_id,
+            user_id
+        }]
+    );
+    assert_eq!(
+        put(&mut c, Row::Ban(ban(2, 5, "m"))),
+        [CacheChange::BanAdded {
+            channel_id: 2,
+            id: 5
+        }]
+    );
+    assert_eq!(
+        put(&mut c, Row::Ban(ban(2, 5, "n"))),
+        [CacheChange::BanChanged {
+            channel_id: 2,
+            id: 5
+        }]
+    );
+    assert_eq!(
+        c.apply(
+            &Key::Ban {
+                id: 5,
+                channel_id: 2
+            },
+            None
+        ),
+        [CacheChange::BanRemoved {
+            channel_id: 2,
+            id: 5,
+            banmask: "n".into()
+        }]
+    );
+    let fp = |u| {
+        Row::Fingerprint(Fingerprint {
+            fingerprint: "F".into(),
+            user_id: u,
         })
+    };
+    let fpc = |user_id, change| CacheChange::Fingerprint {
+        fingerprint: "F".into(),
+        user_id,
+        change,
+    };
+    assert_eq!(put(&mut c, fp(1)), [fpc(1, RowChange::Added)]);
+    assert!(put(&mut c, fp(1)).is_empty());
+    assert_eq!(put(&mut c, fp(3)), [fpc(3, RowChange::Changed)]);
+    assert_eq!(c.apply(&fp(1).key(), None), [fpc(3, RowChange::Removed)]);
+    let ipr = |d: &str| {
+        Row::IpRestrict(IpRestrict {
+            id: 6,
+            user_id: 1,
+            description: d.into(),
+            ..IpRestrict::default()
+        })
+    };
+    let iprc = |change| CacheChange::IpRestrict {
+        user_id: 1,
+        id: 6,
+        change,
+    };
+    assert_eq!(put(&mut c, ipr("a")), [iprc(RowChange::Added)]);
+    assert!(put(&mut c, ipr("a")).is_empty());
+    assert_eq!(put(&mut c, ipr("b")), [iprc(RowChange::Changed)]);
+    assert_eq!(c.apply(&ipr("b").key(), None), [iprc(RowChange::Removed)]);
+    let nr = |r: &str| {
+        Row::NoReg(NoReg {
+            id: 7,
+            reason: r.into(),
+            ..NoReg::default()
+        })
+    };
+    let nrc = |change| CacheChange::NoReg { id: 7, change };
+    assert_eq!(put(&mut c, nr("a")), [nrc(RowChange::Added)]);
+    assert_eq!(put(&mut c, nr("b")), [nrc(RowChange::Changed)]);
+    assert_eq!(c.apply(&Key::NoReg(7), None), [nrc(RowChange::Removed)]);
+    let wl = |ip: &str| {
+        Row::Whitelist(Whitelist {
+            id: 8,
+            ip: ip.into(),
+            ..Whitelist::default()
+        })
+    };
+    let wlc = |change| CacheChange::Whitelist { id: 8, change };
+    assert_eq!(put(&mut c, wl("192.0.2.1")), [wlc(RowChange::Added)]);
+    assert_eq!(put(&mut c, wl("192.0.2.2")), [wlc(RowChange::Changed)]);
+    assert!(c.whitelist_by_ip("192.0.2.1").is_none());
+    assert_eq!(c.whitelist_by_ip("192.0.2.2").unwrap().id, 8);
+    assert_eq!(c.apply(&Key::Whitelist(8), None), [wlc(RowChange::Removed)]);
+    assert!(c.whitelist_by_ip("192.0.2.2").is_none());
+    let gl = |host: &str| {
+        Row::Gline(Gline {
+            id: 9,
+            host: host.into(),
+            ..Gline::default()
+        })
+    };
+    let glc = |change| CacheChange::Gline { id: 9, change };
+    assert_eq!(put(&mut c, gl("*@a")), [glc(RowChange::Added)]);
+    assert_eq!(put(&mut c, gl("*@b")), [glc(RowChange::Changed)]);
+    assert!(c.gline_by_host("*@a").is_none());
+    assert_eq!(c.apply(&Key::Gline(9), None), [glc(RowChange::Removed)]);
+    assert!(c.gline_by_host("*@b").is_none());
+    assert_eq!(
+        c.apply(&Key::User(1), None),
+        [CacheChange::UserRemoved {
+            id: 1,
+            user_name: "a".into(),
+            sessions: vec![]
+        }]
     );
+}
+
+/// The reconcile applies every loaded row and removes every held key the load lacks: deletions are seen.
+#[test]
+fn the_reconcile_finds_deletions_and_changes() {
+    let mut c = sample();
+    let tables = vec![
+        (Table::Users, vec![Row::User(user(1, "Alice"))]),
+        (
+            Table::Channels,
+            vec![
+                Row::Channel(channel(10, "#Foo")),
+                Row::Channel(channel(12, "#new")),
+            ],
+        ),
+        (
+            Table::Levels,
+            vec![
+                Row::Level(level(10, 1, 450)),
+                Row::Level(level(12, 1, 500)),
+                // A level of a channel not held: dropped.
+                Row::Level(level(11, 1, 200)),
+            ],
+        ),
+        (
+            Table::Bans,
+            vec![
+                Row::Ban(ban(10, 7, "*!*@bad.example")),
+                Row::Ban(ban(10, 7, "*!*@dup.example")),
+            ],
+        ),
+    ];
+    let changes = c.reconcile(tables);
+    assert_eq!(
+        changes,
+        [
+            CacheChange::UserRemoved {
+                id: 2,
+                user_name: "bob".into(),
+                sessions: vec![]
+            },
+            CacheChange::ChannelPurged {
+                id: 11,
+                name: "#a[".into()
+            },
+            CacheChange::ChannelRegistered { id: 12 },
+            CacheChange::LevelChanged {
+                channel_id: 10,
+                user_id: 1
+            },
+            CacheChange::LevelAdded {
+                channel_id: 12,
+                user_id: 1
+            },
+            CacheChange::BanRemoved {
+                channel_id: 10,
+                id: 8,
+                banmask: "*!*@worse.example".into()
+            },
+        ]
+    );
+    assert_eq!(
+        c.ban(10, 7).unwrap().banmask,
+        "*!*@bad.example",
+        "of two bans with one id, the first is kept"
+    );
+    assert!(c.reconcile(vec![]).is_empty());
+}
+
+/// `=nick` (`getUserRecord`, cservice.cc 1446-1458): the user the nick's session is bound to; none for a session
+/// that is not logged in or a nick not on the network.
+#[test]
+fn the_nick_lookup_goes_through_the_binding() {
+    let net = crate::testkit::network();
+    let mut c = sample();
+    c.bind(crate::testkit::CAROL, 2, 100);
+    assert_eq!(c.user_record("=Carol", &net).unwrap().record.id, 2);
+    assert!(c.user_record("=alice", &net).is_none());
+    assert!(c.user_record("=nobody", &net).is_none());
+    assert_eq!(c.user_record("alice", &net).unwrap().record.id, 1);
+    assert!(c.user_record("", &net).is_none());
+}
+
+/// Binding records the sessions on the user and the time it was first bound; unbinding the last clears it.
+#[test]
+fn bindings_track_sessions() {
+    let mut c = sample();
+    assert!(!c.bind(SessionId(5), 99, 1), "no such user");
+    assert!(c.bind(SessionId(5), 1, 100));
+    assert!(!c.bind(SessionId(5), 1, 150), "already bound");
+    assert!(c.bind(SessionId(6), 1, 200));
+    assert_eq!(c.user(1).unwrap().rt.bound_since, 100);
+    assert!(c.bind(SessionId(6), 2, 300), "moved to another user");
+    assert_eq!(
+        c.bindings().collect::<Vec<_>>(),
+        [(SessionId(5), 1), (SessionId(6), 2)]
+    );
+    assert_eq!(c.unbind(SessionId(5)), Some(1));
+    assert_eq!(c.user(1).unwrap().rt.bound_since, 0);
+    assert!(c.user(1).unwrap().rt.sessions.is_empty());
+    assert_eq!(c.unbind(SessionId(5)), None);
 }
