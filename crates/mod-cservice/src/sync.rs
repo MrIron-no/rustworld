@@ -452,9 +452,26 @@ impl Cservice {
     /// Acts on what the cache reports, from `origin`.
     fn on_changes(&mut self, ctx: &Ctx, net: &State, origin: Origin, changes: &[CacheChange]) {
         self.log_clashes(ctx, changes);
+        self.mark_used(changes, self.current_time(Cservice::now()));
         if origin != Origin::InitialLoad {
             // At the load the bindings are made from the snapshot afterwards (`bind_all`).
             self.account_changes(ctx, net, changes);
+        }
+    }
+
+    /// T5: a channel newly held is used at database time `now_db` (GNUWorld's `getChannelRecord` at its load,
+    /// cservice.cc 6421, 6463, 3454), and so is the channel of a level loaded or changed (`updateLevels`, 2742, 2803).
+    pub(crate) fn mark_used(&mut self, changes: &[CacheChange], now_db: i64) {
+        for c in changes {
+            let id = match c {
+                CacheChange::ChannelRegistered { id } => *id,
+                CacheChange::LevelAdded { channel_id, .. }
+                | CacheChange::LevelChanged { channel_id, .. } => *channel_id,
+                _ => continue,
+            };
+            if let Some(chan) = self.cache.channel_mut(id) {
+                chan.rt.last_used = now_db;
+            }
         }
     }
 

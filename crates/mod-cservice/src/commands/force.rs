@@ -59,6 +59,7 @@ pub async fn force(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
         m.notice(ctx, req.from, &text);
         return false;
     }
+    m.touch_channel(name, req.now_db);
     let Some(chan) = m.cache.channel_by_name(name).map(|c| c.record.clone()) else {
         let text = m
             .texts()
@@ -117,6 +118,7 @@ pub async fn unforce(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_
         m.notice(ctx, req.from, &text);
         return false;
     }
+    m.touch_channel(name, req.now_db);
     let Some(chan) = m.cache.channel_by_name(name).map(|c| c.record.clone()) else {
         let text = m
             .texts()

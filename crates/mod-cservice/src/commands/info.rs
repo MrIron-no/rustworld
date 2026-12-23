@@ -124,7 +124,7 @@ pub async fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Reque
         return true;
     };
     let lang = Some(user.language_id);
-    let Some(chan) = m.cache.channel_by_name(name).map(|c| c.record.id) else {
+    let Some(chan) = m.touch_channel(name, req.now_db) else {
         let t = m
             .texts()
             .response(lang, crate::commands::force::CHAN_NOT_REG, "");

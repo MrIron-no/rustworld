@@ -89,3 +89,24 @@ fn the_mode_string_is_gnuworlds() {
     k.key = None;
     assert_eq!(mode_string(&k), "+l 10");
 }
+
+/// libgnuworld/match.cc 59-75 (`match(mask, iClient)`): the nick and the ident as Nemesi's `match`, then the host
+/// against the real host, the shown host or the IP (a block holds the IP); a mask without `@` never matches, and an
+/// address split the wrong way leaves an empty part that matches nothing but an empty mask part.
+#[test]
+fn the_client_match_is_gnuworlds() {
+    let hosts = ["real.example", "acct.users.undernet.org", "192.0.2.7"];
+    let m = |mask: &str| match_client(mask, "Nick", "~id", &hosts);
+    assert!(m("*!*@*"));
+    assert!(m("nick!~id@REAL.example"));
+    assert!(m("n?ck!*@*.users.undernet.org"));
+    assert!(m("*!*@192.0.2.7"));
+    assert!(m("*!*@192.0.2.0/24"));
+    assert!(!m("*!*@192.0.3.0/24"));
+    assert!(!m("other!*@*"));
+    assert!(!m("*!ident@*"));
+    assert!(!m("*!*@elsewhere"));
+    assert!(!m("nick"));
+    assert!(!m("*@*"));
+    assert!(!m("a!b!c@*"));
+}

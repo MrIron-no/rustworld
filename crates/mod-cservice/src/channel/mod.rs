@@ -1,0 +1,224 @@
+//! X in its registered channels (phase 5, specs/2026-12-23-mod-cservice-phase-5.md): the helpers the presence and the
+//! channel commands share.
+//!
+//! - [`Cservice::touch_channel`]: GNUWorld's `getChannelRecord` (cservice.cc 1552-1582) as the cache lookup that marks
+//!   the channel used (`setLastUsed(currentTime())`, T5), which keeps X from parting it as idle;
+//! - [`strip_modes`] (libgnuworld/misc.cc 618-660);
+//! - [`bans`]: `banMatch` and `isBannedOnChan` over the cached bans (T3), and the inert ban checks of phase 8;
+//! - [`enforce`]: the deop and devoice helpers, `doAutoTopic` and `doTheRightThing`;
+//! - [`Cservice::join_registered_channel`] and [`Cservice::part_registered_channel`]: X in or out of a registered
+//!   channel, as JOIN, PART and SET AUTOJOIN do it.
+//!
+//! # Network acts
+//!
+//! GNUWorld's bot acts as itself, `xClient::Op` and the like going through `xServer::changeMembers` (src/server.cc
+//! 2135-2170): its acts are `Source::PseudoAct` from X, which needs no op in the channel. What GNUWorld sends as the
+//! server (`MyUplink->Mode(NULL, …)`, `MyUplink->Op`) is `Source::Server`. A member change is filtered as
+//! `changeMembers` and `changeModes` (2037-2096) filter it: a target not on the channel, a deop of a channel service
+//! (`+k`) and a change that changes nothing are dropped, and so is a target named twice (GNUWorld sends it twice; the
+//! network applies it once). The rest goes as one `Mode` act; the mesh splits it into lines of six.
+//!
+//! The network is read from the delivery's snapshot, where GNUWorld reads its own tables, which change as soon as it
+//! sends: a change X has just sent is not in the snapshot until the network applies it.
+
+pub mod bans;
+pub mod enforce;
+
+use rustworld_core::Ctx;
+use rustworld_mesh::{Action, Channel as NetChannel, SessionId, Source, State};
+use rustworld_util::irc::casefold;
+use tracing::Level;
+
+use crate::Cservice;
+
+/// `level::op` (levels.h 65): the access STRICTOP asks for.
+pub const LEVEL_OP: i32 = 100;
+
+/// The letters whose argument `stripModes` knows (libgnuworld/misc.cc 632).
+const MODES_WITH_ARGS: &str = "lkAU";
+
+/// `stripModes(modes, letters)` (libgnuworld/misc.cc 618-660): `modes` (`<letters> [<args>…]`) without `letters` and
+/// their arguments. Each of `l k A U` takes the next argument in order while there is one; a letter given twice keeps
+/// the last of its arguments, written for each time it stays (as GNUWorld's map does). The result is the letters,
+/// then each argument after a space: `stripModes("+ntkl key 12", "l")` is `+ntk key`.
+pub fn strip_modes(modes: &str, letters: &str) -> String {
+    let mut words = modes.split_whitespace();
+    let flags = words.next().unwrap_or_default();
+    let args: Vec<&str> = words.collect();
+    let mut taken: Vec<(char, &str)> = Vec::new();
+    let mut next = 0;
+    for c in flags.chars() {
+        if MODES_WITH_ARGS.contains(c)
+            && let Some(arg) = args.get(next)
+        {
+            next += 1;
+            taken.retain(|(k, _)| *k != c);
+            taken.push((c, arg));
+        }
+    }
+    let mut out = String::new();
+    let mut out_args: Vec<&str> = Vec::new();
+    for c in flags.chars().filter(|c| !letters.contains(*c)) {
+        out.push(c);
+        if MODES_WITH_ARGS.contains(c)
+            && let Some((_, arg)) = taken.iter().find(|(k, _)| *k == c)
+        {
+            out_args.push(arg);
+        }
+    }
+    for arg in out_args {
+        out.push(' ');
+        out.push_str(arg);
+    }
+    out
+}
+
+/// `modes` as GNUWorld's `xServer::Mode` reads a mode string (src/server.cc 2535): its first word the letters, the
+/// rest their arguments.
+pub fn split_modes(modes: &str) -> (String, Vec<String>) {
+    let mut words = modes.split_whitespace();
+    let letters = words.next().unwrap_or_default().to_owned();
+    (letters, words.map(str::to_owned).collect())
+}
+
+/// The network channel `name` (`Network->findChannel`, rfc1459 case).
+pub fn net_channel<'a>(net: &'a State, name: &str) -> Option<&'a NetChannel> {
+    net.channels.get(&casefold(name))
+}
+
+/// Submits `action`; a refusal is logged (GNUWorld's sends do not fail).
+pub(crate) fn act(ctx: &Ctx, action: Action) {
+    if let Err(e) = ctx.submit(action) {
+        ctx.log_event(
+            Level::WARN,
+            None,
+            &format!("a channel act was refused: {e}"),
+        );
+    }
+}
+
+impl Cservice {
+    /// `getChannelRecord(name)` (cservice.cc 1552-1582) as the lookup that marks the record used: the id of the held
+    /// channel `name` (ASCII case-insensitive), its `last_used` set to database time `now_db` (T5).
+    pub fn touch_channel(&mut self, name: &str, now_db: i64) -> Option<i32> {
+        let id = self.cache.channel_by_name(name)?.record.id;
+        if let Some(c) = self.cache.channel_mut(id) {
+            c.rt.last_used = now_db;
+        }
+        Some(id)
+    }
+
+    /// The channels X joined (GNUWorld's `joinCount`, cservice.h 280, kept by `incrementJoinCount` and
+    /// `decrementJoinCount`). `STATUS *` counts X's channels on the network instead (S7).
+    pub fn join_count(&self) -> i64 {
+        self.join_count
+    }
+
+    /// `changeMembers(chan, letter, set, targets, X)` (src/server.cc 2135-2170) through `changeModes`' filter (see
+    /// the module documentation): one `Mode` act from X of `+` or `-` and `letter` (`o` or `v`) for each target kept,
+    /// on network channel `name`. Nothing when X is not on the network, the channel does not exist or no target is
+    /// kept.
+    pub(crate) fn change_members(
+        &self,
+        ctx: &Ctx,
+        net: &State,
+        name: &str,
+        letter: char,
+        set: bool,
+        targets: &[SessionId],
+    ) {
+        let (Some(me), Some(chan)) = (ctx.my_pseudo(), net_channel(net, name)) else {
+            return;
+        };
+        let mut kept: Vec<SessionId> = Vec::new();
+        for t in targets {
+            let (Some(member), Some(user)) = (chan.members.get(t), net.users.get(t)) else {
+                continue;
+            };
+            if letter == 'o' && !set && user.umodes.chserv {
+                continue;
+            }
+            let has = if letter == 'o' {
+                member.op
+            } else {
+                member.voice
+            };
+            if has != set && !kept.contains(t) {
+                kept.push(*t);
+            }
+        }
+        if kept.is_empty() {
+            return;
+        }
+        let sign = if set { '+' } else { '-' };
+        let modes: String = std::iter::once(sign)
+            .chain(std::iter::repeat_n(letter, kept.len()))
+            .collect();
+        let args = kept
+            .iter()
+            .filter_map(|s| net.users.get(s).map(|u| u.nick.clone()))
+            .collect();
+        act(
+            ctx,
+            Action::Mode {
+                source: Source::PseudoAct(me),
+                channel: chan.name.clone(),
+                modes,
+                args,
+            },
+        );
+    }
+
+    /// X into registered channel `channel_id`, as JOIN (JOINCommand.cc 87-89) and SET AUTOJOIN ON (SETCommand.cc
+    /// 1341-1343) do it: `in_chan` set, a burst join with op, `+R` and the channel's TS (`xClient::Join(name, "+R",
+    /// channel_ts, true)`; a TS of 0 is the channel's own), the join count up.
+    pub fn join_registered_channel(&mut self, ctx: &Ctx, channel_id: i32) {
+        let Some(c) = self.cache.channel_mut(channel_id) else {
+            return;
+        };
+        c.rt.in_chan = true;
+        let (name, ts) = (c.record.name.clone(), c.record.channel_ts);
+        self.join_count += 1;
+        let Some(me) = ctx.my_pseudo() else {
+            return;
+        };
+        act(
+            ctx,
+            Action::BurstJoin {
+                session: me,
+                channel: name,
+                ts: u64::try_from(ts).ok().filter(|t| *t > 0),
+                modes: "+R".to_owned(),
+                args: Vec::new(),
+                op: true,
+                voice: false,
+            },
+        );
+    }
+
+    /// X out of registered channel `channel_id` with `reason`, as PART (PARTCommand.cc 83-102), SET AUTOJOIN OFF
+    /// (SETCommand.cc 1357-1360) and the idle part do it: `in_chan` cleared, the join count down, the part.
+    pub fn part_registered_channel(&mut self, ctx: &Ctx, channel_id: i32, reason: &str) {
+        let Some(c) = self.cache.channel_mut(channel_id) else {
+            return;
+        };
+        c.rt.in_chan = false;
+        let name = c.record.name.clone();
+        self.join_count -= 1;
+        let Some(me) = ctx.my_pseudo() else {
+            return;
+        };
+        act(
+            ctx,
+            Action::Part {
+                session: me,
+                channel: name,
+                reason: reason.to_owned(),
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

@@ -39,6 +39,7 @@ pub mod access;
 pub mod accounts;
 pub mod auth;
 pub mod cache;
+pub mod channel;
 pub mod commands;
 pub mod config;
 pub mod dispatch;
@@ -67,7 +68,7 @@ use crate::store::{Store, Texts};
 pub const KIND: &str = "cservice";
 
 /// Why the module needs each scope it asks for (shown by `rustworld grant`).
-pub const SCOPE_NOTES: [(Scope, &str); 3] = [
+pub const SCOPE_NOTES: [(Scope, &str); 11] = [
     (
         Scope::Pseudo,
         "its pseudo-user X: the command replies and CTCP answers",
@@ -80,6 +81,30 @@ pub const SCOPE_NOTES: [(Scope, &str); 3] = [
         Scope::AccountSet,
         "the account of a client at LOGIN and the account flags of logged-in clients (GNUWorld's UserLogin and \
          sendAccountFlags)",
+    ),
+    (
+        Scope::ChannelMode,
+        "X's op, deop, voice and devoice in registered channels and the modes it sets there; the server's +R and \
+         its op of X (GNUWorld's doTheRightThing and mode enforcement)",
+    ),
+    (Scope::ChannelKick, "KICK in registered channels"),
+    (
+        Scope::ChannelTopic,
+        "the auto-topic and TOPIC in registered channels",
+    ),
+    (Scope::ChannelInvite, "INVITE and the auto-invite at login"),
+    (Scope::ChannelClearmode, "CLEARMODE in registered channels"),
+    (
+        Scope::ChannelRegister,
+        "+R on registered channels (at the burst, on a join and when X reops itself)",
+    ),
+    (
+        Scope::ChannelBurst,
+        "X's joins of its registered channels, opped, with their modes (GNUWorld's BurstChannels and JOIN)",
+    ),
+    (
+        Scope::ChannelBurstTs,
+        "those joins with the channel's registration TS, which an older TS takes over",
     ),
 ];
 
@@ -141,6 +166,8 @@ pub struct Cservice {
     loaded_at: i64,
     /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
     hello_blocks: std::collections::BTreeMap<String, i64>,
+    /// The channels X joined (GNUWorld's `joinCount`).
+    join_count: i64,
 }
 
 impl Cservice {
@@ -161,6 +188,7 @@ impl Cservice {
             hello_blocks: std::collections::BTreeMap::new(),
             total_commands: 0,
             loaded_at: 0,
+            join_count: 0,
         }
     }
 

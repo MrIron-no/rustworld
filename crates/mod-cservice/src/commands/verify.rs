@@ -74,6 +74,7 @@ pub async fn isreg(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>)
         return true;
     };
     let lang = req.language;
+    m.touch_channel(name, req.now_db);
     let text = match m.cache.channel_by_name(name) {
         Some(c) => fill(
             &m.texts().response(lang, IS_REG, "%s is registered."),
@@ -159,10 +160,9 @@ pub async fn verify(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         return false;
     };
     let level = m.admin_access_level(Some(ctx), &user, true, req.now_db);
-    let coder = m
-        .cache
-        .channel_by_name(&m.config.coder_channel)
-        .map(|c| c.record.id);
+    let coder_channel = m.config.coder_channel.clone();
+    m.touch_channel(&coder_channel, req.now_db);
+    let coder = m.cache.channel_by_name(&coder_channel).map(|c| c.record.id);
     let c_level = match coder {
         Some(id) => m.effective_access_level(ctx, user.id, id, false, req.now_db),
         None => 0,

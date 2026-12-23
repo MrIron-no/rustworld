@@ -148,6 +148,7 @@ pub async fn status(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         m.coder_stats(ctx, net, req).await;
         return true;
     }
+    m.touch_channel(name, req.now_db);
     let Some((chan, rt)) = m
         .cache
         .channel_by_name(name)

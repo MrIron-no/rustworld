@@ -153,6 +153,7 @@ pub async fn access(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         let t = m.texts().response(lang, CHAN_NOT_REG, "");
         fill(&t, &[Arg::Str(chan_word)])
     };
+    m.touch_channel(chan_word, req.now_db);
     let cached = m
         .cache
         .channel_by_name(chan_word)

@@ -415,6 +415,7 @@ impl Cservice {
     ) -> bool {
         let lang = Some(viewer.language_id);
         let pool = self.store.as_ref().map(|s| s.pool().clone());
+        self.touch_channel(name, req.now_db);
         let Some(chan) = self.cache.channel_by_name(name).map(|c| c.record.clone()) else {
             let t = self
                 .texts()

@@ -1,5 +1,5 @@
 //! GNUWorld's text helpers that the read commands use: `prettyDuration` (libgnuworld/misc.cc 521-537), C's `ctime`
-//! (in UTC, specs/cservice-deviations.md S10(b)), GNUWorld's `match` (libgnuworld/match.cc 32-57, 96-205) and
+//! (in UTC, specs/cservice-deviations.md S10(b)), GNUWorld's `match` (libgnuworld/match.cc 32-75, 96-205) and
 //! `Channel::getModeString` (src/Channel.cc 467-526).
 
 use rustworld_mesh::ChannelModes;
@@ -166,6 +166,18 @@ pub fn gnuworld_match(mask: &str, s: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// GNUWorld's `match(const string& mask, const iClient*) == 0` (libgnuworld/match.cc 59-75): whether `mask` matches a
+/// client with `nick` and `ident` and any of `hosts` (GNUWorld's real host, shown host and numeric IP, in that order).
+/// A mask without `@` matches nothing; its nick and ident must match as Nemesi's `match`, and its host one of `hosts`
+/// (an address and a block compare as such).
+pub fn match_client(mask: &str, nick: &str, ident: &str, hosts: &[&str]) -> bool {
+    if !mask.contains('@') {
+        return false;
+    }
+    let (mn, mu, mh) = nick_user_host(mask);
+    nemesi(mn, nick) && nemesi(mu, ident) && hosts.iter().any(|h| nemesi(mh, h))
 }
 
 /// `Channel::getModeString` (src/Channel.cc 467-526) of `modes`: `+`, the letters in GNUWorld's order

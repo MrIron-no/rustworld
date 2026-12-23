@@ -27,9 +27,21 @@ fn the_manifest_declares_the_pseudo_user() {
     assert!(matches!(&m.presence, Presence::Pseudo { nick, .. } if nick == "X"));
     assert_eq!(
         m.scopes,
-        [Scope::Pseudo, Scope::ServerNotice, Scope::AccountSet]
-            .into_iter()
-            .collect()
+        [
+            Scope::Pseudo,
+            Scope::ServerNotice,
+            Scope::AccountSet,
+            Scope::ChannelMode,
+            Scope::ChannelKick,
+            Scope::ChannelTopic,
+            Scope::ChannelInvite,
+            Scope::ChannelClearmode,
+            Scope::ChannelRegister,
+            Scope::ChannelBurst,
+            Scope::ChannelBurstTs,
+        ]
+        .into_iter()
+        .collect()
     );
     for scope in &m.scopes {
         assert!(m.network.scope_notes.contains_key(scope), "{scope}");
