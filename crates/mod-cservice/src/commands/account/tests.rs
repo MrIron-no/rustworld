@@ -576,3 +576,33 @@ async fn suspendme_counts_wrong_passwords() {
         "the client's count is LOGIN's alone"
     );
 }
+
+/// R35 (user decision 2026-12-24): after a successful NEWPASS the user's other sessions are told, with the changer's
+/// displayed mask, counted towards their output flood; the session that changed it is not; the old password is still
+/// not asked for.
+#[tokio::test]
+async fn newpass_tells_the_other_sessions() {
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("newpass_others", "", &passwords("")).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(CAROL, alice, 1));
+    assert!(m.cache.bind(BOB, alice, 1));
+    let output = m.flood().client(BOB).output;
+    say(&mut m, &ctx, &net, CAROL, "NEWPASS brand new pass").await;
+    let warning = "The password of your account alice was just changed by carol!ca@carolacct.users.undernet.org. \
+                   If this was not you, your account may have been compromised; contact a CService representative.";
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToUser(CAROL, "Password successfully changed.".into()),
+            Sent::ToUser(BOB, warning.into()),
+        ]
+    );
+    assert_eq!(
+        m.flood().client(BOB).output,
+        output + u32::try_from(warning.len()).unwrap()
+    );
+}

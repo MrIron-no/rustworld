@@ -71,13 +71,29 @@ impl Cservice {
     /// `noticeAllAuthedClients` (cservice.cc 6555-6580): `text`, cut at 511 bytes, to every session bound to user
     /// `user_id`, counted towards each one's output flood.
     pub(crate) fn notice_all_authed(&mut self, ctx: &Ctx, user_id: i32, text: &str) {
+        self.notice_sessions(ctx, user_id, None, text);
+    }
+
+    /// [`Cservice::notice_all_authed`] to every session bound to user `user_id` but `except` (NEWPASS' warning, R35).
+    pub(crate) fn notice_all_authed_except(
+        &mut self,
+        ctx: &Ctx,
+        user_id: i32,
+        except: SessionId,
+        text: &str,
+    ) {
+        self.notice_sessions(ctx, user_id, Some(except), text);
+    }
+
+    /// `text`, cut at 511 bytes, to the sessions of user `user_id` but `except`, counted towards their output flood.
+    fn notice_sessions(&mut self, ctx: &Ctx, user_id: i32, except: Option<SessionId>, text: &str) {
         let text = cut(text, NOTICE_ALL_ROOM).to_owned();
         let sessions = self
             .cache
             .user(user_id)
             .map(|u| u.rt.sessions.clone())
             .unwrap_or_default();
-        for s in sessions {
+        for s in sessions.into_iter().filter(|s| Some(*s) != except) {
             self.notice(ctx, s, &text);
         }
     }

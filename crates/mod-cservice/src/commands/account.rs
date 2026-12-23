@@ -162,6 +162,13 @@ pub async fn newpass(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>
                 .texts()
                 .response(lang, PASS_CHANGED, "Password successfully changed.");
             m.notice(ctx, req.from, &text);
+            // R35 (user decision 2026-12-24): the user's other sessions are told (GNUWorld tells none).
+            let warning = format!(
+                "The password of your account {} was just changed by {by}. If this was not you, your account may \
+                 have been compromised; contact a CService representative.",
+                user.user_name
+            );
+            m.notice_all_authed_except(ctx, user.id, req.from, &warning);
             m.insert_history(ctx, net, req.from, &user, "NEWPASS").await;
         }
         Err(e) => {
