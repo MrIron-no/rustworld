@@ -1,6 +1,7 @@
 //! GNUWorld's text helpers that the read commands use: `prettyDuration` (libgnuworld/misc.cc 521-537), C's `ctime`
 //! (in UTC, specs/cservice-deviations.md S10(b)), GNUWorld's `match` (libgnuworld/match.cc 32-75, 96-205) and
-//! `Channel::getModeString` (src/Channel.cc 467-526).
+//! `Channel::getModeString` (src/Channel.cc 467-526), and the mask checks of MODE and KICK (`IsNumeric`,
+//! `validUserMask`, `validCIDRLength`: libgnuworld/misc.cc 185-192, 300-333).
 
 use rustworld_mesh::ChannelModes;
 
@@ -178,6 +179,78 @@ pub fn match_client(mask: &str, nick: &str, ident: &str, hosts: &[&str]) -> bool
     }
     let (mn, mu, mh) = nick_user_host(mask);
     nemesi(mn, nick) && nemesi(mu, ident) && hosts.iter().any(|h| nemesi(mh, h))
+}
+
+/// `IsNumeric(s)` (libgnuworld/misc.cc 185-192): every character an ASCII digit (so the empty string is numeric).
+pub fn is_numeric(s: &str) -> bool {
+    s.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `validUserMask(mask)` (libgnuworld/misc.cc 300-321): `nick!user@host`, that is two pieces around `@` and two
+/// around `!` in the first (empty pieces dropped, as `StringTokenizer` drops them), with a host of at most 255 bytes.
+pub fn valid_user_mask(mask: &str) -> bool {
+    match pieces(mask, '@').as_slice() {
+        [nick_user, host] => pieces(nick_user, '!').len() == 2 && host.len() <= 255,
+        _ => false,
+    }
+}
+
+/// `validCIDRLength(address)` (libgnuworld/misc.cc 323-333): the host of `nick!user@host` (`extractHostIP`), when
+/// ircu's `ipmask_parse` (include/Numeric.h 437-592) reads it as an address, is not a block of 1 to 31 bits. An IPv4
+/// address counts 96 bits more than its block (it is held IPv4-mapped), so only an IPv6 block or glob can fail.
+pub fn valid_cidr_length(address: &str) -> bool {
+    let (_, _, host) = nick_user_host(address);
+    !ipv6_mask_bits(host).is_some_and(|bits| bits > 0 && bits < 32)
+}
+
+/// The bits `ipmask_parse` gives an IPv6 `host` (include/Numeric.h 447-562; a `:` before any `.`), `None` when it
+/// does not parse as one or holds an IPv4 tail (which counts 96 bits more, so never under 32):
+/// - a glob, `<groups>*` with only `*` and `:` after it and no `::` before it: 16 for each group a `:` ends, and 16
+///   for a last group that is not 0;
+/// - a block, `<address>/<bits>`: its leading digits after the `/`, at most 128;
+/// - an address: 128.
+fn ipv6_mask_bits(host: &str) -> Option<u32> {
+    if !host.contains(':') || host.contains('.') {
+        return None;
+    }
+    if let Some(star) = host.find('*') {
+        let (prefix, rest) = host.split_at(star);
+        if !rest.bytes().all(|c| c == b'*' || c == b':')
+            || prefix.starts_with(':')
+            || prefix.contains("::")
+        {
+            return None;
+        }
+        let groups: Vec<&str> = prefix.split(':').collect();
+        let mut bits = 0;
+        for (i, group) in groups.iter().enumerate() {
+            let last = i + 1 == groups.len();
+            if !group.bytes().all(|c| c.is_ascii_hexdigit()) || (!last && group.is_empty()) {
+                return None;
+            }
+            let value = if group.is_empty() {
+                0
+            } else {
+                u32::from_str_radix(group, 16).ok()?
+            };
+            if value > 0xffff {
+                return None;
+            }
+            if !last || value != 0 {
+                bits += 16;
+            }
+        }
+        return (bits <= 128).then_some(bits);
+    }
+    if let Some((addr, after)) = host.split_once('/') {
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() || addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        let bits: u32 = digits.parse().ok()?;
+        return (bits <= 128).then_some(bits);
+    }
+    host.parse::<std::net::Ipv6Addr>().ok().map(|_| 128)
 }
 
 /// `Channel::getModeString` (src/Channel.cc 467-526) of `modes`: `+`, the letters in GNUWorld's order

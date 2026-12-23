@@ -33,7 +33,9 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{access, account, chaninfo, force, info, login, op, status, verify};
+use crate::commands::{
+    access, account, chaninfo, force, info, invite, kick, login, mode, op, status, topic, verify,
+};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -200,8 +202,20 @@ pub static COMMANDS: &[CommandInfo] = &[
         6,
         7,
     ),
-    c("INVITE", "<#channel> <#channel> <#channel> ... ", 2, 5),
-    c("TOPIC", "<#channel> <topic>", 4, 5),
+    landed(
+        "INVITE",
+        "<#channel> <#channel> <#channel> ... ",
+        2,
+        5,
+        async_handler!(invite::invite),
+    ),
+    landed(
+        "TOPIC",
+        "<#channel> <topic>",
+        4,
+        5,
+        async_handler!(topic::topic),
+    ),
     landed(
         "INFO",
         "<username>",
@@ -210,7 +224,13 @@ pub static COMMANDS: &[CommandInfo] = &[
         async_handler!(chaninfo::chaninfo),
     ),
     c("BANLIST", "<#channel>", 3, 8),
-    c("KICK", "<#channel> <nicks | *!*@*.host> [reason]", 4, 5),
+    landed(
+        "KICK",
+        "<#channel> <nicks | *!*@*.host> [reason]",
+        4,
+        5,
+        async_handler!(kick::kick),
+    ),
     landed("STATUS", "<#channel>", 4, 4, async_handler!(status::status)),
     c(
         "SUSPEND",
@@ -236,7 +256,13 @@ pub static COMMANDS: &[CommandInfo] = &[
     ),
     c("JOIN", "<#channel>", 8, 5),
     c("PART", "<#channel>", 8, 5),
-    c("CLEARMODE", "<#channel>", 4, 5),
+    landed(
+        "CLEARMODE",
+        "<#channel>",
+        4,
+        5,
+        async_handler!(mode::clearmode),
+    ),
     landed(
         "SUSPENDME",
         "<password>",
@@ -244,7 +270,13 @@ pub static COMMANDS: &[CommandInfo] = &[
         3,
         async_handler!(account::suspendme),
     ),
-    c("MODE", "<#channel> <modes> [arguments]", 4, 5),
+    landed(
+        "MODE",
+        "<#channel> <modes> [arguments]",
+        4,
+        5,
+        async_handler!(mode::mode),
+    ),
     c(
         "WHITELIST",
         "<ADD|REM|VIEW> <IP> [duration] [reason]",

@@ -139,13 +139,24 @@ pub struct Preamble {
     pub chan: Channel,
     /// The network channel's name.
     pub net_name: String,
+    /// The sender's effective access on the channel.
+    pub level: i32,
+}
+
+/// The name the channel preamble's `chan_is_empty` (4) notice shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyName {
+    /// The registered channel's name (`theChan->getName()`: OP, DEOP, VOICE, DEVOICE, KICK).
+    Record,
+    /// The name as typed (`st[1]`: TOPIC, MODE, CLEARMODE).
+    Typed,
 }
 
 /// The channel commands' preamble on `name` (OPCommand.cc 57-108 and the same in the other commands): a usage-free
 /// login check (`isAuthed(theClient, true)`), then, each refused with its notice in the sender's language, a channel
 /// not registered (7, the name as given; looked up as `getChannelRecord`, so it is marked used), X not in it (18), an
-/// effective access below `min` (3, the access notices on: `notify`), a channel not on the network (4). `None` when
-/// refused: the command returns false.
+/// effective access below `min` (3, the access notices on: `notify`), a channel not on the network (4, the name
+/// `empty` says). `None` when refused: the command returns false.
 pub fn channel_preamble(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -153,6 +164,7 @@ pub fn channel_preamble(
     req: &Request<'_>,
     name: &str,
     min: i32,
+    empty: EmptyName,
 ) -> Option<Preamble> {
     let user = m.authed_or_tell(ctx, req)?;
     let lang = Some(user.language_id);
@@ -172,14 +184,19 @@ pub fn channel_preamble(
         m.notice(ctx, req.from, &text);
         return None;
     }
-    if m.effective_access_level(ctx, user.id, id, true, req.now_db) < min {
+    let level = m.effective_access_level(ctx, user.id, id, true, req.now_db);
+    if level < min {
         let text = m.texts().response(lang, INSUF_ACCESS, "");
         m.notice(ctx, req.from, &text);
         return None;
     }
     let Some(netchan) = net_channel(net, &chan.name) else {
         let text = m.texts().response(lang, CHAN_IS_EMPTY, "");
-        m.notice(ctx, req.from, &fill(&text, &[Arg::Str(&chan.name)]));
+        let shown = match empty {
+            EmptyName::Record => chan.name.as_str(),
+            EmptyName::Typed => name,
+        };
+        m.notice(ctx, req.from, &fill(&text, &[Arg::Str(shown)]));
         return None;
     };
     let net_name = netchan.name.clone();
@@ -187,6 +204,7 @@ pub fn channel_preamble(
         user,
         chan,
         net_name,
+        level,
     })
 }
 
@@ -216,7 +234,7 @@ fn members(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, kind: Ki
         m.notice(ctx, req.from, &req.command.usage());
         return true;
     };
-    let Some(p) = channel_preamble(m, ctx, net, req, name, kind.level()) else {
+    let Some(p) = channel_preamble(m, ctx, net, req, name, kind.level(), EmptyName::Record) else {
         return false;
     };
     let lang = Some(p.user.language_id);
@@ -415,9 +433,6 @@ fn op_target(
 /// The OPLOG line (`NoticeChannelOps`, src/client.cc 384-405): `<nick> (<user>) opped: <nick>, <nick>` (or deopped,
 /// voiced, devoiced) as a `WALLCHOPS` from X to the channel; not counted in the output flood.
 fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept: &[SessionId]) {
-    let Some(me) = ctx.my_pseudo() else {
-        return;
-    };
     let nicks: Vec<&str> = kept
         .iter()
         .filter_map(|s| net.users.get(s).map(|u| u.nick.as_str()))
@@ -428,11 +443,20 @@ fn oplog(ctx: &Ctx, net: &State, p: &Preamble, own_nick: &str, kind: Kind, kept:
         kind.verb(),
         nicks.join(", ")
     );
+    notice_channel_ops(ctx, &p.net_name, text);
+}
+
+/// `NoticeChannelOps(channel, text)` (src/client.cc 384-405), the channel commands' OPLOG line: `text` as a
+/// `WALLCHOPS` from X to network channel `channel`; not counted in the output flood.
+pub(crate) fn notice_channel_ops(ctx: &Ctx, channel: &str, text: String) {
+    let Some(me) = ctx.my_pseudo() else {
+        return;
+    };
     act(
         ctx,
         Action::Message {
             source: Source::Pseudo(me),
-            target: MsgTarget::Channel(p.net_name.clone()),
+            target: MsgTarget::Channel(channel.to_owned()),
             kind: MsgKind::Wallchops,
             text,
         },

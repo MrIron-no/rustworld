@@ -1,114 +1,12 @@
 //! OP, DEOP, VOICE and DEVOICE against GNUWorld (OPCommand.cc, DEOPCommand.cc, VOICECommand.cc, DEVOICECommand.cc),
 //! on the seeded database: `#cs-a` with alice 500, bob 200, carol 100 and Admin 75.
 
-use std::sync::Arc;
-
-use rustworld_core::ctx::HostLog;
-use rustworld_mesh::testkit::StateBuilder;
-use rustworld_mesh::{Outcome, SessionId};
-use sqlx::PgPool;
-
 use super::*;
 use crate::cache::load::{Key, Row};
 use crate::cache::records::Ban;
+use crate::commands::chantest::{adminlog, mode, network, notice, run, started, wallchops};
 use crate::commands::common::NOT_LOGGED_IN;
-use crate::store::testdb::TestDb;
-use crate::testkit::{ADMIN_IPR, ALICE, ASK_NOW, BOB, CAROL, ME, ask, module_started_on, user_id};
-
-/// The network: X (`+k`) on `#cs-a` (opped when `x_op`, left out when `x_in` is false); alice opped there, bob, carol
-/// (`+x`, account `carolacct`) voiced, dave (`+k`) opped; erin and gus (`+k`) on the network only; bob in
-/// `#coder-com`.
-fn network(x_in: bool, x_op: bool) -> Arc<State> {
-    let mut b = StateBuilder::new()
-        .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
-        .umodes(1000, "+k")
-        .user(1, "alice", "~al", "host.example", "192.0.2.1")
-        .user(2, "bob", "bob", "oper.example", "192.0.2.1")
-        .user(3, "carol", "ca", "real.example", "192.0.2.9")
-        .account(3, "carolacct", 33, 0)
-        .umodes(3, "+x")
-        .user(4, "dave", "dave", "service.example", "192.0.2.4")
-        .umodes(4, "+k")
-        .user(5, "erin", "er", "plain.example", "198.51.100.5")
-        .user(6, "gus", "gus", "service.example", "192.0.2.6")
-        .umodes(6, "+k");
-    if x_in {
-        b = b.member("#cs-a", 1000, x_op, false);
-    }
-    Arc::new(
-        b.member("#cs-a", 1, true, false)
-            .member("#cs-a", 2, false, false)
-            .member("#cs-a", 3, false, true)
-            .member("#cs-a", 4, true, false)
-            .member("#coder-com", 2, false, false)
-            .build(),
-    )
-}
-
-/// The module on the seeded database after `setup` and on [`network`] with X opped: X in `#cs-a` (`in_chan`), alice,
-/// bob and carol logged in as themselves; `#cs-a`'s id.
-async fn started(
-    test: &str,
-    setup: &str,
-) -> Option<(Cservice, Ctx, HostLog, Arc<State>, i32, TestDb)> {
-    let (mut m, ctx, log, net, db) =
-        module_started_on(test, "", setup, network(true, true), |_: &Action| {
-            Outcome::Confirmed
-        })
-        .await?;
-    let id = m.cache.channel_by_name("#cs-a").unwrap().record.id;
-    m.cache.channel_mut(id).unwrap().rt.in_chan = true;
-    for (s, name) in [(ALICE, "alice"), (BOB, "bob"), (CAROL, "carol")] {
-        let u = user_id(&m, name);
-        assert!(m.cache.bind(s, u, 1));
-    }
-    Some((m, ctx, log, net, id, db))
-}
-
-/// `text` from `from` on `net`: whether it succeeded (counted by `totalCommands`) and the acts it sent.
-async fn run(
-    m: &mut Cservice,
-    ctx: &Ctx,
-    log: &HostLog,
-    net: &State,
-    from: SessionId,
-    text: &str,
-) -> (bool, Vec<Action>) {
-    let _ = log.take().await;
-    let before = m.total_commands;
-    ask(m, ctx, net, from, text).await;
-    (m.total_commands > before, log.take().await.0)
-}
-
-/// A notice from X to `to`.
-fn notice(to: SessionId, text: &str) -> Action {
-    Action::Message {
-        source: Source::Pseudo(ME),
-        target: MsgTarget::User(to),
-        kind: MsgKind::Notice,
-        text: text.into(),
-    }
-}
-
-/// X's mode act on `#cs-a`.
-fn mode(modes: &str, args: &[&str]) -> Action {
-    Action::Mode {
-        source: Source::PseudoAct(ME),
-        channel: "#cs-a".into(),
-        modes: modes.into(),
-        args: args.iter().map(|a| (*a).to_owned()).collect(),
-    }
-}
-
-/// X's `WALLCHOPS` to `#cs-a`.
-fn wallchops(text: &str) -> Action {
-    Action::Message {
-        source: Source::Pseudo(ME),
-        target: MsgTarget::Channel("#cs-a".into()),
-        kind: MsgKind::Wallchops,
-        text: text.into(),
-    }
-}
+use crate::testkit::{ADMIN_IPR, ALICE, ASK_NOW, BOB, CAROL, user_id};
 
 /// The target words: the sender with none, each word, a comma list from the third word with the rest of the line.
 #[test]
@@ -549,14 +447,6 @@ async fn oplog_as_wallchops() {
     m.cache.channel_mut(id).unwrap().record.flags = 0;
     let (_, acts) = run(&mut m, &ctx, &log, &net, ALICE, "VOICE #cs-a").await;
     assert_eq!(acts, [mode("+v", &["alice"])]);
-}
-
-/// The `adminlog` rows: user, command, arguments.
-async fn adminlog(pool: &PgPool) -> Vec<(i32, String, String)> {
-    sqlx::query_as("SELECT user_id, cmd, args FROM adminlog ORDER BY id")
-        .fetch_all(pool)
-        .await
-        .unwrap()
 }
 
 /// An admin's command that succeeds gets its `adminlog` row (cservice.cc 866-880); one refused (false) does not.

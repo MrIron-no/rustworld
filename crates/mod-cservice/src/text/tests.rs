@@ -110,3 +110,51 @@ fn the_client_match_is_gnuworlds() {
     assert!(!m("*@*"));
     assert!(!m("a!b!c@*"));
 }
+
+/// `validUserMask` (libgnuworld/misc.cc 300-321): exactly two pieces around `@` and two around `!` before it (empty
+/// pieces dropped, as `StringTokenizer` drops them), a host of at most 255 characters.
+#[test]
+fn the_user_mask_check_is_gnuworlds() {
+    assert!(valid_user_mask("*!*@*"));
+    assert!(valid_user_mask("nick!user@host.example"));
+    assert!(valid_user_mask("a!b@@c"));
+    assert!(!valid_user_mask("nick"));
+    assert!(!valid_user_mask("*@host"));
+    assert!(!valid_user_mask("a!b!c@host"));
+    assert!(!valid_user_mask("a!b@c@d"));
+    assert!(!valid_user_mask("!b@c"));
+    assert!(valid_user_mask(&format!("*!*@{}", "h".repeat(255))));
+    assert!(!valid_user_mask(&format!("*!*@{}", "h".repeat(256))));
+}
+
+/// `validCIDRLength` (libgnuworld/misc.cc 323-333) over `ipmask_parse` (include/Numeric.h 437-592): a host that does
+/// not parse passes; one that does is refused for 1 to 31 bits. An IPv4 block counts 96 more bits, so only an IPv6
+/// block (or IPv6 glob) can be refused.
+#[test]
+fn the_cidr_length_check_is_gnuworlds() {
+    assert!(valid_cidr_length("*!*@host.example"));
+    assert!(valid_cidr_length("*!*@*"));
+    assert!(valid_cidr_length("*!*@10.0.0.0/8"));
+    assert!(valid_cidr_length("*!*@10.0.0.0/0"));
+    assert!(valid_cidr_length("*!*@10.*"));
+    assert!(valid_cidr_length("*!*@192.0.2.1"));
+    assert!(valid_cidr_length("*!*@2001:db8::/32"));
+    assert!(valid_cidr_length("*!*@2001:db8::/0"));
+    assert!(!valid_cidr_length("*!*@2001:db8::/31"));
+    assert!(!valid_cidr_length("*!*@2001::/1"));
+    assert!(valid_cidr_length("*!*@2001:db8:*"));
+    assert!(!valid_cidr_length("*!*@2001:*"));
+    assert!(valid_cidr_length("*!*@2001:db8*"));
+    assert!(!valid_cidr_length("*!*@2001:0*"));
+    assert!(valid_cidr_length("*!*@2001:db8:1*"));
+    assert!(valid_cidr_length("nomask"));
+}
+
+/// `IsNumeric` (libgnuworld/misc.cc 185-192): every character a digit; the empty string is numeric.
+#[test]
+fn the_numeric_check_is_gnuworlds() {
+    assert!(is_numeric("12"));
+    assert!(is_numeric(""));
+    assert!(!is_numeric("1a"));
+    assert!(!is_numeric("-1"));
+}
