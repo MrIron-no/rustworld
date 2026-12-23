@@ -1,6 +1,6 @@
 //! The load-time check of GNUWorld's schema: every table and column the module reads must exist in the pool's
 //! database (in a schema on its search path). The module never creates or alters GNUWorld's tables: a missing one,
-//! or a missing column, refuses the load, naming the first missing item. Later phases add their tables to [`NEEDED`].
+//! or a missing column, refuses the load, naming the first missing item. Later phases add their tables to [`NEEDED`]; phase 2 added the cached tables, `users_lastseen` and `webnotices`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +15,32 @@ pub const NEEDED: &[(&str, &[&str])] = &[
     ("translations", &["language_id", "response_id", "text"]),
     // loadHelpTable (cservice.cc 2049-2058).
     ("help", &["language_id", "topic", "contents"]),
+    // The cache (phase 2): the columns of `crate::cache::records`, GNUWorld's `sql::*_fields` (constants.h 38-51).
+    ("users", crate::cache::records::User::COLUMNS),
+    ("channels", crate::cache::records::Channel::COLUMNS),
+    ("levels", crate::cache::records::Level::COLUMNS),
+    ("bans", crate::cache::records::Ban::COLUMNS),
+    (
+        "users_fingerprints",
+        crate::cache::records::Fingerprint::COLUMNS,
+    ),
+    ("ip_restrict", crate::cache::records::IpRestrict::COLUMNS),
+    ("noreg", crate::cache::records::NoReg::COLUMNS),
+    ("whitelist", crate::cache::records::Whitelist::COLUMNS),
+    ("glines", crate::cache::records::Gline::COLUMNS),
+    // The 24-hour refresh of `cacheExpireUsers` (cservice.cc 2389-2422), read on demand from phase 4.
+    (
+        "users_lastseen",
+        &[
+            "user_id",
+            "last_seen",
+            "last_hostmask",
+            "last_ip",
+            "last_updated",
+        ],
+    ),
+    // The web relay (cservice.cc 3039-3074).
+    ("webnotices", &["id", "created_ts", "contents"]),
 ];
 
 /// Why the schema check failed.

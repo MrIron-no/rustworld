@@ -128,6 +128,24 @@ pub(crate) async fn gnuworld_database(test: &str) -> Option<TestDb> {
     gnuworld_database_in(test, Encoding::Utf8).await
 }
 
+/// [`gnuworld_database`] plus GNUWorld's `cservice.addme.sql` (the channels `*` and `#coder-com`, the user Admin) and
+/// the differential run's seed (`tools/cservice-diff/seed.sql`: alice, bob, carol, `#cs-a`, `#cs-b` and their levels).
+pub(crate) async fn seeded_database(test: &str) -> Option<TestDb> {
+    let addme = sql_dir().join("cservice.addme.sql");
+    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/cservice-diff/seed.sql");
+    let (Ok(addme), Ok(seed)) = (std::fs::read(&addme), std::fs::read(&seed)) else {
+        eprintln!("skipping {test}: cservice.addme.sql or seed.sql not readable");
+        return None;
+    };
+    let db = gnuworld_database(test).await?;
+    let mut conn = db.pool.acquire().await.unwrap();
+    for text in [addme, seed] {
+        run_file(&mut conn, &text, Encoding::Utf8).await;
+    }
+    drop(conn);
+    Some(db)
+}
+
 /// A database with GNUWorld's schema and data for `test`, or `None` (with a note) when `RUSTWORLD_TEST_PG` is not
 /// set or GNUWorld's files are missing.
 pub(crate) async fn gnuworld_database_in(test: &str, encoding: Encoding) -> Option<TestDb> {
