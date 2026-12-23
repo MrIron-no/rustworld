@@ -277,7 +277,7 @@ account, and one whose account is set later. A client is unbound when it quits o
 is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
 after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
 name are bound to whoever holds the name now. A client the network reports as a new connection (a mesh client's
-connect, or a P10 `NICK` from a server that has finished its burst; the core's connect kind, as GNUWorld's
+connect, or a P10 `NICK` from a server that had finished its burst before; the core's connect kind, as GNUWorld's
 `isBursting()`) with an account is logged in as by LOGIN, without setting the account it already has: its
 other sessions are warned, the notices sent and the rows written. The others are bound silently: a user that a
 netsplit heal, a linking server or a P10 burst brings back is already logged in, and gets no notice, no greeting, no

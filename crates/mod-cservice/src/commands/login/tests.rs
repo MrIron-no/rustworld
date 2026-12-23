@@ -511,3 +511,42 @@ async fn the_account_set_timed_out_or_refused() {
     assert_eq!(all.last(), Some(&Sent::ToUser(BOB, auth_error("bob"))));
     assert_eq!(m.cache().bound_user(BOB), None);
 }
+
+/// A live connect reported for a session already bound (a binding made from the snapshot first) logs in nothing again:
+/// no notice, no history row.
+#[tokio::test]
+async fn a_live_connect_of_a_bound_session_logs_in_nothing() {
+    let mut state = (*network()).clone();
+    let mut u = state.users.get(&ALICE).unwrap().clone();
+    u.nick = "dan".into();
+    u.account = Some("alice".into());
+    state.users.insert(SessionId(7), u);
+    let net = Arc::new(state);
+    let Some((mut m, ctx, log, net, db)) =
+        module_started_on("login_r3_bound", "", &passwords(""), net, |_: &Action| {
+            Outcome::Confirmed
+        })
+        .await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(SessionId(7), alice, 1));
+    let now_ms = u64::try_from(NOW).unwrap() * 1000;
+    m.on_user_connected(
+        &ctx,
+        &net,
+        SessionId(7),
+        rustworld_core::ConnectKind::Live,
+        now_ms,
+        NOW,
+    )
+    .await;
+    assert!(sent(&log).await.is_empty());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM user_sec_history")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    assert_eq!(m.cache().user(alice).unwrap().rt.sessions, [SessionId(7)]);
+}

@@ -44,26 +44,30 @@
 //! Other removals (a `Partition`, a `Merge`, P10 lines) carry no recognised hint and get the defaults.
 //!
 //! # Join kinds
-//! Each `Join` carries a [`JoinKind`], GNUWorld's tell of a `JOIN`, a `CREATE` and a `BURST` line, from the last
+//! Each `Join` carries a [`JoinKind`](crate::event::JoinKind), GNUWorld's tell of a `JOIN`, a `CREATE` and a `BURST` line, from the last
 //! hint among `hints` that brought the member into the channel:
-//! - `ChannelJoin` and a P10 `JOIN` (in `P10Ops`): [`JoinKind::Live`], or [`JoinKind::Create`] when the channel is in
+//! - `ChannelJoin` and a P10 `JOIN` (in `P10Ops`): [`JoinKind::Live`](crate::event::JoinKind::Live), or [`JoinKind::Create`](crate::event::JoinKind::Create) when the channel is in
 //!   neither `old` nor an earlier such hint (GNUWorld's `msg_J` turns a `JOIN` to an unknown channel into a create);
-//! - a P10 `CREATE`: [`JoinKind::Create`];
-//! - a member of a P10 `BURST`, and a service's `BurstJoin` (`ServiceAct`, its `by`): [`JoinKind::Burst`].
+//! - a P10 `CREATE`: [`JoinKind::Create`](crate::event::JoinKind::Create);
+//! - a member of a P10 `BURST`, and a service's `BurstJoin` (`ServiceAct`, its `by`): [`JoinKind::Burst`](crate::event::JoinKind::Burst).
 //!
 //! A membership no such hint accounts for (a `Merge` of a linking server, a correction of a full update) is
-//! [`JoinKind::Burst`]. The channel's existence is judged by `old` and the earlier hints, so a channel emptied and
+//! [`JoinKind::Burst`](crate::event::JoinKind::Burst). The channel's existence is judged by `old` and the earlier hints, so a channel emptied and
 //! joined again within one update counts its rejoin as live.
 //!
 //! # Connect kinds
-//! Each `UserConnected` carries a [`ConnectKind`], GNUWorld's tell of a client's `NICK` from a net burst (`OnNick` with
+//! Each `UserConnected` carries a [`ConnectKind`](crate::event::ConnectKind), GNUWorld's tell of a client's `NICK` from a net burst (`OnNick` with
 //! `isBursting()`, mod.cservice cservice.cc 4467-4473):
-//! - a mesh `UserConnect`, `UserRegister`, `UserIntroduce` or `HydraIntroduce` among `hints`: [`ConnectKind::Live`];
-//! - a P10 `NICK` introduction (in `P10Ops`) from a server that is not bursting, nor any server between it and the
-//!   border, as `old` and the earlier hints leave them (a `SERVER` line's `bursting`, cleared by `END_OF_BURST`):
-//!   [`ConnectKind::Live`];
+//! - a mesh `UserConnect`, `UserRegister`, `UserIntroduce` or `HydraIntroduce` among `hints` (a service member's
+//!   pseudo-users included): [`ConnectKind::Live`](crate::event::ConnectKind::Live);
+//! - a P10 `NICK` introduction (in `P10Ops`) from a server that was settled in `old`: it and every server between it
+//!   and the border known in `old`, not bursting there (a `SERVER` line's `bursting`, cleared by `END_OF_BURST`), and
+//!   the same links in `new` (not split and linked again within the update): [`ConnectKind::Live`](crate::event::ConnectKind::Live). The rule reads
+//!   the applied states only, never the update's `SERVER`, `END_OF_BURST` or `SQUIT` lines, so a line ircu3 refused
+//!   cannot sway it. The cost is in the safe direction: a client that connects just after its server's
+//!   `END_OF_BURST`, in the same update as that line, is a burst (bound silently, not greeted);
 //! - any other user (a `Merge` of a linking server or a heal, which brings users in its side states and replays no
-//!   connect, a P10 burst, a correction of a full update): [`ConnectKind::Burst`].
+//!   connect, a P10 burst, a correction of a full update): [`ConnectKind::Burst`](crate::event::ConnectKind::Burst).
 //!
 //! # Rejected hints
 //! The log also holds events ircu3 refused when applying them (a kick by a non-op, a kill by a non-oper, an act
@@ -138,285 +142,22 @@
 //! An applied network config is never dropped by ircu3; should `new` have none while `old` has one, no event is
 //! emitted (the view cannot express it).
 
+mod hints;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::event::{Payload, ServiceAct};
-use ircu3_core::oper::Target;
-use ircu3_core::p10::{P10Op, ServerNumeric};
-use ircu3_core::privs::Priv;
-use ircu3_core::rules::{casefold_rfc1459, oper_authority};
-use ircu3_core::service::{Scope, grant_of};
+use ircu3_core::rules::casefold_rfc1459;
 use ircu3_core::state::{Channel, Membership, User};
 use rustworld_mesh::{Event, SessionId, State};
 
-use crate::event::{ConnectKind, JoinKind, NetEvent};
+use self::hints::{Hints, Leave, Removal};
+use crate::event::NetEvent;
 use crate::footprint::Footprint;
 use crate::query::{GlineInfo, JupeInfo, member_absent_since_ms, member_linked};
 use crate::view::{PARAM_MODES, channel_modes, umode_letters};
 
 /// Default quit reason when no hint gives one.
 pub const DEFAULT_QUIT_REASON: &str = "Quit";
-
-/// How a session left the network, per the hints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Removal {
-    Quit(String),
-    Kill { killer: SessionId, reason: String },
-}
-
-/// How a member left a channel, per the hints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Leave {
-    Part(String),
-    Kick { by: SessionId, reason: String },
-}
-
-/// The decorations extracted from the hints (see the module docs, "Recognised hints").
-#[derive(Debug, Default)]
-struct Hints {
-    removals: BTreeMap<SessionId, Removal>,
-    /// Casefolded channel → member → how it left since its last join among the hints.
-    leaves: BTreeMap<String, BTreeMap<SessionId, Leave>>,
-    /// Casefolded channel → member → the kind of its last arrival among the hints (module docs, "Join kinds").
-    joins: BTreeMap<String, BTreeMap<SessionId, JoinKind>>,
-    /// The sessions a live connect among the hints introduced (module docs, "Connect kinds").
-    connects: BTreeSet<SessionId>,
-    /// The P10 servers as the hints leave them so far: whether each is bursting, and its uplink.
-    p10: BTreeMap<ServerNumeric, (bool, ServerNumeric)>,
-}
-
-impl Hints {
-    /// Records an arrival of `session` in `channel`: `create` for a creation; otherwise a live join, which is a
-    /// creation when the channel is in neither `old` nor an earlier arrival among the hints (module docs).
-    fn arrive(&mut self, old: &State, channel: &str, session: SessionId, kind: Arrival) {
-        let key = casefold_rfc1459(channel);
-        let known = old.channels.contains_key(&key) || self.joins.contains_key(&key);
-        let kind = match kind {
-            Arrival::Join if !known => JoinKind::Create,
-            Arrival::Join => JoinKind::Live,
-            Arrival::Create => JoinKind::Create,
-            Arrival::Burst => JoinKind::Burst,
-        };
-        if let Some(m) = self.leaves.get_mut(&key) {
-            m.remove(&session);
-        }
-        self.joins.entry(key).or_default().insert(session, kind);
-    }
-
-    /// Whether P10 server `numeric`, or a server on its way to the border, is bursting (GNUWorld's `isBursting()` of
-    /// the uplink or the client's server, cservice.cc 4467-4470).
-    fn p10_bursting(&self, numeric: ServerNumeric) -> bool {
-        let mut at = numeric;
-        for _ in 0..=self.p10.len() {
-            match self.p10.get(&at) {
-                Some((true, _)) => return true,
-                Some((false, up)) if *up != at => at = *up,
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    /// The kind of `session`'s connect: [`ConnectKind::Live`] when a live connect among the hints introduced it.
-    fn connect_kind(&self, session: SessionId) -> ConnectKind {
-        if self.connects.contains(&session) {
-            ConnectKind::Live
-        } else {
-            ConnectKind::Burst
-        }
-    }
-
-    /// The kind of `session`'s arrival in the channel under casefolded `key`: [`JoinKind::Burst`] when no hint made it.
-    fn join_kind(&self, key: &str, session: SessionId) -> JoinKind {
-        self.joins
-            .get(key)
-            .and_then(|m| m.get(&session))
-            .copied()
-            .unwrap_or(JoinKind::Burst)
-    }
-}
-
-/// What kind of event brought a member, before the channel's existence decides a join's kind.
-#[derive(Debug, Clone, Copy)]
-enum Arrival {
-    /// A mesh `ChannelJoin` or a P10 `JOIN`.
-    Join,
-    /// A P10 `CREATE`.
-    Create,
-    /// A P10 `BURST` member or a service's burst join.
-    Burst,
-}
-
-impl Hints {
-    fn from_events(events: &[Event], old: &State, new: &State) -> Self {
-        let mut h = Hints {
-            p10: old
-                .p10
-                .servers
-                .iter()
-                .map(|(n, s)| (*n, (s.bursting, s.uplink)))
-                .collect(),
-            ..Hints::default()
-        };
-        for e in events {
-            match &e.payload {
-                Payload::UserConnect { session, .. }
-                | Payload::UserRegister { session, .. }
-                | Payload::UserIntroduce { session, .. }
-                | Payload::HydraIntroduce { session, .. } => {
-                    h.connects.insert(*session);
-                }
-                Payload::UserKill {
-                    session,
-                    target,
-                    reason,
-                } => {
-                    if !kill_plausible(old, new, *session, *target) {
-                        continue;
-                    }
-                    h.removals.entry(*target).or_insert(Removal::Kill {
-                        killer: *session,
-                        reason: reason.clone(),
-                    });
-                }
-                Payload::UserQuit { session, reason }
-                | Payload::ResumeExpire { session, reason } => {
-                    h.removals
-                        .entry(*session)
-                        .or_insert_with(|| Removal::Quit(reason.clone()));
-                }
-                Payload::ChannelJoin {
-                    session, channel, ..
-                } => h.arrive(old, channel, *session, Arrival::Join),
-                Payload::P10Ops { ops } => {
-                    for op in ops {
-                        match op {
-                            P10Op::Server {
-                                numeric,
-                                uplink,
-                                bursting,
-                                ..
-                            } => {
-                                h.p10.insert(*numeric, (*bursting, *uplink));
-                            }
-                            P10Op::EndOfBurst { numeric } => {
-                                if let Some(s) = h.p10.get_mut(numeric) {
-                                    s.0 = false;
-                                }
-                            }
-                            P10Op::Squit { numeric, .. } => {
-                                h.p10.remove(numeric);
-                            }
-                            P10Op::Nick {
-                                session, server, ..
-                            } => {
-                                if !h.p10_bursting(*server) {
-                                    h.connects.insert(*session);
-                                }
-                            }
-                            P10Op::Join {
-                                session, channel, ..
-                            } => h.arrive(old, channel, *session, Arrival::Join),
-                            P10Op::Create {
-                                session, channel, ..
-                            } => h.arrive(old, channel, *session, Arrival::Create),
-                            P10Op::Burst {
-                                channel, members, ..
-                            } => {
-                                for m in members {
-                                    h.arrive(old, channel, m.session, Arrival::Burst);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Payload::ServiceAct {
-                    act: ServiceAct::BurstJoin { channel, .. },
-                    by: Some(by),
-                } => h.arrive(old, channel, *by, Arrival::Burst),
-                Payload::ChannelPart {
-                    session,
-                    channel,
-                    reason,
-                } => {
-                    h.leaves
-                        .entry(casefold_rfc1459(channel))
-                        .or_default()
-                        .entry(*session)
-                        .or_insert_with(|| Leave::Part(reason.clone()));
-                }
-                Payload::ChannelKick {
-                    session,
-                    channel,
-                    target,
-                    reason,
-                } => {
-                    let key = casefold_rfc1459(channel);
-                    if !kick_plausible(old, new, *session, &key) {
-                        continue;
-                    }
-                    h.leaves
-                        .entry(key)
-                        .or_default()
-                        .entry(*target)
-                        .or_insert_with(|| Leave::Kick {
-                            by: *session,
-                            reason: reason.clone(),
-                        });
-                }
-                _ => {}
-            }
-        }
-        h
-    }
-
-    fn leave(&self, key: &str, session: SessionId) -> Option<&Leave> {
-        self.leaves.get(key).and_then(|m| m.get(&session))
-    }
-}
-
-/// Whether `user` is a pseudo-user of a service member whose grant in `state`'s network config holds `scope`.
-fn service_may(state: &State, user: &User, scope: Scope) -> bool {
-    state
-        .network
-        .as_ref()
-        .and_then(|n| grant_of(n, user.owner.server))
-        .is_some_and(|g| g.has(scope))
-}
-
-/// The guard on a `ChannelKick` hint by `kicker` on the channel under casefolded `key` (module docs, "Rejected
-/// hints"): in `old` the kicker was an op of the channel, or (in `old` or `new`) holds an oper grant or is a
-/// pseudo-user of a service granted `channel.kick`.
-fn kick_plausible(old: &State, new: &State, kicker: SessionId, key: &str) -> bool {
-    let op_in_old = old
-        .channels
-        .get(key)
-        .and_then(|c| c.members.get(&kicker))
-        .is_some_and(|m| m.op);
-    op_in_old
-        || [old, new].into_iter().any(|s| {
-            s.users
-                .get(&kicker)
-                .is_some_and(|k| k.oper.is_some() || service_may(s, k, Scope::ChannelKick))
-        })
-}
-
-/// The guard on a `UserKill` hint by `killer` on `target` (module docs, "Rejected hints"): in `old` or in `new`, the
-/// killer's oper grant resolves to the `KILL` privilege with a scope covering the target's server (as of `old`), or
-/// the killer is a pseudo-user of a service granted `user.kill`.
-fn kill_plausible(old: &State, new: &State, killer: SessionId, target: SessionId) -> bool {
-    let Some(t) = old.users.get(&target) else {
-        // Not in `old`: the hint decorates nothing (only users of `old` are removed).
-        return false;
-    };
-    [old, new].into_iter().any(|s| {
-        s.users.get(&killer).is_some_and(|k| {
-            oper_authority(s, k).is_some_and(|a| a.may(Priv::Kill, Target::Server(t.owner.server)))
-                || service_may(s, k, Scope::UserKill)
-        })
-    })
-}
 
 /// The events that take modules from state `old` to state `new`. Pure and deterministic; see the module docs for the
 /// hint rules and the output order.

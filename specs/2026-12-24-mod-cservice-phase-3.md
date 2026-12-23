@@ -58,6 +58,7 @@ The research found four things the existing code does not yet allow:
   account, whose `connected_ms` is later than the module's load and that is not part of a `Resync`, runs
   `do_common_auth` with `LoC = true` (no AccountSet), as `OnNick` does (cs.cc 4470-4473). Sessions present at load
   or in a `Resync` are bound silently (phase 2, unchanged). Behind one function so the rule is easy to change.
+  (Superseded while building: the rule is the core's `ConnectKind`, see specs/cservice-deviations.md R3.)
 - **R4 Fingerprints** — deviation, to confirm. LOGIN by command has no fingerprint, so `certAuth` is false:
   CERTONLY users get "Password login disabled and fingerprint mismatch" and the passwordless `LOGIN user [totp]`
   is not possible. The fingerprint path is kept in `authenticate` for SASL EXTERNAL (phase 11).

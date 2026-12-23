@@ -379,11 +379,12 @@ burst (`isBursting()`):
 
 | `kind` | When |
 |---|---|
-| `ConnectKind::Live` | A new connection: a mesh client's connect or introduction in the update, or a P10 `NICK` from a server that is not bursting (nor any server between it and the border) |
+| `ConnectKind::Live` | A new connection: a mesh client's connect or introduction in the update (a pseudo-user a service member introduces included), or a P10 `NICK` from a server that had finished its burst before the update (it and every server between it and the border) |
 | `ConnectKind::Burst` | Any other arrival: a linking server or a netsplit heal merged into the mesh (its users come with the merge, not as connects), a P10 burst, or a user no connect accounts for (a correction after a rewind) |
 
-A module that greets or logs in users when they connect wants `Live` only: a heal brings users back who were
-already on the network.
+A module that greets or logs in users when they connect wants `Live` only (`kind.is_live()`): a heal brings users
+back who were already on the network. A client that connects in the same update as its server's `END_OF_BURST` counts
+as `Burst`: the kind errs on the side of silence.
 
 `Join { channel, session, kind }` says how the member arrived, as GNUWorld's `JoinKind` does (`JOIN`, `CREATE` or
 `BURST`):

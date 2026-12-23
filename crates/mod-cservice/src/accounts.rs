@@ -14,8 +14,7 @@
 //! A session the core reports as a live connect ([`ConnectKind::Live`]: a mesh client's connect, or a P10 `NICK`
 //! from a server that is not bursting) with an account is logged in as GNUWorld's `OnNick` does (`doCommonAuth`,
 //! 4471: the notices, `users_lastseen`, `user_sec_history`, no account sent); one of a burst, a netsplit heal or a
-//! correction, or present at load or in a `Resync`, is bound silently: a net heal is not a new login (R3,
-//! [`Cservice::is_live_connect`]).
+//! correction, or present at load or in a `Resync`, is bound silently: a net heal is not a new login (R3).
 //!
 //! # Account flags
 //!
@@ -150,14 +149,6 @@ impl Cservice {
         }
     }
 
-    /// Whether a connect of kind `kind` is a live `+r` connect rather than one of a burst (R3; GNUWorld: neither the
-    /// uplink nor the client's server `isBursting()`, cservice.cc 4467-4473): the core's [`ConnectKind`], read from
-    /// the events that introduced the user. A netsplit heal (a `Merge`), a linking server, a P10 burst and a
-    /// correction are bursts: a user they bring back is already logged in.
-    pub fn is_live_connect(kind: ConnectKind) -> bool {
-        kind == ConnectKind::Live
-    }
-
     /// A session connected (`OnNick`, cservice.cc 4446-4473) with connect kind `kind`, at local time `now_ms` (unix
     /// milliseconds) and database time `now_db`: with an
     /// account, its flags checked (4457-4463), then bound silently if it is part of a burst, or by `doCommonAuth` (as
@@ -180,7 +171,9 @@ impl Cservice {
             .map(|u| (u.record.id, u.record.flags));
         match user {
             Some((id, flags))
-                if Self::is_live_connect(kind) && self.cache.bound_user(session).is_none() =>
+                // R3: the core's connect kind is GNUWorld's `isBursting()` test (cservice.cc 4467-4473): a netsplit
+                // heal, a linking server, a P10 burst and a correction bring users back already logged in.
+                if kind.is_live() && self.cache.bound_user(session).is_none() =>
             {
                 self.send_flags_of(ctx, net, session, flags);
                 self.do_common_auth(ctx, net, session, id, now, now_db)

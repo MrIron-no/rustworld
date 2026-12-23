@@ -435,6 +435,13 @@ pub enum ConnectKind {
     Burst,
 }
 
+impl ConnectKind {
+    /// Whether the user made a new connection ([`ConnectKind::Live`]).
+    pub fn is_live(self) -> bool {
+        self == ConnectKind::Live
+    }
+}
+
 /// How a pool user left the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GoneReason {
