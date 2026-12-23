@@ -324,3 +324,74 @@ pub async fn load_channel_rows(pool: &PgPool, id: i32) -> Result<Vec<Row>, sqlx:
     }
     Ok(rows)
 }
+
+/// The rows of `keys`, all of `table`, with one SELECT (`= ANY`, or `IN (SELECT * FROM unnest(…))` for a key of two
+/// columns), in the full load's order; a key gone has no row. A fingerprint is looked up by its text alone, as
+/// [`load_row`] does.
+pub async fn load_keys(pool: &PgPool, table: Table, keys: &[Key]) -> Result<Vec<Row>, sqlx::Error> {
+    let ids = |f: fn(&Key) -> Option<i32>| keys.iter().filter_map(f).collect::<Vec<i32>>();
+    let pairs = |f: fn(&Key) -> Option<(i32, i32)>| -> (Vec<i32>, Vec<i32>) {
+        keys.iter().filter_map(f).unzip()
+    };
+    let order = table
+        .full_tail()
+        .trim_start_matches(" WHERE registered_ts <> 0");
+    let rows = match table {
+        Table::Users | Table::Channels | Table::NoReg | Table::Whitelist | Table::Glines => {
+            let list = ids(|k| match k {
+                Key::User(id)
+                | Key::Channel(id)
+                | Key::NoReg(id)
+                | Key::Whitelist(id)
+                | Key::Gline(id) => Some(*id),
+                _ => None,
+            });
+            let sql = table.select(&format!(" WHERE id = ANY ($1){order}"));
+            sqlx::query(&sql).bind(list).fetch_all(pool).await?
+        }
+        Table::Fingerprints => {
+            let list: Vec<String> = keys
+                .iter()
+                .filter_map(|k| match k {
+                    Key::Fingerprint { fingerprint, .. } => Some(fingerprint.clone()),
+                    _ => None,
+                })
+                .collect();
+            let sql = table.select(&format!(" WHERE fingerprint = ANY ($1){order}"));
+            sqlx::query(&sql).bind(list).fetch_all(pool).await?
+        }
+        Table::Levels | Table::Bans | Table::IpRestrict => {
+            let (cols, (a, b)) = match table {
+                Table::Levels => (
+                    "(channel_id, user_id)",
+                    pairs(|k| match k {
+                        Key::Level {
+                            channel_id,
+                            user_id,
+                        } => Some((*channel_id, *user_id)),
+                        _ => None,
+                    }),
+                ),
+                Table::Bans => (
+                    "(id, channel_id)",
+                    pairs(|k| match k {
+                        Key::Ban { id, channel_id } => Some((*id, *channel_id)),
+                        _ => None,
+                    }),
+                ),
+                _ => (
+                    "(id, user_id)",
+                    pairs(|k| match k {
+                        Key::IpRestrict { id, user_id } => Some((*id, *user_id)),
+                        _ => None,
+                    }),
+                ),
+            };
+            let sql = table.select(&format!(
+                " WHERE {cols} IN (SELECT * FROM unnest($1::int[], $2::int[])){order}"
+            ));
+            sqlx::query(&sql).bind(a).bind(b).fetch_all(pool).await?
+        }
+    };
+    records(table, &rows)
+}

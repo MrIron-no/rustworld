@@ -17,7 +17,7 @@
 //!
 //! GNUWorld's `sendAccountFlags` (cservice.cc 9082-9125): the user's flags mapped by `flagMap` (cservice.h 391-398;
 //! iClient.h 104-110) and, when they differ from the session's flags in the snapshot, an `AccountSet` with the
-//! session's account, the user's id and the new flags. Sent when a session is bound (`OnNick`, 4466) and for every
+//! session's account, its own account id (as GNUWorld's `AC`, src/server.cc 3077-3078) and the new flags. Sent when a session is bound (`OnNick`, 4466) and for every
 //! bound session when its user's row changes (`updateUsers`, 2886).
 //!
 //! # `users_lastseen`
@@ -31,8 +31,8 @@ use rustworld_mesh::{Action, SessionId, State};
 use tracing::Level;
 
 use crate::Cservice;
-use crate::cache::CacheChange;
 use crate::cache::records::user_flags;
+use crate::cache::{CacheChange, name_key};
 
 /// The log sub-target of the accounts.
 pub const LOG_TARGET: &str = "accounts";
@@ -104,7 +104,8 @@ impl Cservice {
         let action = Action::AccountSet {
             target: session,
             account,
-            id: u64::try_from(user.record.id).unwrap_or_default(),
+            // The client's own account id, as `xServer::UpdateAccountFlags` (src/server.cc 3077-3078).
+            id: client.account_meta.id,
             flags,
         };
         if let Err(e) = ctx.submit(action) {
@@ -159,11 +160,33 @@ impl Cservice {
         account: Option<&str>,
         now: i64,
     ) {
-        if account.is_none() {
+        if account.is_none() || self.bind_session(ctx, net, session, now).is_none() {
+            // No account, or no user of that name: the session is bound to no one.
             self.cache.unbind(session);
-            return;
         }
-        self.bind_session(ctx, net, session, now);
+    }
+
+    /// Binds every session of `net` whose account has one of the name keys `names` to the user that now holds that
+    /// name, or unbinds it when no user does: after a user appears, is renamed or goes.
+    fn rebind_names(&mut self, ctx: &Ctx, net: &State, names: &[String], now: i64) {
+        let sessions: Vec<(SessionId, String)> = net
+            .users
+            .iter()
+            .filter_map(|(s, u)| u.account.as_deref().map(|a| (*s, a.to_owned())))
+            .filter(|(_, a)| names.contains(&name_key(a)))
+            .collect();
+        for (session, account) in sessions {
+            match self.cache.user_by_name(&account).map(|u| u.record.id) {
+                Some(user_id) => {
+                    if self.cache.bind(session, user_id, now) {
+                        self.send_account_flags(ctx, net, session);
+                    }
+                }
+                None => {
+                    self.cache.unbind(session);
+                }
+            }
+        }
     }
 
     /// A session left the network (`handleClientExit`, cservice.cc 4419-4439).
@@ -172,11 +195,24 @@ impl Cservice {
     }
 
     /// The account side of cache changes: a changed user's flags go to each of its bound sessions (`updateUsers`,
-    /// cservice.cc 2884-2887).
+    /// cservice.cc 2884-2887); a user that appears, is renamed or goes has the sessions of its names bound again.
     pub(crate) fn account_changes(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange]) {
+        let now = Cservice::now();
         for change in changes {
             match change {
-                CacheChange::UserChanged { id, .. } => {
+                CacheChange::UserAdded { id } => {
+                    if let Some(name) = self.cache.user(*id).map(|u| name_key(&u.record.user_name))
+                    {
+                        self.rebind_names(ctx, net, &[name], now);
+                    }
+                }
+                CacheChange::UserChanged { id, old_name, .. } => {
+                    let new_name = self.cache.user(*id).map(|u| name_key(&u.record.user_name));
+                    if let Some(new_name) = new_name
+                        && new_name != name_key(old_name)
+                    {
+                        self.rebind_names(ctx, net, &[name_key(old_name), new_name], now);
+                    }
                     let sessions: Vec<SessionId> = self
                         .cache
                         .user(*id)
@@ -190,14 +226,20 @@ impl Cservice {
                     user_name,
                     sessions,
                     ..
-                } if !sessions.is_empty() => Self::accounts_log(
-                    ctx,
-                    Level::INFO,
-                    &format!(
-                        "user {user_name} removed from the database; {} session(s) no longer bound to it",
-                        sessions.len()
-                    ),
-                ),
+                } => {
+                    if !sessions.is_empty() {
+                        Self::accounts_log(
+                            ctx,
+                            Level::INFO,
+                            &format!(
+                                "user {user_name} removed from the database; {} session(s) no longer bound to it",
+                                sessions.len()
+                            ),
+                        );
+                    }
+                    // Another user of the same name may hold it now.
+                    self.rebind_names(ctx, net, &[name_key(user_name)], now);
+                }
                 _ => {}
             }
         }
@@ -215,46 +257,47 @@ impl Cservice {
             .filter(|u| !u.rt.sessions.is_empty() && u.rt.bound_since + LASTSEEN_AFTER < now)
             .map(|u| u.record.id)
             .collect();
-        let last_seen = self.current_time(now);
-        let mut done = 0;
-        for id in due {
-            // cservice.cc 2392-2408: a missing row is made first; then setLastSeen (sqlUser.cc 200-218).
-            let made = sqlx::query(
-                "INSERT INTO users_lastseen (user_id, last_seen, last_updated) VALUES ($1, \
-                 date_part('epoch', CURRENT_TIMESTAMP)::int, date_part('epoch', CURRENT_TIMESTAMP)::int) \
-                 ON CONFLICT (user_id) DO NOTHING",
-            )
-            .bind(id)
-            .execute(&pool)
-            .await;
-            let updated = match made {
-                Ok(_) => {
-                    sqlx::query(
-                        "UPDATE users_lastseen SET last_seen = $1, \
-                         last_updated = date_part('epoch', CURRENT_TIMESTAMP)::int WHERE user_id = $2",
-                    )
-                    .bind(i32::try_from(last_seen).unwrap_or(i32::MAX))
-                    .bind(id)
-                    .execute(&pool)
-                    .await
-                }
-                Err(e) => Err(e),
-            };
-            match updated {
-                Ok(_) => {
-                    if let Some(u) = self.cache.user_mut(id) {
-                        u.rt.bound_since = now;
-                    }
-                    done += 1;
-                }
-                Err(e) => Self::accounts_log(
-                    ctx,
-                    Level::WARN,
-                    &format!("refreshing users_lastseen of user {id}: {e}"),
-                ),
+        if due.is_empty() {
+            return 0;
+        }
+        let last_seen = i32::try_from(self.current_time(now)).unwrap_or(i32::MAX);
+        // cservice.cc 2392-2408: a missing row is made first (users_lastseen's key is user_id, doc/cservice.sql 275);
+        // then setLastSeen (sqlUser.cc 200-218). Both for all the users at once.
+        let made = sqlx::query(
+            "INSERT INTO users_lastseen (user_id, last_seen, last_updated) \
+             SELECT u, date_part('epoch', CURRENT_TIMESTAMP)::int, date_part('epoch', CURRENT_TIMESTAMP)::int \
+             FROM unnest($1::int[]) AS u ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(&due)
+        .execute(&pool)
+        .await;
+        let updated = match made {
+            Ok(_) => {
+                sqlx::query(
+                    "UPDATE users_lastseen SET last_seen = $1, \
+                     last_updated = date_part('epoch', CURRENT_TIMESTAMP)::int WHERE user_id = ANY ($2)",
+                )
+                .bind(last_seen)
+                .bind(&due)
+                .execute(&pool)
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = updated {
+            Self::accounts_log(
+                ctx,
+                Level::WARN,
+                &format!("refreshing users_lastseen of {} user(s): {e}", due.len()),
+            );
+            return 0;
+        }
+        for id in &due {
+            if let Some(u) = self.cache.user_mut(*id) {
+                u.rt.bound_since = now;
             }
         }
-        done
+        due.len()
     }
 }
 

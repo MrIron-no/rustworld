@@ -439,3 +439,78 @@ async fn the_scripts_agree_with_the_install() {
     .unwrap();
     assert_eq!(gnuworld, 9);
 }
+
+/// A version bump replaces the function and every trigger (`CREATE OR REPLACE TRIGGER`); a disabled trigger is
+/// replaced too; a missing one is created, the others left alone.
+#[tokio::test]
+async fn an_older_or_disabled_install_is_brought_up_to_date() {
+    let Some(db) = seeded_database("notify_upgrade").await else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    let oids = |p: &PgPool| {
+        let p = p.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT string_agg(oid::text, ',' ORDER BY tgrelid) FROM pg_trigger WHERE tgname = 'rw_cs_notify'",
+            )
+            .fetch_one(&p)
+            .await
+            .unwrap()
+        }
+    };
+    let before = oids(p).await;
+    exec(
+        p,
+        "UPDATE rustworld_cservice.meta SET value = 1 WHERE name = 'triggers'",
+    )
+    .await;
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    assert_eq!(oids(p).await, before, "replaced in place, not dropped");
+    let version: i32 = sqlx::query_scalar("SELECT value FROM rustworld_cservice.meta")
+        .fetch_one(p)
+        .await
+        .unwrap();
+    assert_eq!(version, VERSION);
+    let search_path: Vec<String> = sqlx::query_scalar(
+        "SELECT unnest(proconfig) FROM pg_proc WHERE proname = 'notify' \
+         AND pronamespace = 'rustworld_cservice'::regnamespace",
+    )
+    .fetch_all(p)
+    .await
+    .unwrap();
+    assert_eq!(search_path, ["search_path=pg_catalog, pg_temp"]);
+    exec(p, "ALTER TABLE users DISABLE TRIGGER rw_cs_notify").await;
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    let enabled: String = sqlx::query_scalar(
+        "SELECT tgenabled::text FROM pg_trigger WHERE tgname = 'rw_cs_notify' AND tgrelid = 'users'::regclass",
+    )
+    .fetch_one(p)
+    .await
+    .unwrap();
+    assert_eq!(enabled, "O");
+    assert_eq!(install(p).await.unwrap(), Install::Current);
+}
+
+/// A table locked by another session: the install gives up after its lock timeout, as `Locked`, and leaves nothing
+/// half done.
+#[tokio::test]
+async fn a_competing_lock_makes_the_install_give_up() {
+    let Some(db) = seeded_database("notify_locked").await else {
+        return;
+    };
+    let p = &db.pool;
+    let mut holder = p.begin().await.unwrap();
+    sqlx::query("LOCK TABLE channels IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    match install_waiting(p, 300).await.unwrap() {
+        Install::Locked { message } => assert!(message.contains("lock timeout"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    holder.rollback().await.unwrap();
+    assert_eq!(trigger_count(p).await, 0, "rolled back");
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+}

@@ -15,7 +15,21 @@ pub enum RowChange {
     Removed,
 }
 
-/// A change to the cache.
+/// Where a batch of changes comes from. The initial load reports every row as new (`UserAdded`,
+/// `ChannelRegistered`, `LevelAdded` and so on), as does a reconcile for each row it finds that the cache lacked; later
+/// phases that act on the network tell the load's apart by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The full load at the start: the cache was empty.
+    InitialLoad,
+    /// The reload of notified rows.
+    Notify,
+    /// A reconcile.
+    Reconcile,
+}
+
+/// A change to the cache. The changes come in batches with their [`Origin`]: the initial load and the reconciles
+/// produce `…Added` and `ChannelRegistered` changes too, for every row that was not held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheChange {
     /// A user is new.
@@ -27,6 +41,8 @@ pub enum CacheChange {
     UserChanged {
         /// `users.id`.
         id: i32,
+        /// `users.user_name` before (the same as now unless the user was renamed).
+        old_name: String,
         /// `users.flags` before.
         flags_before: u32,
         /// `users.flags` now.

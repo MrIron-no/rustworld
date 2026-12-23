@@ -241,6 +241,7 @@ fn runtime_fields_survive_a_reload() {
         changes,
         [CacheChange::UserChanged {
             id: 2,
+            old_name: "bob".into(),
             flags_before: 0,
             flags_after: 1
         }]

@@ -1,6 +1,7 @@
 -- mod.cservice: the notify triggers RustWorld's X listens to (docs/mod/cservice.md, "The notify triggers").
 -- Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.
--- Run as the owner of GNUWorld's tables, with GNUWorld's schema on the search path:
+-- Run as the owner of GNUWorld's tables (PostgreSQL 14 or later), with GNUWorld's schema on the search
+-- path; it installs over an older version too:
 --   psql -v ON_ERROR_STOP=1 -f cservice-triggers.sql <database>
 -- Then grant the module's database user USAGE on schema rustworld_cservice and SELECT on
 -- rustworld_cservice.meta. Undo with cservice-uninstall.sql.
@@ -8,7 +9,7 @@ BEGIN;
 CREATE SCHEMA IF NOT EXISTS rustworld_cservice;
 CREATE TABLE IF NOT EXISTS rustworld_cservice.meta (name text PRIMARY KEY, value integer NOT NULL);
 CREATE OR REPLACE FUNCTION rustworld_cservice.notify() RETURNS trigger
-LANGUAGE plpgsql AS $fn$
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
     row_new jsonb;
     row_old jsonb;
@@ -56,29 +57,17 @@ BEGIN
     RETURN NULL;
 END;
 $fn$;
-DROP TRIGGER IF EXISTS rw_cs_notify ON users;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON users FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON channels;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON channels FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON levels;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON levels FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id', 'user_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON bans;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON bans FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id', 'channel_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON users_fingerprints;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON users_fingerprints FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('fingerprint', 'user_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON ip_restrict;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON ip_restrict FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id', 'user_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON noreg;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON noreg FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON whitelist;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON whitelist FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON glines;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON glines FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON pending;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON pending FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON supporters;
-CREATE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON supporters FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id', 'user_id');
-DROP TRIGGER IF EXISTS rw_cs_notify ON webnotices;
-CREATE TRIGGER rw_cs_notify AFTER INSERT ON webnotices FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
-INSERT INTO rustworld_cservice.meta (name, value) VALUES ('triggers', 1) ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value;
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON users FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON channels FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON levels FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id', 'user_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON bans FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id', 'channel_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON users_fingerprints FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('fingerprint', 'user_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON ip_restrict FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id', 'user_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON noreg FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON whitelist FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON glines FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON pending FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON supporters FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id', 'user_id');
+CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT ON webnotices FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
+INSERT INTO rustworld_cservice.meta (name, value) VALUES ('triggers', 2) ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value;
 COMMIT;

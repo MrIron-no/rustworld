@@ -13,13 +13,19 @@
 //! `search_path` set to its own schema only (crates/db/src/migrate.rs:99), and they have no down path. The objects of
 //! RustWorld's own are in the schema [`SCHEMA`] (the function and the version table `meta`); the triggers, named
 //! [`TRIGGER`], are on GNUWorld's tables, found in the schema of the search path that holds them. GNUWorld's own
-//! triggers (`t_update_*`, `t_new_user`, `t_delete_*`) and their channels are left as they are. A version in
-//! `rustworld_cservice.meta` skips the work when it is current and every trigger is there.
+//! triggers (`t_update_*`, `t_new_user`, `t_delete_*`) and their channels are left as they are. The `pending` and
+//! `supporters` triggers are installed now, as the spec lists them, and read from phase 12 (the judge).
+//!
+//! The install takes as few locks as it can: it runs with `lock_timeout` 5 s, creates a trigger only on a table that
+//! has none, and touches an existing one only on a version bump (or when it is disabled), with
+//! `CREATE OR REPLACE TRIGGER` (PostgreSQL 14 and later; `DROP` and `CREATE` before 14). Creating a trigger needs the
+//! `TRIGGER` privilege on the table; replacing one on a version bump needs the table's ownership. When the version
+//! in `rustworld_cservice.meta` is current and every trigger is there and enabled, nothing is done.
 //!
 //! The same install, as SQL for a DBA, is `docs/mod/cservice-triggers.sql` ([`install_script`]); the uninstall
 //! is `docs/mod/cservice-uninstall.sql` ([`uninstall_script`]). A database user without the privilege to install
-//! gets [`Install::NoPrivilege`], naming the missing privilege: the module then loads and syncs by its reconcile
-//! alone.
+//! gets [`Install::NoPrivilege`], naming the missing privilege, and an install that waits too long for a lock (or
+//! deadlocks) gets [`Install::Locked`]: in both cases the module loads and syncs by its reconcile alone.
 
 use sqlx::PgPool;
 
@@ -32,10 +38,15 @@ pub const SCHEMA: &str = "rustworld_cservice";
 /// The triggers' name, on every table.
 pub const TRIGGER: &str = "rw_cs_notify";
 
-/// The version of the install; a higher one is installed over a lower.
-pub const VERSION: i32 = 1;
+/// The version of the install; a higher one is installed over a lower. **Bump it whenever [`FUNCTION`] or the trigger
+/// definitions change**, or databases that have the old install keep it. 2: the function's fixed `search_path`.
+pub const VERSION: i32 = 2;
 
-/// The tables with a trigger, their key columns, and whether the trigger fires on inserts only.
+/// How long the install waits for a lock before giving up ([`Install::Locked`]).
+pub const LOCK_TIMEOUT_MS: u32 = 5000;
+
+/// The tables with a trigger, their key columns, and whether the trigger fires on inserts only. `pending` and
+/// `supporters` are unread until phase 12.
 pub const TABLES: &[(&str, &[&str], bool)] = &[
     ("users", &["id"], false),
     ("channels", &["id"], false),
@@ -55,8 +66,8 @@ pub const TABLES: &[(&str, &[&str], bool)] = &[
 const LOCK_KEY: i64 = 0x7277_6373_6e74_6679;
 
 /// The notify function: its arguments are the key columns.
-const FUNCTION: &str = r#"CREATE OR REPLACE FUNCTION rustworld_cservice.notify() RETURNS trigger
-LANGUAGE plpgsql AS $fn$
+pub const FUNCTION: &str = r#"CREATE OR REPLACE FUNCTION rustworld_cservice.notify() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
 DECLARE
     row_new jsonb;
     row_old jsonb;
@@ -124,53 +135,101 @@ struct Step {
     privilege: String,
 }
 
-/// The install's statements for GNUWorld's tables in `schema` (`None`: on the search path), with the privilege each
-/// needs, named for the database `database`.
-fn steps(schema: Option<&str>, database: &str) -> Vec<Step> {
-    let mut steps = vec![
-        Step {
+/// What an install finds in the database.
+#[derive(Debug, Default)]
+struct Found {
+    /// The installed version, if any (or none readable).
+    version: Option<i32>,
+    /// The tables of [`TABLES`] that have the trigger, and whether it is enabled.
+    triggers: std::collections::BTreeMap<String, bool>,
+    /// Whether the server has `CREATE OR REPLACE TRIGGER` (PostgreSQL 14).
+    replace: bool,
+}
+
+impl Found {
+    /// Whether the function and the existing triggers are to be (re)installed.
+    fn upgrade(&self) -> bool {
+        self.version.is_none_or(|v| v < VERSION)
+    }
+}
+
+/// `CREATE [OR REPLACE] TRIGGER` on `on` for `table`'s keys.
+fn create_trigger(on: &str, keys: &[&str], insert_only: bool, replace: bool) -> String {
+    let args: Vec<String> = keys.iter().map(|k| format!("'{k}'")).collect();
+    let events = if insert_only {
+        "INSERT"
+    } else {
+        "INSERT OR UPDATE OR DELETE"
+    };
+    let verb = if replace {
+        "CREATE OR REPLACE TRIGGER"
+    } else {
+        "CREATE TRIGGER"
+    };
+    format!(
+        "{verb} {TRIGGER} AFTER {events} ON {on} FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.notify({})",
+        args.join(", ")
+    )
+}
+
+/// The install's statements for GNUWorld's tables in `schema` (`None`: on the search path) given what is `found`,
+/// with the privilege each needs, named for the database `database`. Empty when the install is current.
+fn steps(schema: Option<&str>, database: &str, found: &Found) -> Vec<Step> {
+    let upgrade = found.upgrade();
+    let mut steps = Vec::new();
+    if upgrade {
+        steps.push(Step {
             sql: format!("CREATE SCHEMA IF NOT EXISTS {SCHEMA}"),
             privilege: format!("CREATE on database {database}"),
-        },
-        Step {
+        });
+        steps.push(Step {
             sql: format!(
                 "CREATE TABLE IF NOT EXISTS {SCHEMA}.meta (name text PRIMARY KEY, value integer NOT NULL)"
             ),
             privilege: format!("CREATE on schema {SCHEMA}"),
-        },
-        Step {
-            sql: FUNCTION.to_owned(),
-            privilege: format!("CREATE on schema {SCHEMA}"),
-        },
-    ];
-    for (table, keys, insert_only) in TABLES {
-        let on = qualified(schema, table);
-        let privilege = format!("TRIGGER on table {on} (or its ownership)");
-        steps.push(Step {
-            sql: format!("DROP TRIGGER IF EXISTS {TRIGGER} ON {on}"),
-            privilege: privilege.clone(),
         });
-        let args: Vec<String> = keys.iter().map(|k| format!("'{k}'")).collect();
-        let events = if *insert_only {
-            "INSERT"
-        } else {
-            "INSERT OR UPDATE OR DELETE"
-        };
         steps.push(Step {
-            sql: format!(
-                "CREATE TRIGGER {TRIGGER} AFTER {events} ON {on} FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.notify({})",
-                args.join(", ")
-            ),
-            privilege,
+            sql: FUNCTION.to_owned(),
+            privilege: format!("CREATE on schema {SCHEMA} (and ownership of {SCHEMA}.notify)"),
         });
     }
-    steps.push(Step {
-        sql: format!(
-            "INSERT INTO {SCHEMA}.meta (name, value) VALUES ('triggers', {VERSION}) \
-             ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value"
-        ),
-        privilege: format!("INSERT and UPDATE on table {SCHEMA}.meta"),
-    });
+    for (table, keys, insert_only) in TABLES {
+        let on = qualified(schema, table);
+        match found.triggers.get(*table) {
+            None => steps.push(Step {
+                sql: create_trigger(&on, keys, *insert_only, false),
+                privilege: format!("TRIGGER on table {on} (or its ownership)"),
+            }),
+            Some(enabled) if upgrade || !enabled => {
+                let privilege = format!("ownership of table {on} (to replace its trigger)");
+                if found.replace {
+                    steps.push(Step {
+                        sql: create_trigger(&on, keys, *insert_only, true),
+                        privilege,
+                    });
+                } else {
+                    steps.push(Step {
+                        sql: format!("DROP TRIGGER IF EXISTS {TRIGGER} ON {on}"),
+                        privilege: privilege.clone(),
+                    });
+                    steps.push(Step {
+                        sql: create_trigger(&on, keys, *insert_only, false),
+                        privilege,
+                    });
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    if upgrade {
+        steps.push(Step {
+            sql: format!(
+                "INSERT INTO {SCHEMA}.meta (name, value) VALUES ('triggers', {VERSION}) \
+                 ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value"
+            ),
+            privilege: format!("INSERT and UPDATE on table {SCHEMA}.meta"),
+        });
+    }
     steps
 }
 
@@ -179,13 +238,23 @@ pub fn install_script() -> String {
     let mut out = String::from(
         "-- mod.cservice: the notify triggers RustWorld's X listens to (docs/mod/cservice.md, \"The notify triggers\").\n\
          -- Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.\n\
-         -- Run as the owner of GNUWorld's tables, with GNUWorld's schema on the search path:\n\
+         -- Run as the owner of GNUWorld's tables (PostgreSQL 14 or later), with GNUWorld's schema on the search\n\
+         -- path; it installs over an older version too:\n\
          --   psql -v ON_ERROR_STOP=1 -f cservice-triggers.sql <database>\n\
          -- Then grant the module's database user USAGE on schema rustworld_cservice and SELECT on\n\
          -- rustworld_cservice.meta. Undo with cservice-uninstall.sql.\n\
          BEGIN;\n",
     );
-    for step in steps(None, "") {
+    // Every trigger as if present at an older version: `CREATE OR REPLACE` serves a fresh install and an upgrade.
+    let found = Found {
+        version: None,
+        triggers: TABLES
+            .iter()
+            .map(|(t, _, _)| ((*t).to_owned(), true))
+            .collect(),
+        replace: true,
+    };
+    for step in steps(None, "", &found) {
         out.push_str(&step.sql);
         out.push_str(";\n");
     }
@@ -226,6 +295,11 @@ pub enum Install {
         /// PostgreSQL's message.
         message: String,
     },
+    /// The install waited longer than [`LOCK_TIMEOUT_MS`] for a lock, or deadlocked: PostgreSQL's message.
+    Locked {
+        /// PostgreSQL's message.
+        message: String,
+    },
 }
 
 /// The schema of the search path that holds GNUWorld's `users` table.
@@ -239,92 +313,145 @@ async fn gnuworld_schema(pool: &PgPool) -> Result<String, sqlx::Error> {
     .await
 }
 
-/// Whether the install is current in the database of `conn`: the version is [`VERSION`] or higher, and every table
-/// of [`TABLES`] in `schema` has its trigger.
-async fn is_current(conn: &mut sqlx::PgConnection, schema: &str) -> Result<bool, sqlx::Error> {
+/// What is installed in the database of `conn` for GNUWorld's tables in `schema`. An unreadable `meta` (a schema
+/// installed by a DBA without a grant to this user) is the error.
+async fn survey(conn: &mut sqlx::PgConnection, schema: &str) -> Result<Found, sqlx::Error> {
+    let mut found = survey_triggers_only(conn, schema).await?;
     let meta: Option<String> =
         sqlx::query_scalar("SELECT to_regclass('rustworld_cservice.meta')::text")
             .fetch_one(&mut *conn)
             .await?;
-    if meta.is_none() {
-        return Ok(false);
+    if meta.is_some() {
+        found.version =
+            sqlx::query_scalar("SELECT value FROM rustworld_cservice.meta WHERE name = 'triggers'")
+                .fetch_optional(&mut *conn)
+                .await?;
     }
-    let version: Option<i32> =
-        sqlx::query_scalar("SELECT value FROM rustworld_cservice.meta WHERE name = 'triggers'")
-            .fetch_optional(&mut *conn)
-            .await?;
-    if version.is_none_or(|v| v < VERSION) {
-        return Ok(false);
+    Ok(found)
+}
+
+/// Whether `e` is PostgreSQL's `insufficient_privilege` (42501).
+fn denied(e: &sqlx::Error) -> bool {
+    code(e).is_some_and(|c| c == "42501")
+}
+
+/// Whether `e` is a lock wait that timed out (`lock_not_available`, 55P03) or a deadlock (40P01).
+fn locked(e: &sqlx::Error) -> bool {
+    code(e).is_some_and(|c| c == "55P03" || c == "40P01")
+}
+
+/// The SQLSTATE of `e`, if PostgreSQL's.
+fn code(e: &sqlx::Error) -> Option<String> {
+    e.as_database_error()
+        .and_then(|d| d.code())
+        .map(|c| c.into_owned())
+}
+
+/// PostgreSQL's message of `e`.
+fn message(e: &sqlx::Error) -> String {
+    e.as_database_error()
+        .map(|d| d.message().to_owned())
+        .unwrap_or_else(|| e.to_string())
+}
+
+/// Installs the triggers, in one transaction, unless they are current (see the module documentation). A refusal for
+/// want of a privilege is [`Install::NoPrivilege`], a lock not had within [`LOCK_TIMEOUT_MS`] (or a deadlock)
+/// [`Install::Locked`]; any other failure is the error.
+pub async fn install(pool: &PgPool) -> Result<Install, sqlx::Error> {
+    install_waiting(pool, LOCK_TIMEOUT_MS).await
+}
+
+/// [`install`] waiting at most `lock_timeout_ms` for each lock.
+pub(crate) async fn install_waiting(
+    pool: &PgPool,
+    lock_timeout_ms: u32,
+) -> Result<Install, sqlx::Error> {
+    let schema = gnuworld_schema(pool).await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(&format!("SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+        .execute(&mut *tx)
+        .await?;
+    if let Err(e) = sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK_KEY)
+        .execute(&mut *tx)
+        .await
+    {
+        if locked(&e) {
+            return Ok(Install::Locked {
+                message: message(&e),
+            });
+        }
+        return Err(e);
     }
+    // A schema installed by a DBA without a grant of its use to this user reads as not installed; the install then
+    // names the privilege it lacks. The savepoint keeps the transaction usable after such a refusal.
+    sqlx::query("SAVEPOINT rw_cs_check")
+        .execute(&mut *tx)
+        .await?;
+    let found = match survey(&mut tx, &schema).await {
+        Ok(found) => found,
+        Err(e) if denied(&e) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT rw_cs_check")
+                .execute(&mut *tx)
+                .await?;
+            survey_triggers_only(&mut tx, &schema).await?
+        }
+        Err(e) => return Err(e),
+    };
+    let steps = steps(Some(&schema), &database, &found);
+    if steps.is_empty() {
+        tx.commit().await?;
+        return Ok(Install::Current);
+    }
+    for step in steps {
+        if let Err(e) = sqlx::query(&step.sql).execute(&mut *tx).await {
+            let outcome = if denied(&e) {
+                Install::NoPrivilege {
+                    privilege: step.privilege,
+                    message: message(&e),
+                }
+            } else if locked(&e) {
+                Install::Locked {
+                    message: message(&e),
+                }
+            } else {
+                return Err(e);
+            };
+            tx.rollback().await?;
+            return Ok(outcome);
+        }
+    }
+    tx.commit().await?;
+    Ok(Install::Installed)
+}
+
+/// What [`survey`] finds but the version: the server's version and the triggers.
+async fn survey_triggers_only(
+    conn: &mut sqlx::PgConnection,
+    schema: &str,
+) -> Result<Found, sqlx::Error> {
+    let version_num: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(&mut *conn)
+        .await?;
     let tables: Vec<&str> = TABLES.iter().map(|(t, _, _)| *t).collect();
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT c.relname::text, t.tgenabled <> 'D' FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE t.tgname = $1 AND n.nspname = $2 AND c.relname = ANY ($3)",
     )
     .bind(TRIGGER)
     .bind(schema)
     .bind(&tables)
-    .fetch_one(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(usize::try_from(count).is_ok_and(|n| n == TABLES.len()))
-}
-
-/// Whether `e` is PostgreSQL's `insufficient_privilege` (42501).
-fn denied(e: &sqlx::Error) -> bool {
-    e.as_database_error()
-        .and_then(|d| d.code())
-        .is_some_and(|c| c == "42501")
-}
-
-/// Installs the triggers, in one transaction, unless they are current. A refusal for want of a privilege is
-/// [`Install::NoPrivilege`]; any other failure is the error.
-pub async fn install(pool: &PgPool) -> Result<Install, sqlx::Error> {
-    let schema = gnuworld_schema(pool).await?;
-    let database: String = sqlx::query_scalar("SELECT current_database()::text")
-        .fetch_one(pool)
-        .await?;
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(LOCK_KEY)
-        .execute(&mut *tx)
-        .await?;
-    // A schema installed by a DBA without a grant of its use to this user reads as not current; the install then
-    // names the privilege it lacks. The savepoint keeps the transaction usable after such a refusal.
-    sqlx::query("SAVEPOINT rw_cs_check")
-        .execute(&mut *tx)
-        .await?;
-    match is_current(&mut tx, &schema).await {
-        Ok(true) => {
-            tx.commit().await?;
-            return Ok(Install::Current);
-        }
-        Ok(false) => {}
-        Err(e) if denied(&e) => {
-            sqlx::query("ROLLBACK TO SAVEPOINT rw_cs_check")
-                .execute(&mut *tx)
-                .await?;
-        }
-        Err(e) => return Err(e),
-    }
-    for step in steps(Some(&schema), &database) {
-        if let Err(e) = sqlx::query(&step.sql).execute(&mut *tx).await {
-            if denied(&e) {
-                let message = e
-                    .as_database_error()
-                    .map(|d| d.message().to_owned())
-                    .unwrap_or_default();
-                tx.rollback().await?;
-                return Ok(Install::NoPrivilege {
-                    privilege: step.privilege,
-                    message,
-                });
-            }
-            return Err(e);
-        }
-    }
-    tx.commit().await?;
-    Ok(Install::Installed)
+    Ok(Found {
+        version: None,
+        triggers: rows.into_iter().collect(),
+        replace: version_num.parse::<u32>().is_ok_and(|v| v >= 140_000),
+    })
 }
 
 #[cfg(test)]

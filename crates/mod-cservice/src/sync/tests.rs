@@ -57,6 +57,14 @@ async fn write(
         let payload = n.unwrap().payload().to_owned();
         deliver(m, ctx, net, notify_event(&payload)).await;
     }
+    fire_flush(m, ctx, net).await;
+}
+
+/// Fires the pending reload of the notified rows, if any.
+async fn fire_flush(m: &mut Cservice, ctx: &Ctx, net: &Arc<State>) {
+    if let Some(id) = m.sync.flush {
+        deliver(m, ctx, net, NetEvent::Timer { id }).await;
+    }
 }
 
 async fn id(p: &PgPool, sql: &str) -> i32 {
@@ -78,7 +86,7 @@ async fn the_start_loads_the_cache() {
     assert_eq!(c.user_by_name("admin").unwrap().record.id, 1);
     assert_eq!(c.channel_by_name("#CS-A").unwrap().record.name, "#cs-a");
     assert!(m.triggers_installed());
-    assert!(m.timers.first.is_some() && m.timers.periodic.is_some());
+    assert!(m.sync.first.is_some() && m.sync.periodic.is_some());
 }
 
 /// The web's writes (cservice-api's shapes) to every cached table reach the cache by NOTIFY, inserts, updates and
@@ -302,12 +310,12 @@ async fn the_reconcile_finds_missed_changes() {
     .execute(p)
     .await
     .unwrap();
-    let periodic = m.timers.periodic.unwrap();
+    let periodic = m.sync.periodic.unwrap();
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id: periodic }).await;
     assert!(m.cache().user_by_name("quiet").is_some());
     let carol = m.cache().user_by_name("carol").unwrap().record.id;
     assert_eq!(m.cache().user_levels(carol).count(), 0);
-    assert!(m.timers.periodic.is_some_and(|t| t != periodic));
+    assert!(m.sync.periodic.is_some_and(|t| t != periodic));
     sqlx::raw_sql("DELETE FROM users_lastseen WHERE user_id = (SELECT id FROM users WHERE user_name = 'quiet');\
                    DELETE FROM users WHERE user_name = 'quiet'")
         .execute(p)
@@ -315,10 +323,13 @@ async fn the_reconcile_finds_missed_changes() {
         .unwrap();
     deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
     assert!(m.cache().user_by_name("quiet").is_none());
-    // The second reconcile of the start runs once.
-    let first = m.timers.first.unwrap();
+    // The reconciles 5 s and 35 s after the start: the first arms the second, the second nothing.
+    let first = m.sync.first.unwrap();
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id: first }).await;
-    assert_eq!(m.timers.first, None);
+    let second = m.sync.first.unwrap();
+    assert_ne!(second, first);
+    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: second }).await;
+    assert_eq!(m.sync.first, None);
 }
 
 /// `__reconnected__` (sent once per channel) schedules one reconcile within a second, however many arrive.
@@ -328,16 +339,16 @@ async fn a_reconnect_schedules_one_reconcile() {
         return;
     };
     deliver(&mut m, &ctx, &net, notify_event("__reconnected__")).await;
-    let soon = m.timers.soon.unwrap();
+    let soon = m.sync.soon.unwrap();
     deliver(&mut m, &ctx, &net, notify_event("__reconnected__")).await;
-    assert_eq!(m.timers.soon, Some(soon), "debounced");
+    assert_eq!(m.sync.soon, Some(soon), "debounced");
     sqlx::raw_sql("UPDATE users SET flags = 1 WHERE user_name = 'bob'")
         .execute(&db.pool)
         .await
         .unwrap();
     deliver(&mut m, &ctx, &net, NetEvent::Timer { id: soon }).await;
     assert_eq!(m.cache().user_by_name("bob").unwrap().record.flags, 1);
-    assert_eq!(m.timers.soon, None);
+    assert_eq!(m.sync.soon, None);
 }
 
 /// A malformed payload is logged at warn and ignored; another channel's notification is not read.
@@ -387,8 +398,9 @@ async fn a_malformed_payload_is_ignored() {
 }
 
 /// Web notices (cservice.cc 3039-3074): on an insert, every due notice to the relay channel as `logAdminMessage`
-/// sends it (`[X] <contents>`), oldest first, then deleted; a future one waits for the reconcile after it falls due.
-/// At the start the notices older than 10 minutes are deleted unsent (cservice.cc 137-148).
+/// sends it (`[X] <contents>`), oldest first, then deleted by id; a future one waits for its timer. At the start the
+/// notices older than 10 minutes are deleted unsent (cservice.cc 137-148) and nothing is relayed: the first relay is
+/// the 5 s reconcile's.
 #[tokio::test]
 async fn webnotices_are_relayed_and_deleted() {
     let Some(db) = seeded_database("sync_webnotices").await else {
@@ -406,9 +418,14 @@ async fn webnotices_are_relayed_and_deleted() {
     .unwrap();
     let (mut m, ctx, log, net) = module("");
     m.start(&ctx, p.clone(), None).await.unwrap();
+    assert_eq!(sent(&log).await, [], "no relay at the start");
+    let to = |t: &str| Sent::ToChannel("#coder-com".into(), format!("[X] {t}"));
+    let first = m.sync.first.unwrap();
+    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: first }).await;
     assert_eq!(
         sent(&log).await,
-        [Sent::ToChannel("#coder-com".into(), "[X] recent".into())]
+        [to("recent")],
+        "the stale one was deleted unsent"
     );
     let mut l = PgListener::connect_with(p).await.unwrap();
     l.listen(CHANNEL).await.unwrap();
@@ -422,30 +439,116 @@ async fn webnotices_are_relayed_and_deleted() {
             "INSERT INTO webnotices (created_ts, contents) VALUES ({}, 'second'), ({}, 'first'), ({}, 'later')",
             now - 2,
             now - 5,
-            now + 3600
+            now + 600
         ),
     )
     .await;
-    let to = |t: &str| Sent::ToChannel("#coder-com".into(), format!("[X] {t}"));
-    // One notification per row, but the first relay sends both due rows; the others find none.
+    // Three notifications, one relay: both due rows, oldest first.
     assert_eq!(sent(&log).await, [to("first"), to("second")]);
     let left: Vec<String> = sqlx::query_scalar("SELECT contents FROM webnotices")
         .fetch_all(p)
         .await
         .unwrap();
     assert_eq!(left, ["later"]);
+    // A timer for the one not yet due (armed for its time); when it fires, the notice is due (here: made due).
+    let next = m.sync.next_notice.unwrap();
     sqlx::raw_sql(&format!("UPDATE webnotices SET created_ts = {}", now - 1))
         .execute(p)
         .await
         .unwrap();
-    let periodic = m.timers.periodic.unwrap();
-    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: periodic }).await;
+    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: next }).await;
     assert_eq!(sent(&log).await, [to("later")]);
+    assert_eq!(m.sync.next_notice, None);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM webnotices")
         .fetch_one(p)
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+/// Without the relay channel on the network, `logAdminMessage` warns (cservice.cc 3175-3178) and the notices are
+/// deleted all the same, as GNUWorld does.
+#[tokio::test]
+async fn webnotices_without_the_relay_channel_are_deleted() {
+    let Some(db) = seeded_database("sync_webnotices_nochan").await else {
+        return;
+    };
+    let p = &db.pool;
+    let (mut m, ctx, log, net) = module("relay_channel = \"#nowhere\"");
+    m.start(&ctx, p.clone(), None).await.unwrap();
+    let _ = logged();
+    sqlx::raw_sql("INSERT INTO webnotices (created_ts, contents) VALUES (1, 'hello')")
+        .execute(p)
+        .await
+        .unwrap();
+    // Old, but inserted after the start: due.
+    deliver(
+        &mut m,
+        &ctx,
+        &net,
+        notify_event(r#"{"t":"webnotices","op":"I","k":{"id":1}}"#),
+    )
+    .await;
+    fire_flush(&mut m, &ctx, &net).await;
+    assert_eq!(sent(&log).await, []);
+    let warned: Vec<String> = logged().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(
+        warned,
+        ["Unable to locate relay channel #nowhere on network!"]
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM webnotices")
+        .fetch_one(p)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+/// Notifications are gathered and their rows reloaded together: a 150-row transaction with one SELECT per table; a
+/// 400-row one (over the batch limit) by the reconcile. Every row reaches the cache.
+#[tokio::test]
+async fn notifications_are_reloaded_in_batches() {
+    let Some((mut m, ctx, _log, net, db, mut l)) = started("sync_batches").await else {
+        return;
+    };
+    let p = &db.pool;
+    let a = id(p, "SELECT id FROM channels WHERE name = '#cs-a'").await;
+    let before = m.sync.reload_queries;
+    write(
+        &mut m,
+        &ctx,
+        &net,
+        p,
+        &mut l,
+        &format!(
+            "BEGIN; INSERT INTO users (user_name, password, last_updated) SELECT 'b' || n, '', 1 \
+             FROM generate_series(1, 75) n; INSERT INTO bans (channel_id, banmask, last_updated) \
+             SELECT {a}, '*!*@b' || n, 1 FROM generate_series(1, 75) n; COMMIT;"
+        ),
+    )
+    .await;
+    assert_eq!(
+        m.sync.reload_queries - before,
+        2,
+        "one SELECT for the users, one for the bans"
+    );
+    assert!(m.sync.dirty.is_empty());
+    assert!(m.cache().user_by_name("b75").is_some());
+    assert_eq!(m.cache().channel_bans(a).count(), 75);
+    let before = m.sync.reload_queries;
+    write(
+        &mut m,
+        &ctx,
+        &net,
+        p,
+        &mut l,
+        "INSERT INTO users (user_name, password, last_updated) SELECT 'c' || n, '', 1 FROM generate_series(1, 400) n",
+    )
+    .await;
+    assert_eq!(
+        m.sync.reload_queries, before,
+        "no reload by key: the reconcile"
+    );
+    assert_eq!(m.cache().counts()[0], 4 + 75 + 400);
 }
 
 /// The reconcile measures the database's time offset again (cservice.cc 2665, 2796, 2877).

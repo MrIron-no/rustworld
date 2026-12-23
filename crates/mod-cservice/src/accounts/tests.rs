@@ -142,14 +142,15 @@ async fn sessions_are_bound_at_load_and_flags_sent_only_when_different() {
     assert_eq!(c.bound_user(EVE), None);
     assert!(account_sets(&log).await.is_empty());
     // With carol showing other flags, they are sent with her user's id.
-    let net = network(|b| b.account(3, "carol", 4, 0x100));
+    // carol's session shows the account id 77, not her user's id: the session's id goes out (src/server.cc 3077-3078).
+    let net = network(|b| b.account(3, "carol", 77, 0x100));
     let Some((_m, _ctx, log, db)) = started("accounts_load_flags", net).await else {
         return;
     };
-    let carol = uid(&db.pool, "carol").await;
+    assert_ne!(uid(&db.pool, "carol").await, 77);
     assert_eq!(
         account_sets(&log).await,
-        [(CAROL, "carol".into(), u64::try_from(carol).unwrap(), 0x005)]
+        [(CAROL, "carol".into(), 77, 0x005)]
     );
 }
 
@@ -165,7 +166,7 @@ async fn connect_and_account_change_bind() {
     let carol = uid(p, "carol").await;
     let net = network(|b| {
         b.user(6, "frank", "f", "f.example", "192.0.2.6")
-            .account(6, "Carol", 0, 0)
+            .account(6, "Carol", 41, 0)
     });
     deliver(
         &mut m,
@@ -190,7 +191,7 @@ async fn connect_and_account_change_bind() {
     assert_eq!(m.cache().bound_user(FRANK), Some(carol));
     assert_eq!(
         account_sets(&log).await,
-        [(FRANK, "Carol".into(), u64::try_from(carol).unwrap(), 0x005)]
+        [(FRANK, "Carol".into(), 41, 0x005)]
     );
     assert_eq!(
         m.cache().user_record("=FRANK", &net).unwrap().record.id,
@@ -269,7 +270,7 @@ async fn sessions_are_unbound_on_quit_kill_and_removal() {
 async fn a_web_flag_change_reaches_every_bound_session() {
     let net = network(|b| {
         b.user(6, "frank", "f", "f.example", "192.0.2.6")
-            .account(6, "alice", 2, 0)
+            .account(6, "alice", 55, 0)
     });
     let Some((mut m, ctx, log, db)) = started("accounts_web_flags", Arc::clone(&net)).await else {
         return;
@@ -292,12 +293,13 @@ async fn a_web_flag_change_reaches_every_bound_session() {
         },
     )
     .await;
-    let id = u64::try_from(alice).unwrap();
+    let flush = m.sync.flush.unwrap();
+    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: flush }).await;
     assert_eq!(
         account_sets(&log).await,
         [
-            (ALICE, "alice".into(), id, 0x010),
-            (FRANK, "alice".into(), id, 0x010)
+            (ALICE, "alice".into(), 2, 0x010),
+            (FRANK, "alice".into(), 55, 0x010)
         ]
     );
     // Once the sessions show the flags, a change of another column sends nothing.
@@ -370,4 +372,111 @@ async fn the_lastseen_refresh_makes_and_updates_rows() {
     let timer = m.cache_timer;
     m.on_cache_timer(&ctx).await;
     assert!(m.cache_timer.is_some() && m.cache_timer != timer);
+}
+
+/// Sessions are bound again when their user appears after they connected, after a delete and a re-insert, and on a
+/// rename (the old name's sessions unbound, the new name's bound); an account change to a name without a user drops
+/// the old binding.
+#[tokio::test]
+async fn sessions_follow_their_users_rows() {
+    let net = network(|b| b);
+    let Some((mut m, ctx, _log, db)) = started("accounts_rebind", Arc::clone(&net)).await else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(m.cache().bound_user(EVE), None, "no user nosuchuser yet");
+    sqlx::raw_sql(
+        "INSERT INTO users (user_name, password, last_updated) VALUES ('NoSuchUser', '', 1)",
+    )
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    let eve = uid(p, "NoSuchUser").await;
+    assert_eq!(
+        m.cache().bound_user(EVE),
+        Some(eve),
+        "the web made the user after eve connected"
+    );
+    // A delete and a re-insert: unbound, then bound to the new row.
+    sqlx::raw_sql(&format!(
+        "DELETE FROM users_lastseen WHERE user_id = {eve}; DELETE FROM users WHERE id = {eve};"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    assert_eq!(m.cache().bound_user(EVE), None);
+    sqlx::raw_sql(
+        "INSERT INTO users (user_name, password, last_updated) VALUES ('nosuchuser', '', 1)",
+    )
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    let eve2 = uid(p, "nosuchuser").await;
+    assert_ne!(eve2, eve);
+    assert_eq!(m.cache().bound_user(EVE), Some(eve2));
+    // A rename: alice's user renamed, its session (account alice) is bound to no one; the user of eve renamed to
+    // Alice takes alice's session, and eve's (account nosuchuser) is bound to no one.
+    let alice = uid(p, "alice").await;
+    sqlx::raw_sql(&format!(
+        "UPDATE users SET user_name = 'alicia' WHERE id = {alice}"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    assert_eq!(
+        m.cache().bound_user(ALICE),
+        None,
+        "account alice has no user now"
+    );
+    sqlx::raw_sql(&format!(
+        "UPDATE users SET user_name = 'Alice' WHERE id = {eve2}"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    assert_eq!(
+        m.cache().bound_user(ALICE),
+        Some(eve2),
+        "the user now named alice"
+    );
+    assert_eq!(
+        m.cache().bound_user(EVE),
+        None,
+        "account nosuchuser has no user now"
+    );
+    // An account change to a name without a user drops the old binding.
+    let bob = uid(p, "bob").await;
+    assert_eq!(m.cache().bound_user(BOB), Some(bob));
+    let net = network(|b| b.account(2, "ghost", 3, 0));
+    m.on_account_change(&ctx, &net, BOB, Some("ghost"), 2000);
+    assert_eq!(m.cache().bound_user(BOB), None);
+}
+
+/// A `Resync` whose snapshot binds a session to another user: dave was bob, the snapshot says carol.
+#[tokio::test]
+async fn a_resync_moves_a_binding() {
+    let net = network(|b| b.account(4, "bob", 3, 0));
+    let Some((mut m, ctx, _log, db)) = started("accounts_resync_move", Arc::clone(&net)).await
+    else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(m.cache().bound_user(DAVE), Some(uid(p, "bob").await));
+    let net = network(|b| b.account(4, "carol", 4, 0x005));
+    deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
+    let carol = uid(p, "carol").await;
+    assert_eq!(m.cache().bound_user(DAVE), Some(carol));
+    assert!(
+        !m.cache()
+            .user(uid(p, "bob").await)
+            .unwrap()
+            .rt
+            .sessions
+            .contains(&DAVE)
+    );
 }

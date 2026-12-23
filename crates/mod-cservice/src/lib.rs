@@ -112,8 +112,8 @@ pub struct Cservice {
     cache: Cache,
     /// The expiry timer, once armed.
     expire_timer: Option<u64>,
-    /// The sync's timers.
-    timers: crate::sync::SyncTimers,
+    /// The sync's timers and pending notifications.
+    sync: crate::sync::SyncState,
     /// The `users_lastseen` refresh timer (`cache_interval`), once armed.
     cache_timer: Option<u64>,
     /// Whether the notify triggers are in place.
@@ -129,7 +129,7 @@ impl Cservice {
             flood: Flood::default(),
             cache: Cache::new(),
             expire_timer: None,
-            timers: crate::sync::SyncTimers::default(),
+            sync: crate::sync::SyncState::default(),
             cache_timer: None,
             triggers: true,
         }
@@ -293,7 +293,7 @@ impl Module for Cservice {
                 NetEvent::DbNotify {
                     channel, payload, ..
                 } => {
-                    self.on_notify(ctx, &d.snapshot, channel, payload).await;
+                    self.on_notify(ctx, channel, payload);
                 }
                 NetEvent::Resync => {
                     self.reconcile(ctx, &d.snapshot).await;

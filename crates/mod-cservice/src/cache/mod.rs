@@ -33,6 +33,7 @@
 mod change;
 pub mod load;
 mod names;
+mod plain;
 pub mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustworld_mesh::{SessionId, State};
 use rustworld_util::irc::casefold;
 
-pub use self::change::{CacheChange, RowChange};
+pub use self::change::{CacheChange, Origin, RowChange};
 pub use self::load::{Key, Row, Table};
 use self::names::{claim, plain_change, release, same_names};
 use self::records::{
@@ -414,43 +415,11 @@ impl Cache {
             }
             (_, Some(r @ Row::Fingerprint(_))) => out.extend(self.apply(&r.key(), Some(r))),
             (Key::IpRestrict { id, user_id }, None) => {
-                if self.ip_restrict.remove(&(*user_id, *id)).is_some() {
-                    out.push(CacheChange::IpRestrict {
-                        user_id: *user_id,
-                        id: *id,
-                        change: RowChange::Removed,
-                    });
-                }
+                out.extend(self.remove_ip_restrict(*user_id, *id));
             }
-            (_, Some(Row::IpRestrict(r))) => {
-                let (user_id, id) = (r.user_id, r.id);
-                let old = self.ip_restrict.insert((user_id, id), r.clone());
-                if old.as_ref() != Some(&r) {
-                    out.push(CacheChange::IpRestrict {
-                        user_id,
-                        id,
-                        change: plain_change(old.is_some(), true).unwrap_or(RowChange::Changed),
-                    });
-                }
-            }
-            (Key::NoReg(id), None) => {
-                if self.noreg.remove(id).is_some() {
-                    out.push(CacheChange::NoReg {
-                        id: *id,
-                        change: RowChange::Removed,
-                    });
-                }
-            }
-            (_, Some(Row::NoReg(n))) => {
-                let id = n.id;
-                let old = self.noreg.insert(id, n.clone());
-                if old.as_ref() != Some(&n) {
-                    out.push(CacheChange::NoReg {
-                        id,
-                        change: plain_change(old.is_some(), true).unwrap_or(RowChange::Changed),
-                    });
-                }
-            }
+            (_, Some(Row::IpRestrict(r))) => out.extend(self.put_ip_restrict(r)),
+            (Key::NoReg(id), None) => out.extend(self.remove_noreg(*id)),
+            (_, Some(Row::NoReg(n))) => out.extend(self.put_noreg(n)),
             (Key::Whitelist(id), None) => out.extend(self.remove_whitelist(*id)),
             (_, Some(Row::Whitelist(w))) => out.extend(self.put_whitelist(w)),
             (Key::Gline(id), None) => out.extend(self.remove_gline(*id)),
@@ -470,6 +439,7 @@ impl Cache {
                 let old_key = name_key(&before.user_name);
                 out.push(CacheChange::UserChanged {
                     id,
+                    old_name: before.user_name.clone(),
                     flags_before: before.flags,
                     flags_after: e.record.flags,
                 });
@@ -647,96 +617,6 @@ impl Cache {
             }],
             None => Vec::new(),
         }
-    }
-
-    fn put_whitelist(&mut self, w: Whitelist) -> Vec<CacheChange> {
-        let id = w.id;
-        let ip = w.ip.clone();
-        let mut out = Vec::new();
-        match self.whitelist.insert(id, w.clone()) {
-            Some(old) if old == w => return out,
-            Some(old) => {
-                if old.ip != ip {
-                    let others = self
-                        .whitelist
-                        .values()
-                        .filter(|o| o.ip == old.ip)
-                        .map(|o| o.id);
-                    release(&mut self.whitelist_ips, &old.ip, id, others);
-                }
-                out.push(CacheChange::Whitelist {
-                    id,
-                    change: RowChange::Changed,
-                });
-            }
-            None => out.push(CacheChange::Whitelist {
-                id,
-                change: RowChange::Added,
-            }),
-        }
-        out.extend(claim(&mut self.whitelist_ips, Table::Whitelist, ip, id));
-        out
-    }
-
-    fn remove_whitelist(&mut self, id: i32) -> Vec<CacheChange> {
-        let Some(old) = self.whitelist.remove(&id) else {
-            return Vec::new();
-        };
-        let others = self
-            .whitelist
-            .values()
-            .filter(|o| o.ip == old.ip)
-            .map(|o| o.id);
-        release(&mut self.whitelist_ips, &old.ip, id, others);
-        vec![CacheChange::Whitelist {
-            id,
-            change: RowChange::Removed,
-        }]
-    }
-
-    fn put_gline(&mut self, g: Gline) -> Vec<CacheChange> {
-        let id = g.id;
-        let host = g.host.clone();
-        let mut out = Vec::new();
-        match self.glines.insert(id, g.clone()) {
-            Some(old) if old == g => return out,
-            Some(old) => {
-                if old.host != host {
-                    let others = self
-                        .glines
-                        .values()
-                        .filter(|o| o.host == old.host)
-                        .map(|o| o.id);
-                    release(&mut self.gline_hosts, &old.host, id, others);
-                }
-                out.push(CacheChange::Gline {
-                    id,
-                    change: RowChange::Changed,
-                });
-            }
-            None => out.push(CacheChange::Gline {
-                id,
-                change: RowChange::Added,
-            }),
-        }
-        out.extend(claim(&mut self.gline_hosts, Table::Glines, host, id));
-        out
-    }
-
-    fn remove_gline(&mut self, id: i32) -> Vec<CacheChange> {
-        let Some(old) = self.glines.remove(&id) else {
-            return Vec::new();
-        };
-        let others = self
-            .glines
-            .values()
-            .filter(|o| o.host == old.host)
-            .map(|o| o.id);
-        release(&mut self.gline_hosts, &old.host, id, others);
-        vec![CacheChange::Gline {
-            id,
-            change: RowChange::Removed,
-        }]
     }
 }
 
