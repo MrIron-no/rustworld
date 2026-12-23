@@ -35,7 +35,7 @@ pub struct IprCheck {
 
 /// `ipmask_parse` (include/Numeric.h 437-592) of an address or CIDR block: the address as IPv6 (an IPv4 one
 /// IPv4-mapped) and the bits to compare (an IPv4 block's bits plus 96).
-fn ipmask_parse(text: &str) -> Option<(Ipv6Addr, u32)> {
+pub(crate) fn ipmask_parse(text: &str) -> Option<(Ipv6Addr, u32)> {
     let (addr, bits) = match text.split_once('/') {
         Some((a, b)) if !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()) => {
             (a, Some(b.parse::<u32>().ok()?))

@@ -18,8 +18,7 @@ use crate::dispatch::Request;
 use crate::flood::ip_key;
 use crate::store::users::{self, SecHistory};
 
-/// `isAuthed(theClient, true)`'s notice (cservice.cc 1435-1437).
-pub const NOT_LOGGED_IN: &str = "Sorry, You must be logged in to use this command.";
+pub use super::common::NOT_LOGGED_IN;
 /// `language::pass_cant_be_nick` (responses.h 118).
 pub const PASS_CANT_BE_NICK: i32 = 82;
 /// `language::pass_changed` (responses.h 119).

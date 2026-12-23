@@ -2,6 +2,7 @@
 //! LOGIN ([`login`]), NEWPASS, SUSPENDME and HELLO ([`account`]). Each is the handler of its row of [`crate::dispatch::COMMANDS`].
 
 pub mod account;
+pub mod common;
 pub mod info;
 pub mod login;
 

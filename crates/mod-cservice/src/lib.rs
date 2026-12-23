@@ -44,6 +44,7 @@ pub mod sync;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod testkit;
+pub mod text;
 
 use std::time::Duration;
 
@@ -126,6 +127,8 @@ pub struct Cservice {
     triggers: bool,
     /// Whether a missing `*` has been logged (R10).
     star_warning: crate::access::StarWarning,
+    /// Whether a missing coder channel has been logged (S5).
+    coder_warning: crate::access::StarWarning,
     /// The database time the login delay counts from (R2): the load and every `Ready`.
     login_anchor: i64,
     /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
@@ -145,6 +148,7 @@ impl Cservice {
             cache_timer: None,
             triggers: true,
             star_warning: crate::access::StarWarning::default(),
+            coder_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
             hello_blocks: std::collections::BTreeMap::new(),
         }

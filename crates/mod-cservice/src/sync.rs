@@ -229,6 +229,20 @@ impl Cservice {
                 &format!("Unable to empty webnotices table: {e}"),
             );
         }
+        match crate::store::logs::has_linked_users(&pool).await {
+            Ok(true) => {}
+            Ok(false) => Self::sync_log(
+                ctx,
+                Level::WARN,
+                "the function get_linked_users is missing: INFO shows no suspected other usernames \
+                 (doc/cservice.sql 342)",
+            ),
+            Err(e) => Self::sync_log(
+                ctx,
+                Level::WARN,
+                &format!("cannot look for the function get_linked_users: {e}"),
+            ),
+        }
         let all = load::load_all(&pool)
             .await
             .map_err(|e| ModuleError::Other(format!("loading the cache: {e}")))?;

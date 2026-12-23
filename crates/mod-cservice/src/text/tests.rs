@@ -1,0 +1,91 @@
+//! The text helpers against GNUWorld's formats.
+
+use super::*;
+
+/// libgnuworld/misc.cc 521-537: 0 is `Never`; one day is singular, two plural, 0 days plural; the fields are padded to
+/// two places; a time in the future gives C's negative fields.
+#[test]
+fn pretty_duration_is_gnuworlds() {
+    let now = 1_000_000;
+    assert_eq!(pretty_duration(0, now), "Never");
+    assert_eq!(pretty_duration(now - 86_400, now), "1 day, 00:00:00");
+    assert_eq!(
+        pretty_duration(now - 2 * 86_400 - 3_723, now),
+        "2 days, 01:02:03"
+    );
+    assert_eq!(pretty_duration(now - 59, now), "0 days, 00:00:59");
+    assert_eq!(pretty_duration(now + 3_725, now), "0 days, -1:-2:-5");
+    assert_eq!(pretty_duration(now + 86_400 + 5, now), "-1 days, 00:00:-5");
+}
+
+/// C's `ctime` in UTC without the newline (cservice.cc 5928-5930).
+#[test]
+fn ctime_is_cs_ctime() {
+    assert_eq!(ctime(0), "Thu Jan  1 00:00:00 1970");
+    assert_eq!(ctime(1_797_338_096), "Tue Dec 15 12:34:56 2026");
+    assert_eq!(ctime(951_782_400), "Tue Feb 29 00:00:00 2000");
+    assert_eq!(ctime(-5), "Thu Jan  1 00:00:00 1970");
+}
+
+/// libgnuworld/match.cc: wildcards, ircu's case folding (`[\]^` and `{|}~` are one; rustworld_util's `glob_match`
+/// folds the same classes), `\` escaping only `*` and `?`, empty never matches, a name never matches an address,
+/// two addresses part by part, and IP blocks.
+#[test]
+fn gnuworld_match_cases() {
+    assert!(gnuworld_match("*", "alice"));
+    assert!(gnuworld_match("AL?CE", "alice"));
+    assert!(gnuworld_match("a*e", "alice"));
+    assert!(!gnuworld_match("a*x", "alice"));
+    assert!(gnuworld_match("x[y]\\^", "X{Y}|~"));
+    assert!(gnuworld_match("x{y}|~", "X[Y]\\^"));
+    // `\` escapes `*` and `?` only; before another character it is itself (GNUWorld) where `glob_match` drops it.
+    assert!(gnuworld_match("a\\*", "a*"));
+    assert!(!gnuworld_match("a\\*", "ab"));
+    assert!(gnuworld_match("a\\b", "a\\b"));
+    assert!(gnuworld_match("a\\b", "a|b"));
+    assert!(!gnuworld_match("a\\b", "ab"));
+    assert!(rustworld_util::mask::glob_match("a\\b", "ab"));
+    // Latin-1 capitals fold, `×` does not.
+    assert!(gnuworld_match("\u{c9}", "\u{e9}"));
+    assert!(!gnuworld_match("\u{d7}", "\u{f7}"));
+    assert!(!gnuworld_match("", "alice"));
+    assert!(!gnuworld_match("*", ""));
+    assert!(!gnuworld_match("*@*", "alice"));
+    assert!(gnuworld_match("*!*@*.example", "n!u@h.example"));
+    assert!(!gnuworld_match("*!x@*", "n!u@h"));
+    assert!(gnuworld_match("10.0.0.0/8", "10.1.2.3"));
+    assert!(!gnuworld_match("10.0.0.0/8", "11.1.2.3"));
+}
+
+/// src/Channel.cc 467-526: GNUWorld's letter order, the key in clear with a space after it, the limit last with
+/// none, and `"+ "` for no mode.
+#[test]
+fn the_mode_string_is_gnuworlds() {
+    let mut m = ChannelModes::default();
+    assert_eq!(mode_string(&m), "+ ");
+    m.topic_ops = true;
+    m.no_external = true;
+    assert_eq!(mode_string(&m), "+tn ");
+    m.secret = true;
+    m.private = true;
+    m.moderated = true;
+    m.invite_only = true;
+    m.reg_only = true;
+    m.registered = true;
+    m.del_joins = true;
+    m.no_colour = true;
+    m.no_ctcp = true;
+    m.no_part_msgs = true;
+    m.moderate_noreg = true;
+    m.tls_only = true;
+    assert_eq!(mode_string(&m), "+tnspmirRDcCuMZ ");
+    let mut k = ChannelModes {
+        key: Some("sesame".into()),
+        ..ChannelModes::default()
+    };
+    assert_eq!(mode_string(&k), "+k sesame ");
+    k.limit = Some(10);
+    assert_eq!(mode_string(&k), "+kl sesame 10");
+    k.key = None;
+    assert_eq!(mode_string(&k), "+l 10");
+}

@@ -64,6 +64,16 @@ pub const NEEDED: &[(&str, &[&str])] = &[
     // HELLO's INSERT (sqlUser.cc 333-343): the one column it writes that the cache does not read. The column-wise
     // writes (store/users.rs) and `updateIPRlast_used` (cservice.cc 1653-1663) write columns the cache reads.
     ("users", &["post_forms"]),
+    // The admin log of commands (phase 4, cservice.cc 866-880).
+    (
+        "adminlog",
+        &["user_id", "cmd", "args", "timestamp", "issue_by"],
+    ),
+    // writeChannelLog and getLastChannelEvent (cservice.cc 5888-5935).
+    (
+        "channellog",
+        &["ts", "channelid", "event", "message", "last_updated"],
+    ),
 ];
 
 /// Why the schema check failed.

@@ -394,6 +394,18 @@ pub fn displayed_host(state: &State, user: &User) -> String {
     rules::displayed_host(user, &rules::settings(state)).into_owned()
 }
 
+/// The hidden host of `user` in `state`, whatever its modes: `<account>.<hidden_host>` (the network config's
+/// `hidden_host` suffix), with the account empty when the user has none, as GNUWorld's `getAccount() +
+/// getHiddenHostSuffix()` gives it. A module that must show the hidden form of a host that is not hidden (GNUWorld's
+/// INFO, CHANINFOCommand.cc 277-281) uses it; [`displayed_host`] is the host others see.
+pub fn hidden_host(state: &State, user: &User) -> String {
+    format!(
+        "{}.{}",
+        user.account.as_deref().unwrap_or_default(),
+        rules::settings(state).hidden_host
+    )
+}
+
 /// The host part of [`NetQuery::users_matching`].
 fn host_matches(pattern: &str, cidr: Option<Cidr>, u: &User) -> bool {
     if glob_match(pattern, &u.host) || glob_match(pattern, &u.ip) {
@@ -549,6 +561,23 @@ mod tests {
         assert_eq!(host(3), "real.example");
         assert_eq!(host(4), "real.example");
         assert_eq!(q.displayed_host(sid(99)), None);
+    }
+
+    #[test]
+    fn the_hidden_host_is_shown_without_x_too() {
+        let s = StateBuilder::new()
+            .user(1, "plain", "p", "real.example", "10.0.0.1")
+            .account(1, "acct", 7, 0)
+            .user(2, "hidden", "h", "real.example", "10.0.0.2")
+            .account(2, "other", 8, 0)
+            .umodes(2, "+x")
+            .user(3, "none", "n", "real.example", "10.0.0.3")
+            .build();
+        let host = |n| hidden_host(&s, s.users.get(&sid(n)).unwrap());
+        assert_eq!(host(1), "acct.users.undernet.org");
+        assert_eq!(host(2), "other.users.undernet.org");
+        // GNUWorld's `getAccount()` is empty without an account.
+        assert_eq!(host(3), ".users.undernet.org");
     }
 
     #[test]
