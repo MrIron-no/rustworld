@@ -1,0 +1,104 @@
+# mod.cservice instance config (kind = "cservice"): GNUWorld's channel service X (docs/mod/cservice.md), being ported
+# phase by phase. GNUWorld's keys (bin/cservice.example.conf) under their own names; every value below is the default,
+# GNUWorld's example value. Unknown keys are errors, and so are GNUWorld's keys of features not ported (the error names
+# the key and why). No setting is applied live: a changed file needs a reload of the instance.
+# Durations are strings: "30" (seconds), "5m", "1h30m", "2d"; "0" is accepted wherever GNUWorld accepts 0.
+
+# The pseudo-user (GNUWorld's nickname, username, hostname, userdescription, mode). The network's grant must give the
+# member the `pseudo` scope and allow this nick.
+nick = "X"
+ident = "cservice"
+host = "undernet.org"                   # set your own
+realname = "For help type: /msg X help"
+umodes = "+idk"                         # empty, or + followed by letters from i k d w g I o
+
+# Log each command run (GNUWorld's command log record): "HELP by nick!ident@host" under module::<instance>::commands.
+log_commands = true
+
+# Channels. relay_channel gets flood warnings as server notices ("[X] MSG-FLOOD from ..."), when the variables row
+# FLOOD_MESSAGES is 1. The others are read by later phases.
+relay_channel = "#coder-com"
+priv_relay_channel = "#coder-com"
+debug_channel = "#coder-com"
+coder_channel = "#coder-com"            # its access levels give the coder access (VERIFY)
+pending_page_url = "http://www.yoursite.com/live/view_app.php"
+
+# Flood control of what clients send X: points per command (HELP 4, LOGIN 30, an unknown command 3, a CTCP 5) within
+# flood_duration; above input_flood (or five times that from one IP), or above output_flood bytes sent to the client,
+# it is ignored for an hour.
+flood_duration = "30"
+input_flood = 30
+output_flood = 20480
+
+# Timers.
+expire_interval = "3600"                # expired bans, suspensions and ignores are removed this often
+channels_flood_period = "30"            # channel flood counters sampled this often
+floodpro_relaxtime = "300"              # quiet time after which a channel's FLOODNET value is reduced
+topic_duration = "1800"                 # shortest time between topics in a channel that is not idle
+pending_duration = "180"                # pending channel changes committed this often
+pending_notif_duration = "1800"         # pending channel changes notified this often
+limit_check = "30"                      # floating limits checked this often
+login_delay = "360"                     # logins refused this long after start
+part_idle_chan = "172800"               # X leaves a channel idle this long
+
+# SET JOINMAX, JOINMODE and JOINPERIOD ranges.
+limitjoin_max_lowest = 2
+limitjoin_max_highest = 10
+limitjoin_secs_lowest = 1
+limitjoin_secs_highest = 60
+limitjoin_allowedmodes = "DbcCikmMPrs"
+limitjoin_period_highest = 600
+
+# GNUWorld's build switches, as keys, off as in GNUWorld's build.
+enable_totp = false                     # TOTP logins
+allow_hello = false                     # the HELLO command
+hello_block_period = "3600"             # HELLO floods blocked this long (with allow_hello)
+allow_set_maxlogins = false             # SET MAXLOGINS
+allow_set_totp = false                  # SET TOTP
+
+# Newly accepted channels; "" for none.
+welcome_newchan_message = "Congratulations! Channel %s has been registered!"
+welcome_newchan_topic = "*** Congratulations! Your channel application has been accepted! ***"
+
+# Account expiry.
+neverloggedin_users_expiretime = "21600"
+users_expire_days = 60                  # 0: never
+day_seconds = "86400"                   # the length of a day for users_expire_days (at least one second)
+
+# The judge (channel applications). The *_days and *_time values count judge days.
+required_supporters = 5
+judge_day_seconds = "3600"              # the length of a judge day
+noreg_days_on_nosupport = 1
+require_review = true
+decide_on_object = true
+decide_on_complete = false
+reviews_expire_time = 100               # 0: never
+pendings_expire_time = 30               # 0: never
+max_days = 2
+unique_joins = 3
+joins = 5
+min_supporters = 3                      # at most required_supporters
+min_supporters_joins = 1
+notify_days = 1
+support_days = 1
+reviewer_id = 1
+log_to_admin_console = true             # judge lines to the admin channel, else the debug channel
+chanfix_servername = "gnuworld6.undernet.org"  # the chanfix server for OPLIST requests; "" for none
+
+max_fingerprints = 10                   # fingerprints per account
+sasl_timeout = "30"                     # SASL session timeout
+
+# Not taken from GNUWorld's file (refused, naming the key): the sql_* keys (the database is [core.database] below),
+# nickname/username/hostname/userdescription/mode (the keys above), w_server, w_nick, loc_message, max_notes,
+# note_duration, note_limit, admin_logfile, command_logfile, update_interval, webrelay_interval, cache_interval,
+# preload_user_days, connection_check_frequency, connection_retry_total, reject_app_on_userfraud and prometheus_*.
+
+# What the core handles for this instance: the reserved [core] table (docs/config.md, "The [core] table of a module
+# file"). The module needs a database: GNUWorld's cservice database, used with its schema unchanged; without one the
+# instance does not load. Its database and log settings change on a reload of the instance, not on rehash.
+# [core]
+# inbox = 1024                          # bounded inbox capacity (default 1024)
+#
+# [core.database]                       # the pool to GNUWorld's database; or `database = "<name>"` under [core]
+# url = "postgres://cservice@localhost/cservice?host=/var/run/postgresql"
+# max_connections = 4                   # pool maximum (default 8)

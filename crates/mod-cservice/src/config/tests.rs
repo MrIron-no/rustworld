@@ -94,8 +94,10 @@ fn defaults_are_gnuworlds_example() {
     assert_eq!(c.support_days, 1); // 366
     assert_eq!(c.reviewer_id, 1); // 370
     assert!(c.log_to_admin_console); // 375
-    // 378 names gnuworld6.undernet.org; unset here so that OPLIST stays inert (spec decision 5).
-    assert_eq!(c.chanfix_servername, None);
+    assert_eq!(
+        c.chanfix_servername.as_deref(),
+        Some("gnuworld6.undernet.org")
+    ); // 378
     assert_eq!(c.max_fingerprints, 10); // 382
     assert_eq!(c.sasl_timeout, secs(30)); // 385
 }
@@ -175,4 +177,18 @@ fn the_presence_is_the_pseudo_user_in_no_channel() {
         Presence::Pseudo { nick, ident, channels, .. }
             if nick == "X2" && ident == "cservice" && channels.is_empty()
     ));
+}
+
+/// `examples/modules/cservice.toml` parses, to the defaults: every value it writes is the default.
+#[test]
+fn the_example_file_is_the_defaults() {
+    let example = include_str!("../../../../examples/modules/cservice.toml");
+    assert_eq!(parse(example).unwrap(), parse("").unwrap());
+    // An empty chanfix_servername is none: OPLIST stays inert (spec decision 5).
+    assert_eq!(
+        parse("chanfix_servername = \"\"")
+            .unwrap()
+            .chanfix_servername,
+        None
+    );
 }

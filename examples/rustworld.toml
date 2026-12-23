@@ -123,6 +123,15 @@ kind = "dronescan"
 config = "modules/dronescan.toml"
 enabled = false
 
+# mod.cservice, GNUWorld's channel service X (docs/mod/cservice.md), being ported: phase 1 answers HELP, SHOWCOMMANDS
+# and SHOWIGNORE. It needs GNUWorld's cservice database, its schema unchanged: set it in the [core] table of
+# modules/cservice.toml.
+[[module]]
+instance = "cservice"
+kind = "cservice"
+config = "modules/cservice.toml"
+enabled = false
+
 # mod.ccontrol, the oper services ported from GNUWorld (docs/mod/ccontrol.md). To enable it, uncomment this entry and
 # edit modules/ccontrol.toml (its nick, channels and database). The signed network config must grant the member the
 # scopes it uses, and `pseudo` with a `nicks` pattern that allows both the module's nick and its `announce_nick`.

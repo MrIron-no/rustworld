@@ -166,7 +166,7 @@ impl Texts {
     /// English; empty when there is none.
     ///
     /// GNUWorld's English fallback asks for the changed topic, `SET <topic>` (and so `SET SET <topic>`), never
-    /// `<topic>` itself; this asks for `<topic>`, as the fallback means (specs/cservice-deviations.md, P3).
+    /// `<topic>` itself; this asks for `<topic>`, as the fallback means (specs/cservice-deviations.md, P2).
     pub fn help(&self, language: Option<i32>, topic: &str) -> String {
         let lang = language.unwrap_or(ENGLISH);
         if let Some(h) = self.help.get(&(lang, topic.to_owned())) {

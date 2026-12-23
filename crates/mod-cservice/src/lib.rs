@@ -34,6 +34,7 @@ pub(crate) mod testkit;
 
 use std::time::Duration;
 
+use rustworld_core::grant::NetworkNeeds;
 use rustworld_core::{
     BoxFuture, Ctx, Delivery, EventKind, Manifest, Module, ModuleError, NetEvent, Scope,
     Subscription,
@@ -45,6 +46,41 @@ use crate::store::{Store, Texts};
 
 /// Factory kind of this module.
 pub const KIND: &str = "cservice";
+
+/// Why the module needs each scope it asks for (shown by `rustworld grant`).
+pub const SCOPE_NOTES: [(Scope, &str); 2] = [
+    (
+        Scope::Pseudo,
+        "its pseudo-user X: the command replies and CTCP answers",
+    ),
+    (
+        Scope::ServerNotice,
+        "flood warnings to relay_channel as server notices (GNUWorld's logAdminMessage)",
+    ),
+];
+
+/// The manifest of an instance with `config`: the pseudo-user (no channels yet), the events dispatch and the flood
+/// control read, and the scopes of [`SCOPE_NOTES`]. It answers no registration check.
+pub fn manifest(config: &Config) -> Manifest {
+    Manifest {
+        presence: config.presence(),
+        subscription: Subscription::kinds([
+            EventKind::Message,
+            EventKind::UserQuit,
+            EventKind::UserKilled,
+            EventKind::Timer,
+        ]),
+        scopes: SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
+        network: NetworkNeeds {
+            scope_notes: SCOPE_NOTES
+                .iter()
+                .map(|(scope, note)| (*scope, (*note).to_owned()))
+                .collect(),
+            ..NetworkNeeds::default()
+        },
+        ..Manifest::default()
+    }
+}
 
 /// The texts of a module without a database (never used once `init` has run).
 static NO_TEXTS: Texts = Texts::empty();
@@ -127,17 +163,7 @@ fn reload_config(current: &Config, raw: &toml::Table) -> Result<(), ModuleError>
 
 impl Module for Cservice {
     fn manifest(&self) -> Manifest {
-        Manifest {
-            presence: self.config.presence(),
-            subscription: Subscription::kinds([
-                EventKind::Message,
-                EventKind::UserQuit,
-                EventKind::UserKilled,
-                EventKind::Timer,
-            ]),
-            scopes: [Scope::Pseudo, Scope::ServerNotice].into_iter().collect(),
-            ..Manifest::default()
-        }
+        manifest(&self.config)
     }
 
     fn init<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ModuleError>> {

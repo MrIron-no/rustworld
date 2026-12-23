@@ -212,8 +212,8 @@ struct RawConfig {
     reviewer_id: u32,
     #[serde(default = "yes")]
     log_to_admin_console: bool,
-    #[serde(default)]
-    chanfix_servername: Option<String>,
+    #[serde(default = "d_chanfix_servername")]
+    chanfix_servername: String,
     #[serde(default = "d_10")]
     max_fingerprints: u32,
     #[serde(default = "d_30")]
@@ -255,6 +255,9 @@ fn d_welcome_newchan_message() -> String {
 }
 fn d_welcome_newchan_topic() -> String {
     s("*** Congratulations! Your channel application has been accepted! ***")
+}
+fn d_chanfix_servername() -> String {
+    s("gnuworld6.undernet.org")
 }
 fn d_30() -> String {
     s("30")
@@ -438,7 +441,7 @@ pub struct Config {
     pub reviewer_id: u32,
     /// The judge logs to the admin channel, else the debug channel (`log_to_admin_console`, 375).
     pub log_to_admin_console: bool,
-    /// The chanfix server for OPLIST requests; unset: none (`chanfix_servername`, 378).
+    /// The chanfix server for OPLIST requests; `None` (written `""`): none (`chanfix_servername`, 378).
     pub chanfix_servername: Option<String>,
     /// Fingerprints per account (`max_fingerprints`, 382).
     pub max_fingerprints: u32,
@@ -562,7 +565,7 @@ impl Config {
             sasl_timeout: duration("sasl_timeout", &raw.sasl_timeout)?,
             // cservice.cc 6973-6974.
             min_supporters: raw.min_supporters.min(raw.required_supporters),
-            chanfix_servername: raw.chanfix_servername.filter(|s| !s.is_empty()),
+            chanfix_servername: Some(raw.chanfix_servername).filter(|s| !s.is_empty()),
             nick: raw.nick,
             ident: raw.ident,
             host: raw.host,

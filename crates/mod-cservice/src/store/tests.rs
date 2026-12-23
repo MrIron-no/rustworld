@@ -139,7 +139,7 @@ async fn help_by_topic_and_language() {
     // No such topic, and the topic is case-sensitive (HELP uppercases it).
     assert_eq!(t.help(None, "NOSUCHTOPIC"), "");
     assert_eq!(t.help(None, "showignore"), "");
-    // A topic French lacks is English's (fixed fallback, deviation P3).
+    // A topic French lacks is English's (fixed fallback, deviation P2).
     sqlx::query("DELETE FROM help WHERE language_id = 2 AND topic = 'SHOWIGNORE'")
         .execute(&db.pool)
         .await

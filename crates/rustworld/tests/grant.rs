@@ -94,7 +94,14 @@ fn set_enabled(text: &str, instance: &str, on: bool) -> String {
 /// A copy of the example config (and its module files) with `edit` applied to `rustworld.toml`.
 fn example_copy(name: &str, edit: impl FnOnce(&str) -> String) -> PathBuf {
     let dir = temp_dir(name);
-    for module in ["debug", "s3test", "ccontrol", "cloner", "dronescan"] {
+    for module in [
+        "debug",
+        "s3test",
+        "ccontrol",
+        "cloner",
+        "dronescan",
+        "cservice",
+    ] {
         let file = format!("modules/{module}.toml");
         std::fs::copy(examples().join(&file), dir.join(&file)).unwrap();
     }
@@ -115,7 +122,8 @@ fn only(module: &str) -> PathBuf {
         let text = set_enabled(&text, "debug", module == "debug");
         let text = set_enabled(&text, "s3test", module == "s3test");
         let text = set_enabled(&text, "cloner", module == "cloner");
-        set_enabled(&text, "dronescan", module == "dronescan")
+        let text = set_enabled(&text, "dronescan", module == "dronescan");
+        set_enabled(&text, "cservice", module == "cservice")
     })
 }
 
@@ -334,6 +342,7 @@ fn the_docs_quote_the_commands_output() {
         ("docs/mod/ccontrol.md", "ccontrol", only("ccontrol")),
         ("docs/mod/cloner.md", "cloner", only("cloner")),
         ("docs/mod/dronescan.md", "dronescan", only("dronescan")),
+        ("docs/mod/cservice.md", "cservice", only("cservice")),
         (
             "docs/operating.md",
             "debug+ccontrol",

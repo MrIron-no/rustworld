@@ -25,7 +25,26 @@ fn factory_rejects_bad_config() {
 fn the_manifest_declares_the_pseudo_user() {
     let m = factory(&table("")).unwrap().manifest();
     assert!(matches!(&m.presence, Presence::Pseudo { nick, .. } if nick == "X"));
-    assert!(m.scopes.contains(&Scope::Pseudo));
+    assert_eq!(
+        m.scopes,
+        [Scope::Pseudo, Scope::ServerNotice].into_iter().collect()
+    );
+    for scope in &m.scopes {
+        assert!(m.network.scope_notes.contains_key(scope), "{scope}");
+    }
+    for kind in [
+        EventKind::Message,
+        EventKind::UserQuit,
+        EventKind::UserKilled,
+        EventKind::Timer,
+    ] {
+        assert!(m.subscription.kinds.contains(&kind), "{kind:?}");
+    }
+    assert!(!m.control);
+    assert!(m.temp_nicks.is_empty());
+    assert!(m.log_channels.is_empty());
+    assert_eq!(m.network.extra_pseudo_users, 0);
+    assert!(m.network.registration_check.is_none());
 }
 
 /// Without the `[core.database]` pool the load fails, naming `core.database`.
@@ -47,4 +66,29 @@ fn reload_accepts_only_an_unchanged_file() {
         reload_config(&current, &table("nick = \"Y\"")),
         Err(ModuleError::Config(_))
     ));
+}
+
+/// A client that leaves the network loses its flood data (GNUWorld frees its `networkData`); its ignore mask stays
+/// until the expiry lifts it, as GNUWorld's SILENCE does.
+#[tokio::test]
+async fn a_client_that_quits_is_forgotten() {
+    use crate::testkit::{ALICE, module, send};
+    let (mut m, ctx, _log, net) = module("");
+    for _ in 0..12 {
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100);
+    }
+    assert!(m.flood().client(ALICE).ignored);
+    let d = Delivery {
+        event: rustworld_core::NetEvent::UserQuit {
+            session: ALICE,
+            nick: "alice".into(),
+            reason: "Quit".into(),
+            hinted: true,
+        },
+        snapshot: std::sync::Arc::clone(&net),
+        seq: None,
+    };
+    m.handle(&ctx, d).await.unwrap();
+    assert_eq!(m.flood().client(ALICE), crate::flood::ClientData::default());
+    assert!(m.flood().is_ignored(ALICE, "alice!~al@host.example"));
 }
