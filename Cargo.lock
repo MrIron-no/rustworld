@@ -2324,6 +2324,7 @@ dependencies = [
  "rustworld-metrics",
  "rustworld-mod-ccontrol",
  "rustworld-mod-cloner",
+ "rustworld-mod-cservice",
  "rustworld-mod-debug",
  "rustworld-mod-dronescan",
  "rustworld-mod-s3test",
@@ -2493,6 +2494,20 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rustworld-mod-cservice"
+version = "0.1.0"
+dependencies = [
+ "rustworld-core",
+ "rustworld-mesh",
+ "rustworld-util",
+ "serde",
+ "sqlx",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

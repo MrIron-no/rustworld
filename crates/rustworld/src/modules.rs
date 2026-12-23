@@ -38,6 +38,10 @@ fn builtin_registry() -> Registry {
         rustworld_mod_dronescan::KIND,
         rustworld_mod_dronescan::factory,
     );
+    registry.register(
+        rustworld_mod_cservice::KIND,
+        rustworld_mod_cservice::factory,
+    );
     registry
 }
 
@@ -97,6 +101,7 @@ mod tests {
             rustworld_mod_ccontrol::KIND,
             rustworld_mod_cloner::KIND,
             rustworld_mod_dronescan::KIND,
+            rustworld_mod_cservice::KIND,
         ] {
             assert!(kinds.contains(&kind), "{kind}");
         }

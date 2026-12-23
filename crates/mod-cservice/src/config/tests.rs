@@ -1,0 +1,178 @@
+use super::*;
+
+fn parse(s: &str) -> Result<Config, ModuleError> {
+    Config::parse(&toml::from_str(s).unwrap())
+}
+
+fn config_error(s: &str) -> String {
+    match parse(s) {
+        Err(ModuleError::Config(msg)) => msg,
+        other => panic!("expected a config error, got {other:?}"),
+    }
+}
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// An empty file takes the values of GNUWorld's `bin/cservice.example.conf` (the line of each in the comment).
+#[test]
+fn defaults_are_gnuworlds_example() {
+    let c = parse("").unwrap();
+    assert_eq!(
+        (
+            c.nick.as_str(),
+            c.ident.as_str(),
+            c.host.as_str(),
+            c.realname.as_str(),
+            c.umodes.as_str()
+        ),
+        // 23-28
+        (
+            "X",
+            "cservice",
+            "undernet.org",
+            "For help type: /msg X help",
+            "+idk"
+        )
+    );
+    assert!(c.log_commands); // 34
+    assert_eq!(
+        c.pending_page_url,
+        "http://www.yoursite.com/live/view_app.php"
+    ); // 40
+    for chan in [
+        &c.relay_channel,
+        &c.priv_relay_channel,
+        &c.debug_channel,
+        &c.coder_channel,
+    ] {
+        assert_eq!(chan, "#coder-com"); // 42, 49, 56, 63
+    }
+    assert_eq!(c.flood_duration, secs(30)); // 75
+    assert_eq!(c.input_flood, 30); // 83
+    assert_eq!(c.output_flood, 20480); // 91
+    assert_eq!(c.channels_flood_period, secs(30)); // 97
+    assert_eq!(c.floodpro_relaxtime, secs(300)); // 103
+    assert_eq!(c.topic_duration, secs(1800)); // 116
+    assert_eq!(c.expire_interval, secs(3600)); // 122
+    assert_eq!(c.pending_duration, secs(180)); // 135
+    assert_eq!(c.pending_notif_duration, secs(1800)); // 141
+    assert_eq!(c.limit_check, secs(30)); // 164
+    assert_eq!((c.limitjoin_max_lowest, c.limitjoin_max_highest), (2, 10)); // 171-172
+    assert_eq!((c.limitjoin_secs_lowest, c.limitjoin_secs_highest), (1, 60)); // 178-179
+    assert_eq!(c.limitjoin_allowedmodes, "DbcCikmMPrs"); // 186
+    assert_eq!(c.limitjoin_period_highest, 600); // 191
+    assert_eq!(c.login_delay, secs(360)); // 200
+    assert_eq!(c.hello_block_period, secs(3600)); // 239
+    assert_eq!(c.part_idle_chan, secs(172_800)); // 259
+    assert_eq!(
+        c.welcome_newchan_message,
+        "Congratulations! Channel %s has been registered!"
+    ); // 270
+    assert_eq!(
+        c.welcome_newchan_topic,
+        "*** Congratulations! Your channel application has been accepted! ***"
+    ); // 276
+    assert_eq!(c.neverloggedin_users_expiretime, secs(21_600)); // 280
+    assert_eq!(c.users_expire_days, 60); // 285
+    assert_eq!(c.day_seconds, secs(86_400)); // 289
+    assert_eq!(c.required_supporters, 5); // 297
+    assert_eq!(c.judge_day_seconds, secs(3600)); // 301
+    assert_eq!(c.noreg_days_on_nosupport, 1); // 306
+    assert!(c.require_review); // 316
+    assert!(c.decide_on_object); // 321
+    assert!(!c.decide_on_complete); // 326
+    assert_eq!(c.reviews_expire_time, 100); // 331
+    assert_eq!(c.pendings_expire_time, 30); // 336
+    assert_eq!(c.max_days, 2); // 340
+    assert_eq!(c.unique_joins, 3); // 344
+    assert_eq!(c.joins, 5); // 348
+    assert_eq!(c.min_supporters, 3); // 353
+    assert_eq!(c.min_supporters_joins, 1); // 358
+    assert_eq!(c.notify_days, 1); // 362
+    assert_eq!(c.support_days, 1); // 366
+    assert_eq!(c.reviewer_id, 1); // 370
+    assert!(c.log_to_admin_console); // 375
+    // 378 names gnuworld6.undernet.org; unset here so that OPLIST stays inert (spec decision 5).
+    assert_eq!(c.chanfix_servername, None);
+    assert_eq!(c.max_fingerprints, 10); // 382
+    assert_eq!(c.sasl_timeout, secs(30)); // 385
+}
+
+/// The four switches are off by default, as in GNUWorld's build (cservice_config.h; `enable_totp = 0`, example 265).
+#[test]
+fn every_switch_defaults_off() {
+    let c = parse("").unwrap();
+    assert!(!c.enable_totp);
+    assert!(!c.allow_hello);
+    assert!(!c.allow_set_maxlogins);
+    assert!(!c.allow_set_totp);
+    let on = parse(
+        "enable_totp = true\nallow_hello = true\nallow_set_maxlogins = true\nallow_set_totp = true",
+    )
+    .unwrap();
+    assert!(on.enable_totp && on.allow_hello && on.allow_set_maxlogins && on.allow_set_totp);
+}
+
+/// Every key of a feature not ported (and every key nothing reads) is refused, naming it.
+#[test]
+fn unported_keys_are_refused_naming_them() {
+    for key in [
+        "w_server",
+        "w_nick",
+        "loc_message",
+        "max_notes",
+        "note_duration",
+        "note_limit",
+        "admin_logfile",
+        "command_logfile",
+    ] {
+        let msg = config_error(&format!("{key} = \"x\""));
+        assert!(msg.starts_with(&format!("{key}: not supported")), "{msg}");
+    }
+    for (key, _) in REFUSED {
+        let msg = config_error(&format!("{key} = 1"));
+        assert!(msg.starts_with(&format!("{key}: ")), "{msg}");
+    }
+    // A key GNUWorld never had is refused as unknown.
+    assert!(config_error("motd_file = \"x\"").contains("motd_file"));
+}
+
+/// cservice.cc 6973-6974 and 6987-6988: `min_supporters` at most `required_supporters`; a day at least a second.
+#[test]
+fn gnuworlds_clamps_apply() {
+    let c = parse("min_supporters = 9\nrequired_supporters = 4\nday_seconds = \"0\"").unwrap();
+    assert_eq!(c.min_supporters, 4);
+    assert_eq!(c.day_seconds, secs(1));
+}
+
+#[test]
+fn durations_are_strings_and_bad_values_name_their_key() {
+    assert_eq!(
+        parse("flood_duration = \"1m\"").unwrap().flood_duration,
+        secs(60)
+    );
+    assert!(config_error("flood_duration = \"soon\"").starts_with("flood_duration: "));
+    assert!(config_error("flood_duration = 30").contains("flood_duration"));
+    assert!(config_error("nick = \"1x\"").starts_with("nick: "));
+    assert!(config_error("umodes = \"+z\"").starts_with("umodes: "));
+    assert!(config_error("relay_channel = \"nochan\"").starts_with("relay_channel: "));
+    assert_eq!(
+        parse("chanfix_servername = \"chanfix.undernet.org\"")
+            .unwrap()
+            .chanfix_servername
+            .as_deref(),
+        Some("chanfix.undernet.org")
+    );
+}
+
+#[test]
+fn the_presence_is_the_pseudo_user_in_no_channel() {
+    let c = parse("nick = \"X2\"").unwrap();
+    assert!(matches!(
+        c.presence(),
+        Presence::Pseudo { nick, ident, channels, .. }
+            if nick == "X2" && ident == "cservice" && channels.is_empty()
+    ));
+}

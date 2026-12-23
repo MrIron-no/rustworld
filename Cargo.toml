@@ -18,6 +18,7 @@ rustworld-mod-s3test = { path = "crates/mod-s3test" }
 rustworld-mod-ccontrol = { path = "crates/mod-ccontrol" }
 rustworld-mod-cloner = { path = "crates/mod-cloner" }
 rustworld-mod-dronescan = { path = "crates/mod-dronescan" }
+rustworld-mod-cservice = { path = "crates/mod-cservice" }
 rustworld-mesh-ircu3 = { path = "crates/mesh-ircu3" }
 rustworld-util = { path = "crates/util" }
 rustworld-metrics = { path = "crates/metrics" }
