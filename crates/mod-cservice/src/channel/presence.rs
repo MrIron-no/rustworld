@@ -18,8 +18,9 @@
 //!
 //! # The sweep
 //!
-//! After a `Resync`, or a `Ready` once this load has burst, `doTheRightThing` runs on every channel X is in, so the
-//! member status events a full inbox or a lost link dropped are made up for.
+//! After a `Resync`, or a `Ready` once this load has burst, the enforcement of `doTheRightThing` runs again on every
+//! channel X is in, without its auto-topic, rate-limited and paced ([`super::sweep`]), so the member status events a
+//! full inbox or a lost link dropped are made up for.
 //!
 //! # Member status (T11)
 //!
@@ -94,10 +95,11 @@ impl Cservice {
     }
 
     /// The burst's trigger at a `Ready` (T8): X already in the state, and this load not yet burst. Once it has burst,
-    /// a `Ready` (a link up again) sweeps X's channels instead ([`Cservice::sweep_channels`]).
-    pub(crate) fn burst_on_ready(&mut self, ctx: &Ctx, net: &State, now_db: i64) {
+    /// a `Ready` (a link up again) asks for a sweep of X's channels instead, at local time `now_ms`
+    /// ([`Cservice::request_sweep`]).
+    pub(crate) fn burst_on_ready(&mut self, ctx: &Ctx, net: &State, now_ms: u64, now_db: i64) {
         if self.bursted {
-            self.sweep_channels(ctx, net, now_db);
+            self.request_sweep(ctx, net, now_ms, now_db);
         } else if ctx
             .my_pseudo()
             .is_some_and(|me| net.users.contains_key(&me))
@@ -287,7 +289,7 @@ impl Cservice {
     /// `doTheRightThing`. X's deop is relayed as "I've been deopped on %s!" and X ops itself again.
     ///
     /// Then a bad setter that is not a channel service is deopped too; when there is anyone to deop, the setter is told
-    /// [`responses::NOOP_IS_SET`] and [`responses::STRICTOP_IS_SET`] as they are set, and the deops go as one act.
+    /// [`responses::WARN_NOOP`] and [`responses::WARN_STRICTOP`] as they are set, and the deops go as one act.
     /// MASSDEOPPRO is phase 9. Notices to X itself (its own acts) are not sent.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn on_member_status(
@@ -393,28 +395,13 @@ impl Cservice {
         if let Some(s) = setter {
             let args = [Arg::Str(&chan.name)];
             if chan.has(channel_flags::F_NOOP) {
-                self.notice_response(ctx, s, responses::NOOP_IS_SET, &args);
+                self.notice_response(ctx, s, responses::WARN_NOOP, &args);
             }
             if chan.has(channel_flags::F_STRICTOP) {
-                self.notice_response(ctx, s, responses::STRICTOP_IS_SET, &args);
+                self.notice_response(ctx, s, responses::WARN_STRICTOP, &args);
             }
         }
         self.change_members(ctx, net, channel, 'o', false, &deops);
-    }
-
-    /// The sweep after a `Resync`, or a `Ready` once this load has burst: `doTheRightThing` on every channel X is in
-    /// (`in_chan`), so an op, a NOOP or a STRICTOP whose member status event was missed (an inbox that overflowed, a
-    /// link lost) is enforced again. GNUWorld, which misses no mode line, has no such pass.
-    pub(crate) fn sweep_channels(&mut self, ctx: &Ctx, net: &State, now_db: i64) {
-        let names: Vec<String> = self
-            .cache
-            .channels()
-            .filter(|c| c.rt.in_chan)
-            .map(|c| c.record.name.clone())
-            .collect();
-        for name in names {
-            self.do_the_right_thing(ctx, net, &name, now_db);
-        }
     }
 
     /// `performReops` (cservice.cc 2489-2502, T10): `doTheRightThing` on every network channel X is on without op.

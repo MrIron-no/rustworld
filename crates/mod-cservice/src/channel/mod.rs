@@ -24,6 +24,7 @@
 pub mod bans;
 pub mod enforce;
 pub mod presence;
+pub mod sweep;
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Channel as NetChannel, SessionId, Source, State};
@@ -35,10 +36,12 @@ use crate::Cservice;
 /// `level::op` (levels.h 65): the access STRICTOP asks for.
 pub const LEVEL_OP: i32 = 100;
 
-/// RustWorld's own response ids (T12, user decision 2026-12-23): GNUWorld's enforcement notices, hard-coded in
-/// English there, looked up in the recipient's language with GNUWorld's text as the default. The ids are free in
-/// GNUWorld's `responses.h` (which ends at 234, then 9998 and 9999), its `doc/cservice.translations.sql` and the web's
-/// translation migrations; no row is shipped, so the default shows until one is added.
+/// The response ids of GNUWorld's enforcement notices (T12, user decision 2026-12-23), hard-coded in English there,
+/// looked up in the recipient's language with GNUWorld's text as the default. Two have GNUWorld ids, translated in
+/// every language of `doc/cservice.translations.sql`: [`responses::WARN_NOOP`] and [`responses::WARN_STRICTOP`]. The
+/// rest are RustWorld's own ([`responses::DEFAULTS`]), free in GNUWorld's `responses.h` (which ends at 234, then 9998
+/// and 9999), its `doc/cservice.translations.sql` and the web's translation migrations; no row is shipped for them, so
+/// the default shows until one is added.
 pub mod responses {
     /// `The user %s (%s) has been suspended by a CService Administrator.` (OPCommand.cc 205, cservice.cc 4234).
     pub const USER_SUSPENDED: i32 = 1001;
@@ -46,23 +49,28 @@ pub mod responses {
     pub const ISNT_ALLOWED_OPPED: i32 = 1002;
     /// `You are not allowed to be opped on %s` (cservice.cc 4271).
     pub const NOT_ALLOWED_OPPED: i32 = 1003;
-    /// `The NOOP flag is set on %s` (cservice.cc 4307; OP's own is response 84).
-    pub const NOOP_IS_SET: i32 = 1004;
-    /// `The STRICTOP flag is set on %s` (cservice.cc 4312).
-    pub const STRICTOP_IS_SET: i32 = 1005;
+    /// GNUWorld's `warn_noop` (responses.h 93), `The NOOP flag is set on %s`, for cservice.cc 4307 (OP's own refusal
+    /// is response 84).
+    pub const WARN_NOOP: i32 = 59;
+    /// GNUWorld's `warn_strictop` (responses.h 94), `The STRICTOP flag is set on %s`, for cservice.cc 4312.
+    pub const WARN_STRICTOP: i32 = 60;
     /// `Can't invite you to channel %s, you are banned` (INVITECommand.cc 107, cservice.cc 8651).
     pub const CANT_INVITE_BANNED: i32 = 1006;
 
-    /// GNUWorld's English texts of the ids, the defaults.
-    pub const DEFAULTS: [(i32, &str); 6] = [
+    /// GNUWorld's English texts of GNUWorld's ids used here, the defaults (as its English rows).
+    const GNUWORLD_DEFAULTS: [(i32, &str); 2] = [
+        (WARN_NOOP, "The NOOP flag is set on %s"),
+        (WARN_STRICTOP, "The STRICTOP flag is set on %s"),
+    ];
+
+    /// GNUWorld's English texts of RustWorld's own ids, the defaults.
+    pub const DEFAULTS: [(i32, &str); 4] = [
         (
             USER_SUSPENDED,
             "The user %s (%s) has been suspended by a CService Administrator.",
         ),
         (ISNT_ALLOWED_OPPED, "%s isn't allowed to be opped on %s"),
         (NOT_ALLOWED_OPPED, "You are not allowed to be opped on %s"),
-        (NOOP_IS_SET, "The NOOP flag is set on %s"),
-        (STRICTOP_IS_SET, "The STRICTOP flag is set on %s"),
         (
             CANT_INVITE_BANNED,
             "Can't invite you to channel %s, you are banned",
@@ -73,6 +81,7 @@ pub mod responses {
     pub fn default_of(id: i32) -> &'static str {
         DEFAULTS
             .iter()
+            .chain(GNUWORLD_DEFAULTS.iter())
             .find(|(i, _)| *i == id)
             .map_or("", |(_, t)| *t)
     }
@@ -254,8 +263,22 @@ impl Cservice {
         set: bool,
         targets: &[SessionId],
     ) {
+        if let Some(action) = Self::member_change(ctx, net, name, letter, set, targets) {
+            self.act(ctx, action);
+        }
+    }
+
+    /// The act of [`Cservice::change_members`], returned instead of sent.
+    pub(crate) fn member_change(
+        ctx: &Ctx,
+        net: &State,
+        name: &str,
+        letter: char,
+        set: bool,
+        targets: &[SessionId],
+    ) -> Option<Action> {
         let (Some(me), Some(chan)) = (ctx.my_pseudo(), net_channel(net, name)) else {
-            return;
+            return None;
         };
         let mut kept: Vec<SessionId> = Vec::new();
         for t in targets {
@@ -276,7 +299,7 @@ impl Cservice {
             }
         }
         if kept.is_empty() {
-            return;
+            return None;
         }
         let sign = if set { '+' } else { '-' };
         let modes: String = std::iter::once(sign)
@@ -286,15 +309,12 @@ impl Cservice {
             .iter()
             .filter_map(|s| net.users.get(s).map(|u| u.nick.clone()))
             .collect();
-        self.act(
-            ctx,
-            Action::Mode {
-                source: Source::PseudoAct(me),
-                channel: chan.name.clone(),
-                modes,
-                args,
-            },
-        );
+        Some(Action::Mode {
+            source: Source::PseudoAct(me),
+            channel: chan.name.clone(),
+            modes,
+            args,
+        })
     }
 
     /// X into registered channel `channel_id`, as JOIN (JOINCommand.cc 87-89) and SET AUTOJOIN ON (SETCommand.cc
@@ -329,8 +349,18 @@ impl Cservice {
     /// X out of a channel no longer registered, network channel `name`, as PURGE does it (PURGECommand.cc 224-235):
     /// the server sets `-R` when the channel exists on the network; when X was in it (`in_chan`), X parts it with no
     /// reason and the join count goes down. Used for a purge from the web (the cache's `ChannelPurged`); PURGE
-    /// (phase 10) is to call it too. GNUWorld's PURGE parts and counts down whether or not X was in it.
+    /// (phase 10) is to call it too. GNUWorld's PURGE parts and counts down whether or not X was in it. When another
+    /// held row still has the name (`channel_by_name` resolves it after the purge), the `-R` and the part are skipped,
+    /// and only the purged row's join is counted down.
     pub fn leave_purged_channel(&mut self, ctx: &Ctx, net: &State, name: &str, in_chan: bool) {
+        // Another held row with the same casefolded name keeps the channel registered: its `+R` and X stay.
+        let clash = self.cache.channel_by_name(name).is_some();
+        if clash {
+            if in_chan {
+                self.count_join(ctx, -1);
+            }
+            return;
+        }
         let channel = net_channel(net, name).map(|c| c.name.clone());
         if let Some(channel) = &channel {
             self.act(

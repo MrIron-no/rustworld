@@ -1,12 +1,13 @@
 //! The phase 5 audit fixes and user decisions (2026-12-23) of X's presence: the enforcement notices in the
-//! recipient's language (T12), the sweep after a resync, the re-burst's join count, the hot upgrade's parts (T18),
+//! recipient's language (T12), the re-burst's join count, the hot upgrade's parts (T18),
 //! X never deopping itself, and a part marking the channel used.
 
 use super::*;
 use crate::channel::responses;
 
 /// T12 (user decision 2026-12-23): `OnChannelModeO`'s notices (cservice.cc 4233-4314, hard-coded English there) are
-/// looked up in the recipient's language, GNUWorld's text the default; a client not logged in gets English.
+/// looked up in the recipient's language, GNUWorld's text the default; a client not logged in gets English. The NOOP
+/// and STRICTOP notices are GNUWorld's `warn_noop` (59) and `warn_strictop` (60).
 #[tokio::test]
 async fn enforcement_notices_in_the_recipients_language() {
     let rows: Vec<String> = responses::DEFAULTS
@@ -40,8 +41,8 @@ async fn enforcement_notices_in_the_recipients_language() {
     assert_eq!(
         acts(&log).await,
         [
-            notice(ALICE, "fr1004 #cs-a"),
-            notice(ALICE, "fr1005 #cs-a"),
+            notice(ALICE, "Die NOOP Einstellung wurde in #cs-a gesetzt"),
+            notice(ALICE, "Die STRICTOP Einstellung ist in #cs-a gesetzt"),
             mode(Source::PseudoAct(ME), "#cs-a", "-oo", &["bob", "alice"]),
         ]
     );
@@ -106,36 +107,19 @@ async fn a_web_purge_leaves_the_channel() {
     assert_eq!(m.join_count(), 0, "X was not in it");
 }
 
-/// B2 (audit, security M1): after a `Resync`, and at a `Ready` once this load has burst, `doTheRightThing` runs on
-/// every channel X is in, so an op whose member status was missed is undone under NOOP; a channel X is not in is
-/// left alone.
+/// Re-audit (2026-12-23, security Low): a purged channel whose name another held row still has (casefolded) keeps its
+/// `+R` and X: the server's `-R` and the part are skipped; the purged row's join is still counted down.
 #[tokio::test]
-async fn resync_and_ready_sweep_the_channels() {
-    let net = users()
-        .member("#cs-a", 1000, true, false)
-        .member("#cs-a", 1, true, false)
-        .member("#cs-b", 1000, true, false)
-        .member("#cs-b", 2, true, false)
-        .build();
-    let setup = format!(
-        "UPDATE channels SET flags = {} WHERE name IN ('#cs-a', '#cs-b')",
-        channel_flags::F_NOOP
-    );
-    let Some((mut m, ctx, log, net, _db)) = started("sweep", &setup, net).await else {
+async fn a_purge_whose_name_is_still_held_leaves_nothing() {
+    let net = users().member("#cs-a", 1000, true, false).build();
+    let Some((mut m, ctx, log, net, _db)) = started("purge_clash", "", net).await else {
         return;
     };
-    m.cache.channel_mut(chan(&m, "#cs-a")).unwrap().rt.in_chan = true;
-    let deop = mode(Source::PseudoAct(ME), "#cs-a", "-o", &["alice"]);
-    deliver(&mut m, &ctx, &net, NetEvent::Resync, 1).await;
-    assert_eq!(acts(&log).await, std::slice::from_ref(&deop));
-    deliver(&mut m, &ctx, &net, NetEvent::Ready, 2).await;
-    assert_ne!(
-        acts(&log).await,
-        std::slice::from_ref(&deop),
-        "the first Ready bursts"
-    );
-    deliver(&mut m, &ctx, &net, NetEvent::Ready, 3).await;
-    assert_eq!(acts(&log).await, [deop]);
+    assert!(m.cache.channel_by_name("#cs-a").is_some());
+    m.join_count = 1;
+    m.leave_purged_channel(&ctx, &net, "#CS-A", true);
+    assert_eq!(log.take().await, (vec![], vec![]));
+    assert_eq!(m.join_count(), 0);
 }
 
 /// B6 (audit, security L4): X never deops itself, `+k` or not: not in `doTheRightThing`'s deop of every op, nor as

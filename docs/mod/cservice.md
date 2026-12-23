@@ -244,8 +244,12 @@ twice in the join count. After a hot upgrade X parts, with no reason, a register
 AUTOJOIN (one it had joined by JOIN), as a restart would leave X out of it (T18).
 
 **The sweep**: after a resync (the module fell behind and the core sent it the state again) and at every `Ready` once
-the burst has run, X runs `doTheRightThing` on every channel it is in, so an op whose mode event was lost is enforced
-again.
+the burst has run, X enforces again on every channel it is in, so an op whose mode event was lost is undone: X reops
+itself when it is not opped, then deops every op under NOOP or SUSPEND, or the ops without access under STRICTOP. The
+sweep is the enforcement of `doTheRightThing` only: it sets no auto-topic and does not mark the channel used, so a
+resync never keeps an idle channel from being parted. At most one sweep runs per `connection_check_frequency`: a
+resync or `Ready` inside that window marks a sweep due, and the reop timer runs it at its first tick after the window.
+A sweep's acts are paced by the host (50 per 100 ms).
 
 **The TS of `+R`**: until the mesh carries a server mode with a TS (deviation T13), the `+R` of a channel X does not
 join, and of a client's join, goes without it: such a channel keeps its own TS where GNUWorld's would take the
@@ -284,25 +288,25 @@ When a member is opped in a channel X is in, it is deopped again:
   <channel>` (1003), the setter `<nick> isn't allowed to be opped on <channel>` (1002).
 
 All but NOOP deop the setter too, unless it is a channel service or X. When anyone is deopped, the setter is told `The
-NOOP flag is set on <channel>` (1004) and `The STRICTOP flag is set on <channel>` (1005) as the flags are set, and the
+NOOP flag is set on <channel>` (GNUWorld's 59, `warn_noop`) and `The STRICTOP flag is set on <channel>` (60,
+`warn_strictop`) as the flags are set, and the
 deops go as one change. A server's mode, a burst, a CLEARMODE and a TS takeover have no setter; when one update holds
 a plain member's `+o` next to an op's, the op is the setter (the core's rule, docs/modules.md). When X is opped it runs
 `doTheRightThing`; when X is deopped, `relay_channel` gets `I've been deopped on <channel>!` and X ops itself again.
 MASSDEOPPRO lands with phase 9; a voice is never checked (T2).
 
 **Response ids of RustWorld's own.** GNUWorld hard-codes these notices in English. X looks them up in the
-recipient's language (English for a client not logged in), with GNUWorld's text as the default, under ids that
-GNUWorld's `responses.h` (1-234, 9998, 9999), its `doc/cservice.translations.sql` and the web's translation
-migrations do not use. No row is shipped (the web shares the `translations` table), so the English default shows
-until a translator adds rows:
+recipient's language (English for a client not logged in), with GNUWorld's text as the default. The NOOP and STRICTOP
+notices use GNUWorld's own ids 59 (`warn_noop`) and 60 (`warn_strictop`), which `doc/cservice.translations.sql`
+translates in every language. The others use ids that GNUWorld's `responses.h` (1-234, 9998, 9999), its
+`doc/cservice.translations.sql` and the web's translation migrations do not use. No row is shipped for them (the web
+shares the `translations` table), so the English default shows until a translator adds rows:
 
 | Id | Default text | Where |
 |---|---|---|
 | 1001 | `The user %s (%s) has been suspended by a CService Administrator.` | mode enforcement, OP |
 | 1002 | `%s isn't allowed to be opped on %s` | mode enforcement, OP |
 | 1003 | `You are not allowed to be opped on %s` | mode enforcement |
-| 1004 | `The NOOP flag is set on %s` | mode enforcement (OP's own refusal is GNUWorld's 84) |
-| 1005 | `The STRICTOP flag is set on %s` | mode enforcement |
 | 1006 | `Can't invite you to channel %s, you are banned` | INVITE, the auto-invite at login |
 
 ### The auto-topic
@@ -367,7 +371,8 @@ on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART 
   whose shown or real mask matches it, but the sender and channel services; a mask over an IPv6 block wider than /32
   is refused. Any other target is a nick: not on the network, not in the channel, or a channel service refuses the
   command with nothing kicked. No member found is `No Match!`. Each member is kicked once, with `(<user>) <reason>` or
-  `(<user>) No reason supplied`, the kicks paced by the host (50 per 100 ms). As GNUWorld, a mask matches a `+x`
+  `(<user>) No reason supplied`, the kicks paced by the host (50 per 100 ms). One KICK kicks at most 500 members, the
+  first found; GNUWorld has no cap. As GNUWorld, a mask matches a `+x`
   member's real host too. NOTAKE's take-over protection lands with phase 9; until then such a kick goes ahead.
 - **CLEARMODE** (400): X clears `mstnipklrDcCuMZ` (`<channel>: Cleared channel modes.`; OPLOG `<nick> (<user>) cleared
   channel modes.`). X need not be opped: it reops itself whenever it is not, so the window is short (T22, decided).
@@ -410,7 +415,9 @@ GNUWorld polled `users`, `channels` and `levels` by `last_updated` every 180 s a
 web ban; X sees all of them. What a web change does on the network: a deleted user's clients are unbound
 ([Accounts](#accounts)), and a web change of a channel's description, url or AUTOTOPIC sets the auto-topic ([The
 auto-topic](#the-auto-topic)), and a purged or deleted channel is left as PURGE leaves it: the server sets `-R` on
-it when it exists on the network, and X, when it was in it, parts it with no reason (the join count down). Joining a
+it when it exists on the network, and X, when it was in it, parts it with no reason (the join count down). When
+another held channel still has the purged one's name (letter case aside), X sends no `-R` and does not part; only the
+join count goes down. Joining a
 newly registered channel (X joins it at its next start, or by JOIN) lands with later phases.
 
 ### Web notices

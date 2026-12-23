@@ -2,8 +2,8 @@
 //!
 //! `KICK <#channel> <nicks | *!*@*.host> [reason]` runs the channel preamble (50), then reads the third word's
 //! comma-separated targets in turn ([`kick`]). The members found are kicked by X, each once, with
-//! `(<user>) <reason>`, or `(<user>) No reason supplied`, as one paced batch ([`KICK_BURST`] per [`KICK_INTERVAL`]); a
-//! batch the host refuses is logged once.
+//! `(<user>) <reason>`, or `(<user>) No reason supplied`, as one paced batch ([`KICK_BURST`] per [`KICK_INTERVAL`]) of
+//! at most [`KICK_MAX_TARGETS`] (the first found; GNUWorld has no cap); a batch the host refuses is logged once.
 //!
 //! A member's real host is matched as well as the one shown, as GNUWorld's KICK does (KICKCommand.cc 116-117): an
 //! op can kick a `+x` member by a mask of its real host, and learn from who left whether it matched (parity).
@@ -44,6 +44,8 @@ pub const NO_REASON: &str = "No reason supplied";
 pub const KICK_BURST: u32 = 50;
 /// The pause between two bursts of kicks.
 pub const KICK_INTERVAL: Duration = MIN_PACED_INTERVAL;
+/// The most members one KICK kicks: the first found, the rest left (GNUWorld has no cap).
+pub const KICK_MAX_TARGETS: usize = 500;
 
 /// KICK `<#channel> <nicks | *!*@*.host> [reason]`. Each target of the third word (split on commas, empty pieces
 /// dropped), in order:
@@ -53,7 +55,8 @@ pub const KICK_INTERVAL: Duration = MIN_PACED_INTERVAL;
 /// - else a nick: not on the network (5, as typed), not on the channel (6), a channel service (66).
 ///
 /// Each refusal ends the command (false) with nothing kicked. Nobody taken is no match (34, false). The members are
-/// taken in the channel's order (by session, where GNUWorld goes by numeric) and kicked once each, paced.
+/// taken in the channel's order (by session, where GNUWorld goes by numeric) and kicked once each, paced; at most
+/// [`KICK_MAX_TARGETS`], the first taken.
 pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
     if req.words.len() < 3 {
         m.notice(ctx, req.from, &req.command.usage());
@@ -140,6 +143,7 @@ pub async fn kick(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
     } else {
         NO_REASON.to_owned()
     };
+    to_boot.truncate(KICK_MAX_TARGETS);
     let reason = format!("({}) {why}", p.user.user_name);
     let Some(me) = ctx.my_pseudo() else {
         return true;
