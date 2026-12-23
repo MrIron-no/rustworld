@@ -212,54 +212,66 @@ impl Cservice {
             return fail(AuthResult::UnknownUser, None);
         };
         let found = Some(user.id);
-        // 4 (7054-7057).
-        if user.has(user_flags::F_GLOBAL_SUSPEND) {
-            return fail(AuthResult::SuspendedUser, found);
-        }
-        // 5 (7059-7077): the fingerprint.
+        // The fingerprint (step 5's), the token's place (step 7's) and so the typed password, worked out with no
+        // effect, for R37's check before the refusals that would name the account's state.
         let cert = !req.fingerprint.is_empty()
             && self.cache.fingerprint_user(&req.fingerprint) == Some(user.id);
-        if sasl == Some(SaslMechanism::External) && !cert {
-            return fail(AuthResult::InvalidFingerprint, found);
-        }
-        // 6 (7079-7082).
-        if user.has(user_flags::F_CERTONLY) && !cert {
-            return fail(AuthResult::CertOnly, found);
-        }
-        // 7 (7084-7115): where the TOTP token is.
         let scram = sasl == Some(SaslMechanism::ScramSha256);
         let st = words(&req.password);
-        let mut pass_end = st.len();
-        let mut totp = false;
-        if self.config.enable_totp && user.has(user_flags::F_TOTP_ENABLED) {
-            let need = if (cert && !user.has(user_flags::F_CERT_DISABLE_TOTP)) || scram {
+        let need = if self.config.enable_totp && user.has(user_flags::F_TOTP_ENABLED) {
+            if (cert && !user.has(user_flags::F_CERT_DISABLE_TOTP)) || scram {
                 Some(1)
             } else if !cert {
                 Some(2)
             } else {
                 None
-            };
-            if let Some(need) = need {
-                if st.len() < need {
-                    return fail(AuthResult::NoToken, found);
-                }
-                pass_end = st.len() - 1;
-                totp = true;
             }
+        } else {
+            None
+        };
+        let totp = need.is_some_and(|n| st.len() >= n);
+        let pass_end = if totp { st.len() - 1 } else { st.len() };
+        let password = st[..pass_end].join(" ");
+        let by_password = !cert && !scram && sasl != Some(SaslMechanism::External);
+        let wrong_password =
+            by_password && !crate::auth::crypto::password_matches(&user.password, &password);
+        // R37 (user decision 2026-12-24): a refusal that tells the account's state (suspended, CERTONLY, TOTP on, IP
+        // restricted) is given only to the right password; a wrong one is INVALID_PASS, with its text, counters and
+        // alert. GNUWorld tells the state first. The SASL kinds with no password (EXTERNAL, SCRAM) keep the reason.
+        let refuse = |result| {
+            if wrong_password {
+                fail(AuthResult::InvalidPass, found)
+            } else {
+                fail(result, found)
+            }
+        };
+        // 4 (7054-7057).
+        if user.has(user_flags::F_GLOBAL_SUSPEND) {
+            return refuse(AuthResult::SuspendedUser);
+        }
+        // 5 (7059-7077): the fingerprint.
+        if sasl == Some(SaslMechanism::External) && !cert {
+            return fail(AuthResult::InvalidFingerprint, found);
+        }
+        // 6 (7079-7082).
+        if user.has(user_flags::F_CERTONLY) && !cert {
+            return refuse(AuthResult::CertOnly);
+        }
+        // 7 (7084-7115): where the TOTP token is.
+        if need.is_some() && !totp {
+            return refuse(AuthResult::NoToken);
         }
         // 8 (7117-7125).
         let mut ipr_ts = 0;
         if self.need_ipr_check(Some(ctx), &user) {
             let check = self.check_ipr(ctx, &req.ip, &user, now_db).await;
             if !check.passed {
-                return fail(AuthResult::FailedIpr, found);
+                return refuse(AuthResult::FailedIpr);
             }
             ipr_ts = check.ipr_ts;
         }
         // 9 (7127-7137): the password, the words before the token.
-        let password = st[..pass_end].join(" ");
-        let by_password = !cert && !scram && sasl != Some(SaslMechanism::External);
-        if by_password && !crate::auth::crypto::password_matches(&user.password, &password) {
+        if wrong_password {
             return fail(AuthResult::InvalidPass, found);
         }
         // 9b (7138-7158): the SCRAM record, made when there is none.

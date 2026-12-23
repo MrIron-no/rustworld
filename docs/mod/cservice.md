@@ -388,8 +388,7 @@ stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail 
 pass kept per user. Kept as GNUWorld, to ask: SUSPENDME's single text and
 two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
 failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; NEWPASS
-without the old password; SUSPENDME's uncounted password check; failure texts that name a suspension, IPR or
-CERTONLY; the unthrottled IPR relay line; the check digit over the token too.
+without the old password; SUSPENDME's uncounted password check; the unthrottled IPR relay line; the check digit over the token too.
 
 Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the coder-role
 answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory lines, the
@@ -404,3 +403,6 @@ keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
 
 **User decisions (2026-12-24)** on phase 3's "to ask" rows, each recorded as fixed in the deviations file:
 - R22: an admin whose IP restriction rows have all expired is refused, as an admin with none.
+- R37: a wrong password is told only `(Invalid Password)` (and counted as one) where GNUWorld would name a global
+  suspension, CERTONLY, a missing TOTP token or a failed IP restriction check (with its relay line); the right
+  password still gets the reason.

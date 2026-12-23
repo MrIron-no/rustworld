@@ -1105,7 +1105,9 @@ def login_scenarios():
     A(Scn("unknown-user", [], [L("c1", "lg_nobody", "x", mesh=True), L("c2", "lg_nobody2", "x")]))
     A(Scn("wrong-password", ["lg_u0"], [L("c1", "lg_u0", "wrong", mesh=True)]))
     A(Scn("suspended-user", ["lg_susp"], [L("c1", "lg_susp", mesh=True)]))
-    A(Scn("suspended-user-wrong-password", ["lg_susp"], [L("c1", "lg_susp", "wrong")]))
+    # R37 (user decision 2026-12-24): X2 answers a wrong password "(Invalid Password)" where X names the suspension
+    A(Scn("suspended-user-wrong-password (R37)", ["lg_susp"], [L("c1", "lg_susp", "wrong")],
+          expect={"all": lambda kind, g, r: "R37"}))
     A(Scn("certonly", ["lg_cert"], [L("c1", "lg_cert", mesh=True)]))
     # --- the alert after FAILED_LOGINS (2 in both copies): the 4th failure alerts, the 5th is rate limited, then the
     # success tells the count and resets it, so the next failures start again
@@ -1151,7 +1153,9 @@ def login_scenarios():
     A(Scn("ipr-live-expiring-row-matches", ["lg_ipexpok"], [L("c1", "lg_ipexpok", mesh=True)]))
     A(Scn("ipr-level-0-user-with-rows-denied", ["lg_ipuser"], [L("c1", "lg_ipuser", mesh=True)]))
     A(Scn("ipr-level-0-user-with-rows-allowed", ["lg_ipuserok"], [L("c1", "lg_ipuserok", mesh=True)]))
-    A(Scn("ipr-wrong-password-after-ipr", ["lg_ipdeny"], [L("c1", "lg_ipdeny", "wrong")]))
+    # R37: X2 answers "(Invalid Password)" with no IPR relay line where X answers "(IPR)" and relays it
+    A(Scn("ipr-wrong-password-after-ipr (R37)", ["lg_ipdeny"], [L("c1", "lg_ipdeny", "wrong")],
+          expect={"all": lambda kind, g, r: "R37"}))
     # --- NEWPASS
     NP = "NOTICE "
     A(Scn("newpass-not-logged-in", [], [("c1", "NEWPASS something-new")], expect=D11,

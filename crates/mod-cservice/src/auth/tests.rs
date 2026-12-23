@@ -67,7 +67,7 @@ async fn each_result_has_gnuworlds_text() {
     let Some((mut m, ctx, log, net, _db)) = module_started("auth_texts", "", &setup).await else {
         return;
     };
-    let cases: [(&str, &str, AuthResult, &str); 5] = [
+    let cases: [(&str, &str, AuthResult, &str); 6] = [
         (
             "nosuch",
             "x",
@@ -80,10 +80,16 @@ async fn each_result_has_gnuworlds_text() {
             AuthResult::InvalidPass,
             "AUTHENTICATION FAILED as alice (Invalid Password)",
         ),
-        // Step 4 before step 9: bob is suspended and his password is wrong (7053-7056).
+        // R37 (user decision 2026-12-24): bob is suspended (7053-7056), but a wrong password is told only that.
         (
             "bob",
             "wrong",
+            AuthResult::InvalidPass,
+            "AUTHENTICATION FAILED as bob (Invalid Password)",
+        ),
+        (
+            "bob",
+            "bobpass",
             AuthResult::SuspendedUser,
             "AUTHENTICATION FAILED as bob (Suspended)",
         ),
@@ -516,4 +522,65 @@ async fn a_failed_ipr_check_is_relayed() {
         ]
     );
     assert_eq!(m.flood().auth(ALICE).failed_logins, 1);
+}
+
+/// R37 (user decision 2026-12-24): the four refusals that tell an account's state (Suspended, CERTONLY, Missing TOTP
+/// token, IPR; cservice.cc 7053-7125) are given only to the right password. A wrong one is INVALID_PASS: its text,
+/// the client's and the user's counts, and no IPR relay line (7313-7333).
+#[tokio::test]
+async fn a_wrong_password_reveals_no_account_state() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1 WHERE user_name = 'bob'; \
+         UPDATE users SET flags = 4096 WHERE user_name = 'carol'; \
+         UPDATE users SET flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' WHERE user_name = 'alice'; \
+         UPDATE users SET password = (SELECT password FROM users WHERE user_name = 'alice') WHERE id = 1;",
+    );
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("auth_r37", "enable_totp = true", &setup).await
+    else {
+        return;
+    };
+    // Admin (id 1, `*` 1000) has no IP restriction row: IPR_DEFAULT_REJECT refuses it.
+    for (user, right, reason) in [
+        ("bob", "bobpass", "Suspended"),
+        (
+            "carol",
+            "carolpass",
+            "Password login disabled and fingerprint mismatch",
+        ),
+        ("alice", "alicepass", "Missing TOTP token"),
+        ("Admin", "alicepass", "IPR"),
+    ] {
+        let id = user_id(&m, user);
+        let before = m.cache().user(id).unwrap().rt.failed_logins;
+        let client_before = m.flood().auth(BOB).failed_logins;
+        let (got, _) = login(&mut m, &ctx, &net, &request(&net, BOB, user, "wrong")).await;
+        assert_eq!(got, AuthResult::InvalidPass, "{user}");
+        assert_eq!(
+            sent(&log).await,
+            [Sent::ToUser(
+                BOB,
+                format!("AUTHENTICATION FAILED as {user} (Invalid Password)")
+            )],
+            "{user}: no relay line"
+        );
+        assert_eq!(m.cache().user(id).unwrap().rt.failed_logins, before + 1);
+        assert_eq!(m.flood().auth(BOB).failed_logins, client_before + 1);
+        let (got, _) = login(&mut m, &ctx, &net, &request(&net, BOB, user, right)).await;
+        assert_ne!(got, AuthResult::InvalidPass, "{user}");
+        let notices: Vec<String> = sent(&log)
+            .await
+            .into_iter()
+            .filter_map(|s| match s {
+                Sent::ToUser(_, t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [format!("AUTHENTICATION FAILED as {user} ({reason})")]
+        );
+    }
+    // MAX_FAILED_LOGINS is 20: the client's eight failures do not reach it.
+    assert!(m.flood().auth(BOB).failed_logins < 20);
 }
