@@ -480,3 +480,39 @@ async fn a_resync_moves_a_binding() {
             .contains(&DAVE)
     );
 }
+
+/// A user deleted from the database since the cache last saw it does not fail the batched refresh: the others are
+/// refreshed, its row is not made.
+#[tokio::test]
+async fn the_lastseen_refresh_skips_a_deleted_user() {
+    let net = network(|b| b);
+    let Some((mut m, ctx, _log, db)) = started("accounts_lastseen_deleted", Arc::clone(&net)).await
+    else {
+        return;
+    };
+    let p = &db.pool;
+    let (alice, bob) = (uid(p, "alice").await, uid(p, "bob").await);
+    sqlx::raw_sql(&format!(
+        "DELETE FROM levels WHERE user_id = {alice}; DELETE FROM users_lastseen WHERE user_id = {alice};\
+         DELETE FROM users WHERE id = {alice}; UPDATE users_lastseen SET last_seen = 5 WHERE user_id = {bob};"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    let now = Cservice::now();
+    for id in [alice, bob] {
+        m.cache.user_mut(id).unwrap().rt.bound_since = now - LASTSEEN_AFTER - 1;
+    }
+    let carol = uid(p, "carol").await;
+    m.cache.user_mut(carol).unwrap().rt.bound_since = now;
+    assert_eq!(m.refresh_lastseen(&ctx, now).await, 1, "bob's row");
+    let rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT user_id, last_seen FROM users_lastseen WHERE user_id = ANY ($1)")
+            .bind(vec![alice, bob])
+            .fetch_all(p)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, bob);
+    assert!(i64::from(rows[0].1) > 5);
+}

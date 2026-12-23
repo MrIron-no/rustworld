@@ -197,21 +197,22 @@ impl Cservice {
     /// The account side of cache changes: a changed user's flags go to each of its bound sessions (`updateUsers`,
     /// cservice.cc 2884-2887); a user that appears, is renamed or goes has the sessions of its names bound again.
     pub(crate) fn account_changes(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange]) {
-        let now = Cservice::now();
+        // The names whose sessions are bound again, once for the whole batch.
+        let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for change in changes {
             match change {
                 CacheChange::UserAdded { id } => {
-                    if let Some(name) = self.cache.user(*id).map(|u| name_key(&u.record.user_name))
-                    {
-                        self.rebind_names(ctx, net, &[name], now);
+                    if let Some(u) = self.cache.user(*id) {
+                        names.insert(name_key(&u.record.user_name));
                     }
                 }
                 CacheChange::UserChanged { id, old_name, .. } => {
-                    let new_name = self.cache.user(*id).map(|u| name_key(&u.record.user_name));
-                    if let Some(new_name) = new_name
+                    if let Some(new_name) =
+                        self.cache.user(*id).map(|u| name_key(&u.record.user_name))
                         && new_name != name_key(old_name)
                     {
-                        self.rebind_names(ctx, net, &[name_key(old_name), new_name], now);
+                        names.insert(name_key(old_name));
+                        names.insert(new_name);
                     }
                     let sessions: Vec<SessionId> = self
                         .cache
@@ -238,15 +239,19 @@ impl Cservice {
                         );
                     }
                     // Another user of the same name may hold it now.
-                    self.rebind_names(ctx, net, &[name_key(user_name)], now);
+                    names.insert(name_key(user_name));
                 }
                 _ => {}
             }
         }
+        if !names.is_empty() {
+            let names: Vec<String> = names.into_iter().collect();
+            self.rebind_names(ctx, net, &names, Cservice::now());
+        }
     }
 
     /// The 24-hour `users_lastseen` refresh of `cacheExpireUsers` (cservice.cc 2387-2422) at local time `now` (the
-    /// database's time is [`Cservice::current_time`]). Returns how many users were refreshed.
+    /// database's time is [`Cservice::current_time`]). Returns how many `users_lastseen` rows were refreshed.
     pub(crate) async fn refresh_lastseen(&mut self, ctx: &Ctx, now: i64) -> usize {
         let Some(pool) = self.store.as_ref().map(|s| s.pool().clone()) else {
             return 0;
@@ -262,11 +267,13 @@ impl Cservice {
         }
         let last_seen = i32::try_from(self.current_time(now)).unwrap_or(i32::MAX);
         // cservice.cc 2392-2408: a missing row is made first (users_lastseen's key is user_id, doc/cservice.sql 275);
-        // then setLastSeen (sqlUser.cc 200-218). Both for all the users at once.
+        // then setLastSeen (sqlUser.cc 200-218). Both for all the users at once; a user deleted since the cache last
+        // saw it is left out (its row would fail the foreign key, and with it the whole batch).
         let made = sqlx::query(
             "INSERT INTO users_lastseen (user_id, last_seen, last_updated) \
              SELECT u, date_part('epoch', CURRENT_TIMESTAMP)::int, date_part('epoch', CURRENT_TIMESTAMP)::int \
-             FROM unnest($1::int[]) AS u ON CONFLICT (user_id) DO NOTHING",
+             FROM unnest($1::int[]) AS u WHERE EXISTS (SELECT 1 FROM users WHERE id = u) \
+             ON CONFLICT (user_id) DO NOTHING",
         )
         .bind(&due)
         .execute(&pool)
@@ -284,20 +291,23 @@ impl Cservice {
             }
             Err(e) => Err(e),
         };
-        if let Err(e) = updated {
-            Self::accounts_log(
-                ctx,
-                Level::WARN,
-                &format!("refreshing users_lastseen of {} user(s): {e}", due.len()),
-            );
-            return 0;
-        }
+        let refreshed = match updated {
+            Ok(done) => usize::try_from(done.rows_affected()).unwrap_or(usize::MAX),
+            Err(e) => {
+                Self::accounts_log(
+                    ctx,
+                    Level::WARN,
+                    &format!("refreshing users_lastseen of {} user(s): {e}", due.len()),
+                );
+                return 0;
+            }
+        };
         for id in &due {
             if let Some(u) = self.cache.user_mut(*id) {
                 u.rt.bound_since = now;
             }
         }
-        due.len()
+        refreshed
     }
 }
 

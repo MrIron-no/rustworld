@@ -604,3 +604,40 @@ async fn without_the_trigger_privilege_the_module_loads() {
     assert!(m.cache().user_by_name("later").is_some());
     limited.close().await;
 }
+
+/// While the snapshot shows no network yet (no users, no servers), the relay neither reads nor deletes: the notices
+/// wait for the next relay once the network is there.
+#[tokio::test]
+async fn webnotices_wait_for_the_network() {
+    let Some((mut m, ctx, log, net, db, _l)) = started("sync_webnotices_unsynced").await else {
+        return;
+    };
+    let p = &db.pool;
+    let _ = logged();
+    sqlx::raw_sql("INSERT INTO webnotices (created_ts, contents) VALUES (1, 'early')")
+        .execute(p)
+        .await
+        .unwrap();
+    let empty = Arc::new(State::new());
+    deliver(
+        &mut m,
+        &ctx,
+        &empty,
+        notify_event(r#"{"t":"webnotices","op":"I","k":{"id":1}}"#),
+    )
+    .await;
+    fire_flush(&mut m, &ctx, &empty).await;
+    assert_eq!(sent(&log).await, []);
+    assert!(logged().is_empty(), "no warning about the relay channel");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM webnotices")
+        .fetch_one(p)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "kept");
+    let periodic = m.sync.periodic.unwrap();
+    deliver(&mut m, &ctx, &net, NetEvent::Timer { id: periodic }).await;
+    assert_eq!(
+        sent(&log).await,
+        [Sent::ToChannel("#coder-com".into(), "[X] early".into())]
+    );
+}

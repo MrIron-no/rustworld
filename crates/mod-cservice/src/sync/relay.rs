@@ -6,6 +6,9 @@
 //! notices are deleted all the same, as GNUWorld deletes them. The notices sent are deleted by their ids (GNUWorld
 //! deletes `created_ts <= <the last one's>`, cs:3066, which also takes a notice of that second inserted after its
 //! SELECT, unsent). After each relay a timer is armed for the earliest notice with a later `created_ts`.
+//!
+//! While the snapshot shows no network yet (no users, so no servers), the relay neither reads nor deletes: the
+//! notices wait for the next relay, so they are not lost to a relay channel that only seems to be missing.
 
 use std::time::Duration;
 
@@ -58,6 +61,11 @@ impl Cservice {
         let Some(pool) = self.store.as_ref().map(|s| s.pool().clone()) else {
             return;
         };
+        if net.users.is_empty() {
+            // The network is not synced yet (no users, so no servers either: every user is a server's). The notices
+            // wait, unread and kept, for the next relay: a reconcile, a notify or the due timer.
+            return;
+        }
         match due_webnotices(&pool).await {
             Ok(due) if !due.is_empty() => {
                 for (_, text) in &due {
