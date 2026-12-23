@@ -11,10 +11,11 @@
 //! session is phase 3's). An account name the mesh does not allow (`valid_account`; GNUWorld's names may be longer
 //! than 12) is never a session's account, so such a user is never bound.
 //!
-//! A session that connects with an account after the module's load, within [`LIVE_WINDOW_MS`] of now and, for a P10
-//! user, not while its server is bursting (a live `+r` connect) is logged in as GNUWorld's `OnNick` does (`doCommonAuth`, 4471: the notices, `users_lastseen`,
-//! `user_sec_history`, no account sent); one of a burst or a netsplit heal, or present at load or in a `Resync`, is
-//! bound silently (R3, [`Cservice::is_live_connect`]).
+//! A session the core reports as a live connect ([`ConnectKind::Live`]: a mesh client's connect, or a P10 `NICK`
+//! from a server that is not bursting) with an account is logged in as GNUWorld's `OnNick` does (`doCommonAuth`,
+//! 4471: the notices, `users_lastseen`, `user_sec_history`, no account sent); one of a burst, a netsplit heal or a
+//! correction, or present at load or in a `Resync`, is bound silently: a net heal is not a new login (R3,
+//! [`Cservice::is_live_connect`]).
 //!
 //! # Account flags
 //!
@@ -29,7 +30,7 @@
 //! than a day gets its `users_lastseen` row made if missing and its `last_seen` set to now, and its day starts
 //! again. GNUWorld's idle eviction is gone (D1: everything is cached).
 
-use rustworld_core::Ctx;
+use rustworld_core::{ConnectKind, Ctx};
 use rustworld_mesh::{Action, SessionId, State};
 use tracing::Level;
 
@@ -50,16 +51,6 @@ pub const FLAG_MAP: [(u32, u64); 7] = [
     (user_flags::F_CERT_DISABLE_TOTP, 0x020),
     (user_flags::F_WEB_DISABLE_TOTP, 0x040),
 ];
-
-/// How close to now a connect must be to count as live (R3), milliseconds, either side. A P10 user's own server
-/// says whether it is bursting (`p10.servers[..].bursting`, ircu2's `IsBurst`, cleared by `END_OF_BURST`), which is
-/// checked first; a mesh member's users have no such marker (`ServerLinked` names the member, not its users), so a
-/// heal of the mesh is told by the connect time alone: a heal re-introduces anyone who connected before the split
-/// with its original connect time. A client that just connected reaches the module within about a second (a P10
-/// `NICK` timestamp is in whole seconds, delivery normally sub-second); 10 s leaves room for a busy host and modest
-/// clock skew between members. A connect time further in the future than that (a P10 server's clock far ahead) is
-/// not live either. A skewed or late live connect is only bound silently (no notices), never refused.
-pub const LIVE_WINDOW_MS: u64 = 10_000;
 
 /// How long a user is bound before its `users_lastseen` is refreshed (cservice.cc 2389: 86400).
 pub const LASTSEEN_AFTER: i64 = 86_400;
@@ -159,28 +150,16 @@ impl Cservice {
         }
     }
 
-    /// Whether `session`'s account is a live `+r` connect rather than one of a burst (R3; GNUWorld: neither the uplink
-    /// nor the client's server `isBursting()`, cservice.cc 4467-4473), at local time `now_ms` (unix milliseconds): not
-    /// a P10 user of a server still bursting (ircu3 p10.rs 262-263), connected after the module's load, and within
-    /// [`LIVE_WINDOW_MS`] of now either side. A session of unknown connect time (0) counts as a burst.
-    pub fn is_live_connect(&self, net: &State, session: SessionId, now_ms: u64) -> bool {
-        let bursting = net
-            .p10
-            .users
-            .get(&session)
-            .and_then(|f| net.p10.servers.get(&f.server))
-            .is_some_and(|s| s.bursting);
-        !bursting
-            && net.users.get(&session).is_some_and(|u| {
-                u.connected_ms != 0
-                    && u.connected_ms > self.loaded_ms
-                    && now_ms.saturating_sub(u.connected_ms) <= LIVE_WINDOW_MS
-                    && u.connected_ms <= now_ms.saturating_add(LIVE_WINDOW_MS)
-            })
+    /// Whether a connect of kind `kind` is a live `+r` connect rather than one of a burst (R3; GNUWorld: neither the
+    /// uplink nor the client's server `isBursting()`, cservice.cc 4467-4473): the core's [`ConnectKind`], read from
+    /// the events that introduced the user. A netsplit heal (a `Merge`), a linking server, a P10 burst and a
+    /// correction are bursts: a user they bring back is already logged in.
+    pub fn is_live_connect(kind: ConnectKind) -> bool {
+        kind == ConnectKind::Live
     }
 
-    /// A session connected (`OnNick`, cservice.cc 4446-4473) at local time `now_ms` (unix milliseconds) and database
-    /// time `now_db`: with an
+    /// A session connected (`OnNick`, cservice.cc 4446-4473) with connect kind `kind`, at local time `now_ms` (unix
+    /// milliseconds) and database time `now_db`: with an
     /// account, its flags checked (4457-4463), then bound silently if it is part of a burst, or by `doCommonAuth` (as
     /// a login with the account it has, `LoC`: no account sent) if it is a live connect (R3).
     pub(crate) async fn on_user_connected(
@@ -188,6 +167,7 @@ impl Cservice {
         ctx: &Ctx,
         net: &State,
         session: SessionId,
+        kind: ConnectKind,
         now_ms: u64,
         now_db: i64,
     ) {
@@ -200,8 +180,7 @@ impl Cservice {
             .map(|u| (u.record.id, u.record.flags));
         match user {
             Some((id, flags))
-                if self.is_live_connect(net, session, now_ms)
-                    && self.cache.bound_user(session).is_none() =>
+                if Self::is_live_connect(kind) && self.cache.bound_user(session).is_none() =>
             {
                 self.send_flags_of(ctx, net, session, flags);
                 self.do_common_auth(ctx, net, session, id, now, now_db)

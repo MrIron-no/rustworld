@@ -312,90 +312,81 @@ async fn a_logged_in_client_is_told_as_whom() {
     );
 }
 
-/// R3: a client that connects with an account after the load and within 10 s of now is logged in as `OnNick` does
-/// (its flags checked, then `doCommonAuth` as `LoC`: the notices, no account sent); one of a burst (connect time
-/// unknown), of a netsplit heal (connected after the load but long before now), of a P10 server still bursting
-/// (connected 1 s ago) or with a connect time far ahead of now is bound silently.
+/// R3: the core's connect kind decides (GNUWorld's `isBursting()`, cservice.cc 4467-4473). A live connect (a mesh
+/// client's connect, or a P10 `NICK` from a server not bursting) with an account is logged in as `OnNick` does (its
+/// flags checked, then `doCommonAuth` as `LoC`: the notices, no account sent). A user a mesh heal or a P10 burst brings
+/// back is bound silently: no success notice, no greeting, no relay line, no history row, no multi-login warning.
 #[tokio::test]
-async fn a_live_connect_is_logged_in_and_a_burst_bound() {
+async fn a_live_connect_is_logged_in_and_a_heal_or_burst_bound() {
+    use rustworld_core::ConnectKind::{Burst, Live};
     let mut state = (*network()).clone();
-    // dan connected 2 s before now (live); erin's connect time is unknown; fay connected after the load but an hour
-    // before now, as a user a netsplit heal brings back (GNUWorld: a bursting server, bound silently).
-    let now_ms = u64::try_from(NOW).unwrap() * 1000;
-    for (session, nick, connected) in [
-        (7u128, "dan", now_ms - 2000),
-        (8, "erin", 0),
-        (9, "fay", now_ms - 3_600_000),
-        (10, "gus", now_ms - 1000),
-        (11, "hal", now_ms + 60_000),
-    ] {
+    // dan and erin are mesh users, gus and hal P10 users (their server's state is the core's business).
+    for (session, nick) in [(7u128, "dan"), (8, "erin"), (10, "gus"), (11, "hal")] {
         let mut u = state.users.get(&ALICE).unwrap().clone();
         u.nick = nick.into();
         u.account = Some("alice".into());
-        u.connected_ms = connected;
         state.users.insert(SessionId(session), u);
     }
-    // gus is a P10 user of a server still bursting (ircu3 p10.rs 262-263: ircu2's `IsBurst`), connected 1 s ago.
-    use ircu3_core::p10::{ClientNumeric, ForeignServer, ForeignUser, ServerFlags, ServerNumeric};
-    state.p10.servers.insert(
-        ServerNumeric(5),
-        ForeignServer {
-            name: "irc.p10.example".into(),
-            uplink: ServerNumeric(1),
-            hops: 1,
-            start_ts: 0,
-            link_ts: 0,
-            protocol: 10,
-            bursting: true,
-            flags: ServerFlags::default(),
-            description: String::new(),
-        },
-    );
-    state.p10.users.insert(
-        SessionId(10),
-        ForeignUser {
-            server: ServerNumeric(5),
-            numeric: ClientNumeric(1),
-        },
-    );
+    use ircu3_core::p10::{ClientNumeric, ForeignUser, ServerNumeric};
+    for s in [10u128, 11] {
+        state.p10.users.insert(
+            SessionId(s),
+            ForeignUser {
+                server: ServerNumeric(5),
+                numeric: ClientNumeric(u32::try_from(s).unwrap()),
+            },
+        );
+    }
     let net = Arc::new(state);
-    let setup = passwords("UPDATE users SET maxlogins = 4 WHERE user_name = 'alice';");
-    let Some((mut m, ctx, log, net, _db)) =
+    let setup = passwords(
+        "UPDATE users SET maxlogins = 4 WHERE user_name = 'alice'; \
+         INSERT INTO notices (user_id, message, last_updated) SELECT id, 'kept', 1 FROM users \
+         WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, log, net, db)) =
         module_started_on("login_r3", "", &setup, net, |_: &Action| Outcome::Confirmed).await
     else {
         return;
     };
     let alice = user_id(&m, "alice");
-    m.on_user_connected(&ctx, &net, SessionId(8), now_ms, NOW)
-        .await;
-    assert_eq!(m.cache().bound_user(SessionId(8)), Some(alice));
-    assert!(sent(&log).await.is_empty());
-    m.on_user_connected(&ctx, &net, SessionId(9), now_ms, NOW)
-        .await;
-    assert_eq!(m.cache().bound_user(SessionId(9)), Some(alice));
-    assert!(sent(&log).await.is_empty(), "a heal binds silently");
-    for (s, why) in [
-        (10u128, "a bursting P10 server"),
-        (11, "a connect time far ahead"),
-    ] {
-        m.on_user_connected(&ctx, &net, SessionId(s), now_ms, NOW)
+    let now_ms = u64::try_from(NOW).unwrap() * 1000;
+    let history = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM user_sec_history")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    // A mesh heal, then a P10 burst: bound, nothing sent, nothing written.
+    for (s, why) in [(8u128, "a mesh heal"), (10, "a P10 burst")] {
+        m.on_user_connected(&ctx, &net, SessionId(s), Burst, now_ms, NOW)
             .await;
         assert_eq!(m.cache().bound_user(SessionId(s)), Some(alice), "{why}");
         assert!(sent(&log).await.is_empty(), "{why} binds silently");
+        assert_eq!(history().await, 0, "{why}");
     }
-    m.on_user_connected(&ctx, &net, SessionId(7), now_ms, NOW)
-        .await;
-    assert_eq!(m.cache().bound_user(SessionId(7)), Some(alice));
-    let all = sent(&log).await;
-    assert!(
-        !all.iter().any(|s| matches!(s, Sent::Account(..))),
-        "{all:?}"
-    );
-    assert!(all.contains(&Sent::ToUser(
-        SessionId(7),
-        "AUTHENTICATION SUCCESSFUL as alice".into()
-    )));
-    assert!(all.iter().any(|s| matches!(s, Sent::ToUser(SessionId(8), t) if t.contains("has just authenticated as you"))));
+    // A live mesh connect, then a live P10 NICK: `doCommonAuth`, without an account set.
+    for (s, why) in [(7u128, "a live mesh connect"), (11, "a live P10 NICK")] {
+        m.on_user_connected(&ctx, &net, SessionId(s), Live, now_ms, NOW)
+            .await;
+        assert_eq!(m.cache().bound_user(SessionId(s)), Some(alice), "{why}");
+        let all = sent(&log).await;
+        assert!(
+            !all.iter().any(|x| matches!(x, Sent::Account(..))),
+            "{why}: {all:?}"
+        );
+        assert!(
+            all.contains(&Sent::ToUser(
+                SessionId(s),
+                "AUTHENTICATION SUCCESSFUL as alice".into()
+            )),
+            "{why}: {all:?}"
+        );
+        assert!(
+            all.iter().any(|x| matches!(x, Sent::ToUser(SessionId(8), t) if t.contains("has just authenticated as you"))),
+            "{why}: the sessions already bound are warned"
+        );
+    }
+    assert_eq!(history().await, 2);
 }
 
 /// A globally suspended user (only a live `+r` connect gets past `authenticateUser` with one) is told after the

@@ -276,11 +276,12 @@ ASCII case): every client with an account when X loads and after a network resyn
 account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
 is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
 after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
-name are bound to whoever holds the name now. A client that connects with an account after X has loaded, less
-than 10 s from now by its connect time, and (for a client behind a P10 server) not while its server is still bursting
-(a live connect, not one of a network burst or a netsplit heal, which bring users back with their old connect times)
-is logged in as by LOGIN, without setting the account it already has: its
-other sessions are warned, the notices sent and the rows written. The others are bound silently.
+name are bound to whoever holds the name now. A client the network reports as a new connection (a mesh client's
+connect, or a P10 `NICK` from a server that has finished its burst; the core's connect kind, as GNUWorld's
+`isBursting()`) with an account is logged in as by LOGIN, without setting the account it already has: its
+other sessions are warned, the notices sent and the rows written. The others are bound silently: a user that a
+netsplit heal, a linking server or a P10 burst brings back is already logged in, and gets no notice, no greeting, no
+relay line and no history row.
 
 **Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,
 global suspension 0x004, fraud 0x008, certificate only 0x010, certificate disables TOTP 0x020, web disables TOTP

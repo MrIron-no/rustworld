@@ -128,8 +128,6 @@ pub struct Cservice {
     star_warning: crate::access::StarWarning,
     /// The database time the login delay counts from (R2): the load and every `Ready`.
     login_anchor: i64,
-    /// The local time of the load, unix milliseconds (R3's live connects come after it).
-    loaded_ms: u64,
     /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
     hello_blocks: std::collections::BTreeMap<String, i64>,
 }
@@ -148,7 +146,6 @@ impl Cservice {
             triggers: true,
             star_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
-            loaded_ms: 0,
             hello_blocks: std::collections::BTreeMap::new(),
         }
     }
@@ -198,10 +195,9 @@ impl Cservice {
         Ok(())
     }
 
-    /// What the load does once the cache is up, at local time `now_ms`: the load time (R3), the login delay (R2), the
-    /// TOTP switch warning (R11) and the bindings of the snapshot.
+    /// What the load does once the cache is up, at local time `now_ms`: the login delay (R2), the TOTP switch warning
+    /// (R11) and the bindings of the snapshot.
     pub(crate) fn loaded(&mut self, ctx: &Ctx, now_ms: u64) {
-        self.loaded_ms = now_ms;
         let now = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
         self.start_login_delay(self.current_time(now));
         self.warn_totp_switch(ctx);
@@ -302,11 +298,11 @@ impl Module for Cservice {
                     self.flood.forget(*session);
                     self.on_session_gone(*session);
                 }
-                NetEvent::UserConnected { session, .. } => {
+                NetEvent::UserConnected { session, kind, .. } => {
                     let now_ms = rustworld_util::time::now_unix_ms();
                     let now_db =
                         self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
-                    self.on_user_connected(ctx, &d.snapshot, *session, now_ms, now_db)
+                    self.on_user_connected(ctx, &d.snapshot, *session, *kind, now_ms, now_db)
                         .await;
                 }
                 NetEvent::AccountChange { session, account } => {
