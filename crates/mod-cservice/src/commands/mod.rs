@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod common;
+pub mod force;
 pub mod info;
 pub mod login;
 

@@ -107,6 +107,11 @@ pub(crate) async fn module_started_on(
     Some((m, ctx, log, net, db))
 }
 
+/// A setup that lets Admin (id 1, `*` 1000) pass the IP restriction check from any IPv4 address (an admin without
+/// a row is refused, `IPR_DEFAULT_REJECT`).
+pub(crate) const ADMIN_IPR: &str = "INSERT INTO ip_restrict (user_id, added, added_by, type, value, last_updated, \
+                                    last_used, expiry, description) VALUES (1, 1, 1, 1, '0.0.0.0/0', 1, 0, 0, 'test');";
+
 /// The id of user `name`.
 pub(crate) fn user_id(m: &Cservice, name: &str) -> i32 {
     m.cache().user_by_name(name).unwrap().record.id

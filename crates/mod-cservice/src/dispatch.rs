@@ -15,8 +15,8 @@
 //!    flood) may ignore the client first;
 //! 5. a known command is charged its points; a logged-in client whose user's logins are IP-restricted and that has
 //!    not passed a check is checked now, and refused on failure (845-860, not for LOGIN);
-//! 6. the command is run; when it succeeds and `log_commands` is on, it is logged (`HELP by
-//!    nick!ident@host`, under the sub-target `commands`).
+//! 6. the command is run; when it succeeds, an admin's command gets its `adminlog` row (866-880) and, when
+//!    `log_commands` is on, it is logged (`HELP by nick!ident@host`, under the sub-target `commands`).
 //!
 //! A CTCP (a PRIVMSG starting with `\1`) is GNUWorld's `OnCTCP`: 5 points, then GNUWorld's answers.
 //!
@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{account, info, login};
+use crate::commands::{account, force, info, login};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -226,8 +226,14 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("REGISTER", "<#channel>", 8, 10),
     c("REMOVEALL", "<#channel>", 15, 10),
     c("PURGE", "<#channel> [-noop] <reason>", 8, 10),
-    c("FORCE", "<#channel>", 8, 4),
-    c("UNFORCE", "<#channel>", 8, 4),
+    landed("FORCE", "<#channel>", 8, 4, async_handler!(force::force)),
+    landed(
+        "UNFORCE",
+        "<#channel>",
+        8,
+        4,
+        async_handler!(force::unforce),
+    ),
     c("SERVNOTICE", "<#channel> <text>", 5, 10),
     c("SAY", "<#channel> <text>", 5, 10),
     c("DO", "<#channel> <text>", 5, 10),
@@ -529,9 +535,45 @@ impl Cservice {
             now,
             now_db,
         };
-        if handler(self, ctx, net, &request).await && self.config.log_commands {
+        let bound = self.cache.bound_user(msg.from);
+        if !handler(self, ctx, net, &request).await {
+            return;
+        }
+        self.total_commands = self.total_commands.saturating_add(1);
+        if let Some(user_id) = bound {
+            self.admin_log(ctx, net, user_id, &request).await;
+        }
+        if self.config.log_commands {
             let text = format!("{} by {nick_user_host}", info.name);
             ctx.log_event(Level::INFO, Some(COMMAND_TARGET), &text);
+        }
+    }
+
+    /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), for a client that was logged in as user
+    /// `user_id` before it ran: written when that user's admin level (not for VERIFY) is above 0 after it, except for
+    /// LOGIN, NEWPASS and SUSPENDME. The row: the user, the command, its arguments joined by one space, the database
+    /// time and the client's real `nick!ident@host` (S6: both texts cut to 255 bytes). Independent of `log_commands`.
+    async fn admin_log(&self, ctx: &Ctx, net: &State, user_id: i32, req: &Request<'_>) {
+        let name = req.command.name;
+        if SECURE_ONLY.contains(&name) {
+            return;
+        }
+        let Some(user) = self.cache.user(user_id).map(|u| u.record.clone()) else {
+            return;
+        };
+        if self.admin_access_level(Some(ctx), &user, false, req.now_db) <= 0 {
+            return;
+        }
+        let Some(store) = &self.store else {
+            return;
+        };
+        let args = req.words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
+        let by = crate::commands::common::real_nick_user_host(net, req.from).unwrap_or_default();
+        if let Err(e) =
+            crate::store::logs::insert_adminlog(store.pool(), user.id, name, &args, req.now_db, &by)
+                .await
+        {
+            ctx.log_event(Level::WARN, None, &format!("writing an adminlog row: {e}"));
         }
     }
 

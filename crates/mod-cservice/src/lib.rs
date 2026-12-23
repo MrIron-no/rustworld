@@ -21,7 +21,7 @@
 //!
 //! The expiry timer runs every `expire_interval` (GNUWorld's `scheduleExpireCheck`, cservice.cc 2944-2953); in phase
 //! 1 it lifts the ignores that have ended. The cache timer runs every `cache_interval` (2955-2960): the
-//! `users_lastseen` refresh of users logged in for over a day. The sync's reconcile runs 5 s after the load and every
+//! `users_lastseen` refresh of users logged in for over a day, and every channel's FORCE cleared (phase 4). The sync's reconcile runs 5 s after the load and every
 //! 10 minutes ([`sync`]).
 //!
 //! # Config reload
@@ -131,6 +131,10 @@ pub struct Cservice {
     coder_warning: crate::access::StarWarning,
     /// The database time the login delay counts from (R2): the load and every `Ready`.
     login_anchor: i64,
+    /// The commands run that succeeded since the load (GNUWorld's `totalCommands`, for `STATUS *`).
+    total_commands: u64,
+    /// The local time of the load (for `STATUS *`'s uptime and rate, GNUWorld's uplink start time).
+    loaded_at: i64,
     /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
     hello_blocks: std::collections::BTreeMap<String, i64>,
 }
@@ -151,6 +155,8 @@ impl Cservice {
             coder_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
             hello_blocks: std::collections::BTreeMap::new(),
+            total_commands: 0,
+            loaded_at: 0,
         }
     }
 
@@ -203,19 +209,22 @@ impl Cservice {
     /// (R11) and the bindings of the snapshot.
     pub(crate) fn loaded(&mut self, ctx: &Ctx, now_ms: u64) {
         let now = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
+        self.loaded_at = now;
         self.start_login_delay(self.current_time(now));
         self.warn_totp_switch(ctx);
         self.bind_all(ctx, &ctx.snapshot(), now);
     }
 
-    /// The cache timer: the `users_lastseen` refresh, the timer armed again.
-    async fn on_cache_timer(&mut self, ctx: &Ctx) {
+    /// The cache timer (cservice.cc 2955-2960): the `users_lastseen` refresh (`cacheExpireUsers`), every channel's
+    /// forced levels cleared (`cacheExpireLevels`), the timer armed again.
+    pub(crate) async fn on_cache_timer(&mut self, ctx: &Ctx) {
         let refreshed = self.refresh_lastseen(ctx, Cservice::now()).await;
         ctx.log_event(
             tracing::Level::DEBUG,
             Some(crate::accounts::LOG_TARGET),
             &format!("updated {refreshed} last_seen records for people logged in for >24 hours"),
         );
+        self.clear_forces(ctx);
         if let Err(e) = self.arm_cache(ctx) {
             ctx.log_event(tracing::Level::ERROR, None, &e.to_string());
         }
