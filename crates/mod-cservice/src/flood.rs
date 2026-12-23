@@ -14,8 +14,9 @@
 //! A client is known by the `nick!ident@host` ircu shows ([`rustworld_core::query::displayed_host`]: the hidden host
 //! for a `+x` client with an account), as GNUWorld's `getNickUserHost()`. A client the state lacks has no IP: its
 //! points count for no IP and the IP rule is skipped for it. The IP points of an address no client has been charged
-//! for in `flood_duration` are dropped on the expiry timer: any client of it would start a new window, clearing them,
-//! so nothing changes.
+//! for in `flood_duration` are dropped on the expiry timer (GNUWorld's `ipFloodMap` never shrinks). Almost always
+//! invisible, since a client of that IP would start a new window first; the edge is a client whose window restarted
+//! after a trip without charging the IP, whose friends' IP check then sees fewer points (deviation P15).
 //!
 //! An ignore lasts one hour (`currentTime() + 3600`, 620, 652, 744) and is lifted by the expiry timer
 //! ([`Flood::expire`], `expireSilence` 2236-2263), so it ends up to `expire_interval` later. GNUWorld also sets a

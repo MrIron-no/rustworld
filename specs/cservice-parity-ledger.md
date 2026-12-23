@@ -82,7 +82,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | F25 | src/client.cc 484, libircu/msg_P.cc 295-317 | Only private messages to X are commands | R dispatch.rs `on_message` | dispatch::tests::only_privmsgs_to_x_are_read | same |
 | F26 | networkData (cs:1420) | A client's flood data freed when it leaves | R lib.rs (UserQuit, UserKilled), flood.rs `forget` | tests::a_client_that_quits_is_forgotten | same |
 | F27 | cs:595-650, 744 (`getNickUserHost()`); iClient.h 186-188, 221 | A client named by the host ircu shows (hidden for `+x` with an account) in its ban mask, the ignore matching, SHOWIGNORE, the relay lines and the command log | R dispatch.rs `sender_of`; crates/core/src/query.rs `displayed_host` | dispatch::tests::a_hidden_client_is_known_by_its_hidden_host, dispatch::tests::log_commands_records_each_command_run; core query::tests::the_displayed_host_is_the_hidden_one_with_x_and_an_account | same |
-| F28 | cs:591 (`ipFloodMap` never shrinks) | IP points of an address not charged in `flood_duration` dropped on the expiry timer (any client of it would reset them first) | R flood.rs `prune_ip_points`, lib.rs `on_expire` | flood::tests::stale_ip_points_are_pruned | same (bounded memory, no visible change) |
+| F28 | cs:591 (`ipFloodMap` never shrinks) | IP points of an address not charged in `flood_duration` dropped on the expiry timer (any client of it would reset them first) | R flood.rs `prune_ip_points`, lib.rs `on_expire` | flood::tests::stale_ip_points_are_pruned | deviation P15 |
 | F29 | cs:591, 642, 826 (`theClient->getIP()`) | A sender the state lacks has no IP bucket: the IP rule skipped for it | R flood.rs (`Sender::ip` `None`), dispatch.rs `sender_of` | dispatch::tests::a_sender_missing_from_the_state_has_no_ip_points | new (GNUWorld always has the client) |
 | F30 | cs:2251-2254 | The expiry clears the flag of the ignore's own client only; a second client on the mask stays ignored | R flood.rs `expire` | flood::tests::a_second_client_on_the_same_mask_stays_ignored | same (P13, to ask) |
 | F31 | - | An expiry timer the host refuses fails the load | R lib.rs `arm_expire` | tests::a_refused_expiry_timer_is_an_error | new |
@@ -120,7 +120,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 - An ignore lasts `currentTime() + 3600` (cs:620, 652, 744), lifted by the expiry timer; `flood_duration` is the flood
   window only.
 
-Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 41 (C2, C3, C8, T2-T7, T9, T13, F1, F4-F9,
-F11-F15, F17, F19, F20, F23-F28, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 12 (C1,
-C4-C7, C10, C11, T14, F3, F18, F21, H9; C10 and C11 complete in later phases), fixed 1 (T8), gone 3 (T11, F2, H4),
+Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 40 (C2, C3, C8, T2-T7, T9, T13, F1, F4-F9,
+F11-F15, F17, F19, F20, F23-F27, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 13 (C1,
+C4-C7, C10, C11, T14, F3, F18, F21, F28, H9; C10 and C11 complete in later phases), fixed 1 (T8), gone 3 (T11, F2, H4),
 later 5 (T10, F10, F16, F22, H6). Untested: none.
