@@ -132,7 +132,7 @@ the text.
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); `=nick` logs in as the user that nick is logged in as |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password and no notice to the other sessions, as GNUWorld |
-| `SUSPENDME <password>` | With the right password and at least one other session logged in to the account, suspends the account globally (its sessions stay logged in, their account flags show the suspension); every refusal is `Self-suspension failed.` |
+| `SUSPENDME <password>` | With the right password and at least one other session logged in to the account, suspends the account globally (its sessions stay logged in, their account flags show the suspension); every refusal is `Self-suspension failed.`; a wrong password counts as a failed login |
 | `HELLO <user> <email> <email>` | With `allow_hello` only: a new account (2 to 12 letters and digits, an e-mail address not in use) with a generated password, told in a notice; one account per IP address (an IPv6 one by its /64) per `hello_block_period`, kept in memory |
 
 LOGIN, NEWPASS and SUSPENDME sent to plain `X` (not `X@<server>`) are answered
@@ -388,7 +388,7 @@ stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail 
 pass kept per user. Kept as GNUWorld, to ask: SUSPENDME's single text and
 two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
 failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; NEWPASS
-without the old password; SUSPENDME's uncounted password check; the unthrottled IPR relay line; the check digit over the token too.
+without the old password; the unthrottled IPR relay line; the check digit over the token too.
 
 Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the coder-role
 answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory lines, the
@@ -406,3 +406,5 @@ keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
 - R37: a wrong password is told only `(Invalid Password)` (and counted as one) where GNUWorld would name a global
   suspension, CERTONLY, a missing TOTP token or a failed IP restriction check (with its relay line); the right
   password still gets the reason.
+- R36: a wrong password to SUSPENDME counts as a failed login of the account, and the failed-login alert follows,
+  as for LOGIN.

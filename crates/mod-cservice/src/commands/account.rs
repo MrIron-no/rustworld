@@ -188,10 +188,19 @@ pub async fn suspendme(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
         return false;
     };
     let sessions = m.cache.user(user.id).map_or(0, |u| u.rt.sessions.len());
-    if !password_matches(&user.password, &req.words[1..].join(" "))
-        || sessions <= 1
-        || user.has(user_flags::F_GLOBAL_SUSPEND)
-    {
+    let typed = req.words[1..].join(" ");
+    if !password_matches(&user.password, &typed) {
+        // R36 (user decision 2026-12-24): a wrong password counts as a failed login of the user, with LOGIN's alert
+        // (processAuthentication, cservice.cc 7266-7307, 7395); GNUWorld counts nothing (SUSPENDMECommand.cc 51-55).
+        let mask = Cservice::mask_of(net, req.from, true).unwrap_or_default();
+        m.wrong_password_alert(ctx, net, &user, &typed, &mask, req.now);
+        if let Some(u) = m.cache.user_mut(user.id) {
+            u.rt.failed_logins = u.rt.failed_logins.wrapping_add(1);
+        }
+        m.notice(ctx, req.from, SUSPENDME_FAILED);
+        return false;
+    }
+    if sessions <= 1 || user.has(user_flags::F_GLOBAL_SUSPEND) {
         m.notice(ctx, req.from, SUSPENDME_FAILED);
         return false;
     }

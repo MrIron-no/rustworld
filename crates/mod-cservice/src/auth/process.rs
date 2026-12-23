@@ -123,24 +123,10 @@ impl Cservice {
             now_db,
         );
         let max_failed = unsigned(self.texts().variable_int("FAILED_LOGINS"));
-        let mut rate = i64::from(unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")));
+        let rate = i64::from(unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")));
         match (auth.result, &user) {
             (AuthResult::InvalidPass, Some(user)) => {
-                if rate == 0 {
-                    rate = 900;
-                }
-                if self.alert_due(user.id, max_failed, rate, now) {
-                    let failed = self.cache.user(user.id).map_or(0, |u| u.rt.failed_logins);
-                    let checksum = failed_login_checksum(&user.password, &req.password);
-                    self.log_priv_admin_message(
-                        ctx,
-                        net,
-                        &format!(
-                            "{failed} failed logins for {} (last attempt by {client_mask}, checksum {checksum}).",
-                            user.user_name
-                        ),
-                    );
-                }
+                self.wrong_password_alert(ctx, net, user, &req.password, &client_mask, now);
             }
             (AuthResult::FailedIpr, Some(user)) => {
                 self.log_admin_message(
@@ -197,6 +183,37 @@ impl Cservice {
             self.notice(ctx, session, &text);
         }
         Processed::Failed(text)
+    }
+
+    /// The failed-login alert of a wrong password (cservice.cc 7266-7307): to `priv_relay_channel` when user `user`'s
+    /// count (before this failure) is above `FAILED_LOGINS` and the last alert is older than `FAILED_LOGINS_RATE`
+    /// seconds (900 when 0), with the check digit of `typed`; `client_mask` is the client's real mask.
+    pub(crate) fn wrong_password_alert(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        user: &crate::cache::records::User,
+        typed: &str,
+        client_mask: &str,
+        now: i64,
+    ) {
+        let max_failed = unsigned(self.texts().variable_int("FAILED_LOGINS"));
+        let mut rate = i64::from(unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")));
+        if rate == 0 {
+            rate = 900;
+        }
+        if self.alert_due(user.id, max_failed, rate, now) {
+            let failed = self.cache.user(user.id).map_or(0, |u| u.rt.failed_logins);
+            let checksum = failed_login_checksum(&user.password, typed);
+            self.log_priv_admin_message(
+                ctx,
+                net,
+                &format!(
+                    "{failed} failed logins for {} (last attempt by {client_mask}, checksum {checksum}).",
+                    user.user_name
+                ),
+            );
+        }
     }
 
     /// Whether the failed-login alert of user `user_id` is due (cservice.cc 7274-7276, 7335-7336): its count is above

@@ -521,3 +521,58 @@ fn secrets_stay_out_of_debug_output() {
         );
     }
 }
+
+/// R36 (user decision 2026-12-24): a wrong password to SUSPENDME counts as a failed login of the user, and LOGIN's
+/// alert (cservice.cc 7266-7307) follows that count: with 50 failures counted, the first wrong password makes 51
+/// without an alert (the count is compared before the failure), the second alerts. The text stays
+/// `Self-suspension failed.`; a refusal for another reason counts nothing.
+#[tokio::test]
+async fn suspendme_counts_wrong_passwords() {
+    let Some((mut m, ctx, log, _net, _db)) = module_started_on(
+        "suspendme_counts",
+        "",
+        &passwords(""),
+        two_sessions(),
+        |_: &Action| Outcome::Confirmed,
+    )
+    .await
+    else {
+        return;
+    };
+    let net = two_sessions();
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(ALICE, alice, 1));
+    say(&mut m, &ctx, &net, ALICE, "SUSPENDME alicepass").await;
+    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
+    assert_eq!(
+        m.cache().user(alice).unwrap().rt.failed_logins,
+        0,
+        "one session: not counted"
+    );
+    assert!(m.cache.bind(BOB, alice, 1));
+    m.cache.user_mut(alice).unwrap().rt.failed_logins = 50;
+    say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong one").await;
+    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 51);
+    say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong two").await;
+    let stored = m.cache().user(alice).unwrap().record.password.clone();
+    let checksum = crate::auth::crypto::failed_login_checksum(&stored, "wrong two");
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToChannel(
+                "#coder-com".into(),
+                format!(
+                    "[X] 51 failed logins for alice (last attempt by alice!~al@host.example, checksum {checksum})."
+                )
+            ),
+            Sent::ToUser(ALICE, SUSPENDME_FAILED.into()),
+        ]
+    );
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 52);
+    assert_eq!(
+        m.flood().auth(ALICE).failed_logins,
+        0,
+        "the client's count is LOGIN's alone"
+    );
+}
