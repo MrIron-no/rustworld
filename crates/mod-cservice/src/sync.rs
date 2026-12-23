@@ -1,5 +1,5 @@
 //! Keeping the cache current (spec decision 3): the notify triggers ([`crate::store::notify`]), LISTEN, a batched
-//! reload of the notified rows, and a full reconcile; and the web relay of `webnotices` ([`relay`]).
+//! reload of the notified rows, and a full reconcile; and the web relay of `webnotices` (`sync/relay.rs`).
 //!
 //! # Start
 //!

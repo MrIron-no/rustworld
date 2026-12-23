@@ -155,12 +155,16 @@ forced access and the like) survive a reload of their row.
 Changes reach the cache in two ways:
 
 - **NOTIFY**: each insert, update and delete of a cached table notifies the channel `rustworld_cservice` with the
-  table and the row's key ([The notify triggers](#the-notify-triggers)); X reloads that row and applies it. A channel
+  table and the row's key ([The notify triggers](#the-notify-triggers)). X gathers the notified keys for 200 ms, then
+  reloads them with one query per table and applies them; more than 200 keys at once (a large web batch) run the
+  reconcile instead. A channel
   newly registered comes with its levels and bans; a purge (`registered_ts` set to 0) or a deleted channel takes its
   levels and bans out; a deleted user takes its levels out and is no longer bound to anyone's session.
 - **The reconcile**: every cached table read again in full and compared with the cache, so a deletion or a lost
-  notification (sent while the listener was reconnecting, or dropped by a full inbox) is found. It runs 5 s after the
-  load, every 10 minutes, within a second of the core's listener reconnecting, and after a network resync.
+  notification (sent while the listener was reconnecting, or dropped by a full inbox) is found. It runs 5 s and 35 s
+  after the load (the core's LISTEN has no acknowledgement: a change between the load and the moment the listener
+  really listens has no notification, and these two cover that window), every 10 minutes, within a second of the
+  core's listener reconnecting, and after a network resync.
 
 GNUWorld polled `users`, `channels` and `levels` by `last_updated` every 180 s and never saw a deletion, a purge or a
 web ban; X sees all of them. What a web change does on the network (joining a newly registered channel, parting a
@@ -168,10 +172,12 @@ purged one, the auto-topic, logging out a deleted user) lands with the phases th
 
 ### Web notices
 
-On each `webnotices` insert, and at each reconcile, every notice whose `created_ts` has come by the database's clock
-is sent to `relay_channel` as `[X] <contents>`, oldest first, and the sent rows are deleted (GNUWorld's web relay). A
-notice with a later `created_ts` waits for the reconcile after it falls due. At load the notices older than 10 minutes
-are deleted unsent, as GNUWorld does when it attaches.
+On each `webnotices` insert (with the 200 ms reload), at each reconcile, and when a notice dated in the future falls
+due (a timer is armed for the earliest), every notice whose `created_ts` has come by the database's clock is sent to
+`relay_channel` as `[X] <contents>`, oldest first, and the rows sent are deleted by id (GNUWorld's web relay). When
+`relay_channel` is not on the network, X warns and deletes them all the same, as GNUWorld does. At load the notices
+older than 10 minutes are deleted unsent, as GNUWorld does when it attaches; nothing is relayed at the load itself:
+the first relay is the reconcile's 5 s later.
 
 ## The notify triggers
 
@@ -183,14 +189,20 @@ At load X installs, in one transaction:
   `noreg`, `whitelist`, `glines`, `pending` and `supporters` (after each insert, update and delete) and on
   `webnotices` (after each insert).
 
-A notification carries keys only, never row data: `{"t":"levels","op":"U","k":{"channel_id":5,"user_id":7}}`. The
+The `pending` and `supporters` triggers are installed now and read from phase 12 (the judge). A notification carries
+keys only, never row data: `{"t":"levels","op":"U","k":{"channel_id":5,"user_id":7}}`. The
 function never fails the writer's transaction: a notification PostgreSQL refuses is dropped (the reconcile finds the
 change). GNUWorld's own triggers and their unused channels (`t_update_*`, `users_u` and the like) are left as they are.
-The install is skipped when the version is current and every trigger is there; it is safe to run as often as X loads.
+The install waits at most 5 s for a lock, creates a trigger only on a table that has none, and touches an existing
+trigger only on a version bump (or when it is disabled), with `CREATE OR REPLACE TRIGGER` (PostgreSQL 14 or later;
+`DROP` and `CREATE` before 14). When the version is current and every trigger is there and enabled, nothing is done;
+it is safe to run as often as X loads.
 
-The database user needs `CREATE` on the database (for the schema) and `TRIGGER` on GNUWorld's tables (or their
-ownership). **Without them X still loads**: it logs one error naming the missing privilege and syncs by the 10-minute
-reconcile alone. A DBA can install the same objects with
+The database user needs `CREATE` on the database (for the schema) and `TRIGGER` on GNUWorld's tables to install, and
+the **ownership of the tables to reinstall on a version bump**. **Without them X still loads**: it logs one error
+naming the missing privilege and syncs by the 10-minute reconcile alone. The same happens when the install cannot have
+a lock within 5 s (a long transaction on a table) or deadlocks: X logs the error and runs on the reconcile until its
+next load. A DBA can install the same objects with
 [`docs/mod/cservice-triggers.sql`](cservice-triggers.sql) as the tables' owner, then grant X's user `USAGE` on schema
 `rustworld_cservice` and `SELECT` on `rustworld_cservice.meta`. [`docs/mod/cservice-uninstall.sql`](cservice-uninstall.sql)
 removes the triggers and the schema, leaving GNUWorld's tables as they were (do it with X stopped, or X installs them
@@ -200,15 +212,18 @@ again at its next load).
 
 A network client logged in to an account is **bound** to the user whose `user_name` is the account's name (without
 ASCII case): every client with an account when X loads and after a network resync, a client that connects with an
-account, and one whose account is set later. A client is unbound when it quits or is killed, and when its user's row
-is deleted. Binding is all phase 2 does: the login side (notices, `user_sec_history`, ban checks) is phase 3's.
+account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
+is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
+after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
+name are bound to whoever holds the name now. Binding is all phase 2 does: the login side (notices, `user_sec_history`, ban checks) is phase 3's.
 
 **Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,
 global suspension 0x004, fraud 0x008, certificate only 0x010, certificate disables TOTP 0x020, web disables TOTP
 0x040) and, when the result differs from what the client shows, sets the client's account flags (an `account.set`
-with the account name, the user's id and the flags). It does so when a client is bound and, for every client bound to
+with the account name, the client's own account id and the flags, as GNUWorld's `AC`). It does so when a client is bound and, for every client bound to
 a user, when that user's row changes (a web change of `users.flags` reaches every logged-in client of the account
-within a second).
+within a second). X compares with the flags the network state shows, which changes only once the network has applied
+the update, so two changes in quick succession (or a resync just after one) can send the same flags twice: harmless.
 
 **`users_lastseen`**: every `cache_interval`, a user bound for more than a day gets its `users_lastseen` row (made
 when it is missing) set to now, as GNUWorld's cache timer does, so an account in constant use does not expire.
@@ -248,6 +263,7 @@ every config key has a default; `chanfix_servername` unset by default.
 
 Phase 2's are listed in the deviations file's phase 2 section: deletions, purges and web bans are now seen; the
 runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` rows (cservice-api's soft
-removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers and the privilege they need; web
-notices relayed on insert rather than every 10 s; the fingerprints always reloaded; `cache_interval` with a narrower
-meaning; account flags also sent when an account is set after connecting.
+removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers and the privilege they need;
+notifications reloaded in 200 ms batches; web notices relayed on insert rather than every 10 s, deleted by id; the
+fingerprints always reloaded; `cache_interval` with a narrower meaning; account flags also sent when an account is set
+after connecting; clients bound at load and resync, and bound again when their user appears or is renamed.

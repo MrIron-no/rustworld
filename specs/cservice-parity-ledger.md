@@ -170,6 +170,7 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 | K14 | sqlUser.cc 136-137; sqlChannel.h 440-530; sqlLevel.h 131-146 | Runtime fields kept across reloads | R cache/mod.rs `UserEntry`, `ChannelEntry`, `LevelEntry` | cache::tests::runtime_fields_survive_a_reload | fixed (Q1) |
 | K15 | - | The reconcile: every loaded row applied, every held key the load lacks removed | R cache/mod.rs `reconcile` | cache::tests::the_reconcile_finds_deletions_and_changes | new (D2) |
 | K16 | sqlChannel.h 440-530 | The channel's flood counters per mask (`chanFloodMap`) | - | - | later (phase 9) |
+| K17 | - | Each batch of changes carries its origin (the initial load, a notify reload, a reconcile), so later phases can tell the load's `…Added` changes apart | R cache/change.rs `Origin`, sync.rs `on_changes` | sync::tests::the_start_loads_the_cache | new |
 
 ### The notify triggers (task 3)
 
@@ -181,12 +182,15 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 | N4 | - | Installed at load in one transaction, serialised by an advisory lock; skipped when the version is current and every trigger is there | R store/notify.rs `install` | store::notify::tests::the_install_is_idempotent | new |
 | N5 | - | Without the privilege: `NoPrivilege` naming it; the module loads, logs one error and syncs by the reconcile | R store/notify.rs `install`, sync.rs `start` | store::notify::tests::without_the_privilege_the_install_names_it, sync::tests::without_the_trigger_privilege_the_module_loads | deviation (Q3) |
 | N6 | - | `docs/mod/cservice-triggers.sql` and `cservice-uninstall.sql`, generated from the install; the uninstall leaves GNUWorld's tables as they were | R store/notify.rs `install_script`, `uninstall_script` | store::notify::tests::the_scripts_agree_with_the_install | new |
+| N7 | - | The install waits at most 5 s for a lock (`lock_timeout`); a timeout or deadlock is `Locked`: one error, the reconcile alone | R store/notify.rs `install_waiting`, sync.rs `start` | store::notify::tests::a_competing_lock_makes_the_install_give_up | deviation (Q3) |
+| N8 | - | A trigger created only where none is; replaced (`CREATE OR REPLACE TRIGGER`, PostgreSQL 14; `DROP` and `CREATE` before) only on a version bump or when disabled (`tgenabled`) | R store/notify.rs `steps`, `survey` | store::notify::tests::an_older_or_disabled_install_is_brought_up_to_date | new |
+| N9 | - | The function runs with `search_path = pg_catalog, pg_temp` | R store/notify.rs `FUNCTION` | store::notify::tests::an_older_or_disabled_install_is_brought_up_to_date | new |
 
 ### Sync, reconcile and web notices (task 4)
 
 | # | GNUWorld | Behaviour | RustWorld | Test | Status |
 |---|---|---|---|---|---|
-| Y1 | cs:2622-2916 | Changes by other writers: polled by `last_updated` every 180 s; here each notified row reloaded by its key | R sync.rs `on_notify`, `reload`; cache/load.rs `load_row` | sync::tests::web_writes_reach_the_cache | deviation (D2) |
+| Y1 | cs:2622-2916 | Changes by other writers: polled by `last_updated` every 180 s; here the notified keys gathered for 200 ms and reloaded with one SELECT per table (`= ANY`), over 200 keys by the reconcile | R sync.rs `on_notify`, `flush`, `reload`; cache/load.rs `load_keys` | sync::tests::web_writes_reach_the_cache, sync::tests::notifications_are_reloaded_in_batches | deviation (D2, Q16) |
 | Y2 | cs:2683-2712, 2724-2731 | A newly registered channel: its levels loaded (GNUWorld: only with a pending manager, through `sqlRegisterChannel`) | R sync.rs `reload`, cache/load.rs `load_channel_rows` | sync::tests::web_writes_reach_the_cache | deviation (Q13); the network side later (phases 5, 10) |
 | Y3 | cs:2678 | `doAutoTopic` on a channel update | `ChannelChanged` reported | cache::tests::each_change_is_reported | later (phase 5) |
 | Y4 | cs:2916 | `updateBans` empty | Web bans seen | sync::tests::web_writes_reach_the_cache | deviation (Q5) |
@@ -194,10 +198,13 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 | Y6 | - | The reconcile: 5 s after the load, every 10 minutes, within 1 s of a reconnect (debounced), after a `Resync` | R sync.rs `on_sync_timer`, `on_notify`, lib.rs `handle` | sync::tests::the_reconcile_finds_missed_changes, sync::tests::a_reconnect_schedules_one_reconcile | new (D2) |
 | Y7 | - | A malformed payload logged at warn and ignored | R sync.rs `parse` | sync::tests::a_malformed_payload_is_ignored | new |
 | Y8 | cs:2665, 2796, 2877 | The database's time offset measured again (at every reconcile) | R store/mod.rs `remeasure_offset` | sync::tests::the_reconcile_remeasures_the_offset | same |
-| Y9 | cs:3039-3074 | The web relay: due notices oldest first, `[X] <contents>` to the relay channel, then `DELETE … created_ts <= <last>` | R sync.rs `relay_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; on insert and at the reconcile: deviation (Q7) |
-| Y10 | cs:137-148 | At attach, notices older than 10 minutes deleted unsent | R sync.rs `clear_old_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; a failure keeps the relay going: deviation (Q12) |
+| Y9 | cs:3039-3074 | The web relay: due notices oldest first, `[X] <contents>` to the relay channel, then deleted; on a `webnotices` notification, at each reconcile and by a timer for the earliest notice not yet due; none at the start (the first is the 5 s reconcile's, as GNUWorld's first comes one interval after the attach, 135-148) | R sync/relay.rs `relay_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; the timing deviation (Q7, agreed) |
+| Y10 | cs:137-148 | At attach, notices older than 10 minutes deleted unsent | R sync/relay.rs `clear_old_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; a failure keeps the relay going: deviation (Q12) |
 | Y11 | cs:2622-2632 | `processDBUpdates` also runs `UpdatePendingOpLists` and `checkTrafficPass` | `update_interval` not armed in phase 2 | - | later (phase 12; C10) |
 | Y12 | - | `pending` and `supporters` notifications | Parsed, not read | sync::tests::a_malformed_payload_is_ignored (`Notice::Later`) | later (phase 12) |
+| Y13 | cs:3175-3178, 3064-3069 | Without the relay channel: a warning per notice, the notices deleted all the same | R sync/relay.rs, dispatch.rs `log_admin_message` | sync::tests::webnotices_without_the_relay_channel_are_deleted | deviation (Q17, as GNUWorld, to ask) |
+| Y14 | cs:3066 | The relayed notices deleted by `created_ts <= <last>` (a same-second insert lost) | Deleted by the ids read | sync::tests::webnotices_are_relayed_and_deleted | fixed (Q18) |
+| Y15 | - | Reconciles 5 s and 35 s after the load, for the window before the core's LISTEN is in force | R sync.rs `on_sync_timer` | sync::tests::the_reconcile_finds_missed_changes | new |
 
 ### Accounts and flags (task 5)
 
@@ -205,18 +212,19 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 |---|---|---|---|---|---|
 | A1 | cs:4446-4466 | A client connecting with an account (`OnNick`, `+r`) bound to the user of that name, its flags sent | R accounts.rs `on_user_connected`, `bind_session` | accounts::tests::connect_and_account_change_bind | same |
 | A2 | cs:4467-4471 | A live `+r` connect runs `doCommonAuth` (the login side) | Binding only | - | later (phase 3) |
-| A3 | cs:4446-4470 (the burst) | Every client with an account bound at load and after a `Resync`, their flags checked | R accounts.rs `bind_all` | accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different, accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | same |
-| A4 | cs:4393-4408 | An account set later (`OnAccount`): bound | R accounts.rs `on_account_change` | accounts::tests::connect_and_account_change_bind | same; its flags sent: deviation (Q9) |
+| A3 | cs:4390-4392, 4446-4470 | GNUWorld binds the clients of a net burst (`OnNick`), never those present when it attached; RustWorld binds every client with an account at load and after a `Resync`, their flags checked | R accounts.rs `bind_all` | accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different, accounts::tests::a_resync_moves_a_binding | deviation (Q21) |
+| A4 | cs:4393-4408 | An account set later (`OnAccount`): bound; to a name without a user, GNUWorld keeps the old binding, RustWorld unbinds | R accounts.rs `on_account_change` | accounts::tests::connect_and_account_change_bind, accounts::tests::sessions_follow_their_users_rows | same; its flags sent: deviation (Q9); the unbinding: deviation (Q20) |
 | A5 | cs:4419-4439 | Unbound on quit and kill (`F_LOGGEDIN`, deprecated, not kept) | R accounts.rs `on_session_gone` | accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | same |
 | A6 | - | Unbound when the user row is removed | R cache/mod.rs `remove_user` | accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | deviation (Q4) |
-| A7 | cs:9082-9125; cservice.h 391-398; iClient.h 104-110 | `flagMap`; sent only when the client's flags differ | R accounts.rs `account_flags`, `send_account_flags` | accounts::tests::account_flags_map_as_gnuworld, accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different | same; the id sent: deviation (Q15) |
+| A7 | cs:9082-9125; cservice.h 391-398; iClient.h 104-110; src/server.cc 3073-3081 | `flagMap`; sent only when the client's flags differ, with the client's own account id | R accounts.rs `account_flags`, `send_account_flags` | accounts::tests::account_flags_map_as_gnuworld, accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different, accounts::tests::a_web_flag_change_reaches_every_bound_session | same |
 | A8 | cs:2884-2887 | A changed user's flags sent to every client bound to it | R accounts.rs `account_changes` | accounts::tests::a_web_flag_change_reaches_every_bound_session | same |
-| A9 | cs:2387-2422; sqlUser.cc 200-218 | Users bound for over a day: `users_lastseen` made if missing, `last_seen` set to now | R accounts.rs `refresh_lastseen`, lib.rs `on_cache_timer` | accounts::tests::the_lastseen_refresh_makes_and_updates_rows | same; the day's start: deviation (Q10) |
+| A9 | cs:2387-2422; sqlUser.cc 200-218 | Users bound for over a day: `users_lastseen` made if missing, `last_seen` set to now (one INSERT and one UPDATE for all of them) | R accounts.rs `refresh_lastseen`, lib.rs `on_cache_timer` | accounts::tests::the_lastseen_refresh_makes_and_updates_rows | same; the day's start: deviation (Q10) |
 | A10 | cs:2428-2436 | Idle users evicted from the cache | - | - | gone (D1) |
 | A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | - | - | later (phases 4, 5; Q8) |
 | A12 | example.conf 129; cs:2955-2960 | `cache_interval` kept (3600): the refresh's timer | R config.rs | config::tests::defaults_are_gnuworlds_example, config::tests::the_example_file_is_the_defaults | deviation (Q8) |
 | A13 | - | Scope `account.set` with its note; the grant block | R lib.rs `SCOPE_NOTES` | tests::the_manifest_declares_the_pseudo_user; rustworld grant.rs the_docs_quote_the_commands_output | new |
 | A14 | util irc.rs 47-53 | A name the mesh does not allow as an account is never a session's account, so never bound | (nothing needed) | - | same (nothing to test) |
+| A15 | cs:2879-2882, 4393-4473 | A user that appears, is renamed or goes: the sessions of its names bound again (GNUWorld: bound only at `OnNick`/`OnAccount`; a renamed user never found by `updateUsers`) | R accounts.rs `account_changes`, `rebind_names` | accounts::tests::sessions_follow_their_users_rows | deviation (Q19, Q20) |
 
 ### Notes
 
@@ -227,8 +235,4 @@ A12), T10 (the offset is measured again at every reconcile: now same).
 - In GNUWorld's schema a user cannot be deleted while it has levels (`levels_users_id_ref`); its fingerprints go by
   `ON DELETE CASCADE`, and the cascade fires the fingerprints' trigger.
 
-Status tally (R1-R15, K1-K16, N1-N6, Y1-Y12, A1-A14; 63 rows): same 28 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2,
-K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A3, A4, A5, A7, A8, A9, A14; Y9, Y10, A4, A7 and A9 with a deviation in part),
-new 11 (R14, K8, K11, K15, N2, N3, N4, N6, Y6, Y7, A13), deviation 13 (R9, R11, R13, K3, K9, K12, K13, N5, Y1, Y2, Y4,
-A6, A12), fixed 4 (R2, R5, K14, Y5), later 6 (K16, Y3, Y11, Y12, A2, A11), gone 1 (A10). Untested: the later and gone
-rows K16, Y11, A2, A10, A11 (nothing ported) and A14 (nothing to test).
+Status tally (R1-R15, K1-K17, N1-N9, Y1-Y15, A1-A15; 71 rows): same 27 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2, K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A4, A5, A7, A8, A9, A14), new 15 (R14, K8, K11, K15, K17, N2, N3, N4, N6, N8, N9, Y6, Y7, Y15, A13), deviation 17 (R9, R11, R13, K3, K9, K12, K13, N5, N7, Y1, Y2, Y4, Y13, A3, A6, A12, A15), fixed 5 (R2, R5, K14, Y5, Y14), later 6 (K16, Y3, Y11, Y12, A2, A11), gone 1 (A10). Untested: K16, Y11, A2, A10, A11, A14 (nothing ported, or nothing to test).
