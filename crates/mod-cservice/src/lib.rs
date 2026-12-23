@@ -8,7 +8,13 @@
 //!
 //! The database is GNUWorld's own cservice database, through the `[core.database]` pool of the module's file; the
 //! module refuses to load without it. GNUWorld's schema is used unchanged: the module never creates or alters its
-//! tables, and refuses to load when one it reads, or a column of it, is missing.
+//! tables, and refuses to load when one it reads, or a column of it, is missing. Times are the database server's, as
+//! GNUWorld's `currentTime()`: the local clock plus the offset measured at load.
+//!
+//! # Timers
+//!
+//! The expiry timer runs every `expire_interval` (GNUWorld's `scheduleExpireCheck`, cservice.cc 2944-2953); in phase
+//! 1 it lifts the ignores that have ended.
 //!
 //! # Config reload
 //!
@@ -17,22 +23,41 @@
 
 #![warn(missing_docs)]
 
+pub mod commands;
 pub mod config;
+pub mod dispatch;
+pub mod flood;
 pub mod store;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod testkit;
 
-use rustworld_core::{BoxFuture, Ctx, Delivery, Manifest, Module, ModuleError, Scope};
+use std::time::Duration;
+
+use rustworld_core::{
+    BoxFuture, Ctx, Delivery, EventKind, Manifest, Module, ModuleError, NetEvent, Scope,
+    Subscription,
+};
 
 pub use crate::config::Config;
-use crate::store::Store;
+use crate::flood::Flood;
+use crate::store::{Store, Texts};
 
 /// Factory kind of this module.
 pub const KIND: &str = "cservice";
+
+/// The texts of a module without a database (never used once `init` has run).
+static NO_TEXTS: Texts = Texts::empty();
 
 /// The cservice module.
 pub struct Cservice {
     config: Config,
     /// GNUWorld's database and what is held of it; set by `init`.
     store: Option<Store>,
+    /// The flood state and the ignores.
+    flood: Flood,
+    /// The expiry timer, once armed.
+    expire_timer: Option<u64>,
 }
 
 impl Cservice {
@@ -41,6 +66,37 @@ impl Cservice {
         Cservice {
             config,
             store: None,
+            flood: Flood::default(),
+            expire_timer: None,
+        }
+    }
+
+    /// The texts from the database.
+    pub fn texts(&self) -> &Texts {
+        self.store.as_ref().map_or(&NO_TEXTS, Store::texts)
+    }
+
+    /// The flood state and the ignores.
+    pub fn flood(&self) -> &Flood {
+        &self.flood
+    }
+
+    /// The local time, unix seconds.
+    fn now() -> i64 {
+        i64::try_from(rustworld_util::time::now_unix_ms() / 1000).unwrap_or(i64::MAX)
+    }
+
+    /// GNUWorld's `currentTime()` (cservice.cc 5937-5940) at local time `now`: the database server's time.
+    pub fn current_time(&self, now: i64) -> i64 {
+        now.saturating_add(self.store.as_ref().map_or(0, Store::db_offset))
+    }
+
+    /// Arms the expiry timer.
+    fn arm_expire(&mut self, ctx: &Ctx) {
+        let every = self.config.expire_interval.max(Duration::from_secs(1));
+        match ctx.set_timer(every) {
+            Ok(id) => self.expire_timer = Some(id),
+            Err(e) => tracing::warn!(error = %e, "cservice expiry timer not armed"),
         }
     }
 }
@@ -73,7 +129,13 @@ impl Module for Cservice {
     fn manifest(&self) -> Manifest {
         Manifest {
             presence: self.config.presence(),
-            scopes: [Scope::Pseudo].into_iter().collect(),
+            subscription: Subscription::kinds([
+                EventKind::Message,
+                EventKind::UserQuit,
+                EventKind::UserKilled,
+                EventKind::Timer,
+            ]),
+            scopes: [Scope::Pseudo, Scope::ServerNotice].into_iter().collect(),
             ..Manifest::default()
         }
     }
@@ -92,19 +154,39 @@ impl Module for Cservice {
                 languages,
                 translations,
                 help,
+                db_offset = store.db_offset(),
                 "cservice database ready"
             );
             self.store = Some(store);
+            self.arm_expire(ctx);
             Ok(())
         })
     }
 
     fn handle<'a>(
         &'a mut self,
-        _ctx: &'a Ctx,
-        _d: Delivery,
+        ctx: &'a Ctx,
+        d: Delivery,
     ) -> BoxFuture<'a, Result<(), ModuleError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            match &d.event {
+                NetEvent::Message(msg) => {
+                    let now = Cservice::now();
+                    let now_db = self.current_time(now);
+                    self.on_message(ctx, &d.snapshot, msg, now, now_db);
+                }
+                NetEvent::UserQuit { session, .. } | NetEvent::UserKilled { session, .. } => {
+                    self.flood.forget(*session);
+                }
+                NetEvent::Timer { id } if self.expire_timer == Some(*id) => {
+                    let now_db = self.current_time(Cservice::now());
+                    self.flood.expire(now_db);
+                    self.arm_expire(ctx);
+                }
+                _ => {}
+            }
+            Ok(())
+        })
     }
 
     /// Validates the new file; nothing is applied live (see the crate documentation).

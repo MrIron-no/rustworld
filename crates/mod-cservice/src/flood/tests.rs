@@ -1,0 +1,188 @@
+//! Flood points, output flood and ignores, against cservice.cc 503-760 and 2236-2263.
+
+use super::*;
+
+const LIMITS: Limits = Limits {
+    input_flood: 30,
+    output_flood: 20480,
+    flood_duration: 30,
+};
+
+fn alice() -> Sender<'static> {
+    Sender {
+        session: SessionId(1),
+        nick_user_host: "alice!~al@host.example",
+        ip: "192.0.2.1",
+        admin_level: 0,
+    }
+}
+
+fn bob() -> Sender<'static> {
+    Sender {
+        session: SessionId(2),
+        nick_user_host: "bob!bob@other.example",
+        ip: "192.0.2.1",
+        admin_level: 0,
+    }
+}
+
+#[test]
+fn ban_masks_are_create_ban_mask() {
+    assert_eq!(ban_mask("alice!~al@host.example"), "*!~*@host.example");
+    assert_eq!(ban_mask("bob!bob@1.2.3.4"), "*!bob@1.2.3.4");
+    assert_eq!(
+        ban_mask("v6!v6@2001:db8:1:2:3:4:5:6"),
+        "*!v6@2001:db8:1:2::/64"
+    );
+}
+
+#[test]
+fn ipv6_points_are_kept_per_64() {
+    assert_eq!(ip_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+    assert_eq!(ip_key("192.0.2.1"), "192.0.2.1");
+    let mut f = Flood::default();
+    f.charge(SessionId(1), "2001:db8:1:2::1", 4);
+    assert_eq!(f.ip_points("2001:db8:1:2::ffff"), 4);
+}
+
+/// The first message opens the window (580-589); points within it are charged and do not trip until a message finds
+/// the client above `input_flood` (591): the message that went above it still runs.
+#[test]
+fn a_client_over_input_flood_is_ignored_with_gnuworlds_notice() {
+    let mut f = Flood::default();
+    let a = alice();
+    assert_eq!(f.has_flooded(&a, "HELP", LIMITS, 1000, 1000), None);
+    f.charge(a.session, a.ip, 30);
+    // 30 is not above 30.
+    assert_eq!(f.has_flooded(&a, "HELP", LIMITS, 1001, 1001), None);
+    f.charge(a.session, a.ip, 4);
+    let trip = f
+        .has_flooded(&a, "HELP me now", LIMITS, 1002, 1002)
+        .unwrap();
+    assert_eq!(
+        trip.notice,
+        "Flood me will you? I'm not going to listen to you anymore."
+    );
+    assert_eq!(trip.log, "MSG-FLOOD from alice!~al@host.example (HELP me)");
+    // 604-606: points cleared, the window restarted; the mask ignored for an hour of database time (620).
+    let data = f.client(a.session);
+    assert_eq!(
+        (data.points, data.window_start, data.ignored),
+        (0, 1002, true)
+    );
+    assert_eq!(
+        f.ignores().get("*!~*@host.example"),
+        Some(&Ignore {
+            expires: 1002 + 3600,
+            session: a.session
+        })
+    );
+    assert!(f.is_ignored(a.session, a.nick_user_host));
+    // Another client matching the mask is dropped too (GNUWorld's SILENCE).
+    assert!(f.is_ignored(SessionId(9), "alice2!~x@host.example"));
+    assert!(!f.is_ignored(bob().session, bob().nick_user_host));
+}
+
+/// The ignore is lifted by the expiry timer once it has ended (2240), not before; the client is let through after.
+#[test]
+fn the_ignore_is_lifted_by_the_expiry_after_an_hour() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, a.ip, 31);
+    assert!(f.has_flooded(&a, "X", LIMITS, 1, 1).is_some());
+    f.expire(3601);
+    assert!(f.is_ignored(a.session, a.nick_user_host));
+    f.expire(3602);
+    assert!(!f.is_ignored(a.session, a.nick_user_host));
+    assert!(f.ignores().is_empty());
+    // A new window from the next message.
+    assert_eq!(f.has_flooded(&a, "X", LIMITS, 4000, 4000), None);
+    assert_eq!(f.client(a.session).points, 0);
+}
+
+/// Points left over expire with the window (580): `flood_duration` after its start, the points, the output and the
+/// IP's points are cleared.
+#[test]
+fn the_window_resets_after_flood_duration() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 100, 100);
+    f.charge(a.session, a.ip, 31);
+    f.sent(a.session, 500);
+    assert_eq!(f.has_flooded(&a, "X", LIMITS, 130, 130), None);
+    let data = f.client(a.session);
+    assert_eq!((data.points, data.output, data.window_start), (0, 0, 130));
+    assert_eq!(f.ip_points(a.ip), 0);
+}
+
+/// Above five times `input_flood` on one IP (640), any client of that IP is ignored, with GNUWorld's other notice.
+#[test]
+fn per_ip_flood_ignores_the_clients_friends() {
+    let mut f = Flood::default();
+    let (a, b) = (alice(), bob());
+    f.has_flooded(&b, "X", LIMITS, 10, 10);
+    for _ in 0..6 {
+        f.has_flooded(&a, "X", LIMITS, 10, 10);
+        f.charge(a.session, a.ip, 26);
+        // Alice is reset by her own trips; keep her under her own limit.
+        f.clients.get_mut(&a.session).unwrap().points = 0;
+    }
+    assert_eq!(f.ip_points(a.ip), 156);
+    let trip = f.has_flooded(&b, "PRIVMSG", LIMITS, 11, 11).unwrap();
+    assert_eq!(
+        trip.notice,
+        "Flood me will you? I'm not going to listen to you or your friends anymore."
+    );
+    assert_eq!(trip.log, "IP-FLOOD from bob!bob@other.example (PRIVMSG)");
+    assert!(f.is_ignored(b.session, b.nick_user_host));
+    assert!(f.ignores().contains_key("*!bob@other.example"));
+}
+
+/// Output flood by bytes (698): above `output_flood` bytes sent in the window, the client is ignored.
+#[test]
+fn output_flood_by_bytes() {
+    let mut f = Flood::default();
+    let a = alice();
+    assert_eq!(f.has_output_flooded(&a, LIMITS, 50, 50), None);
+    f.sent(a.session, 20480);
+    assert_eq!(f.has_output_flooded(&a, LIMITS, 51, 51), None);
+    f.sent(a.session, 1);
+    let trip = f.has_output_flooded(&a, LIMITS, 52, 52).unwrap();
+    assert_eq!(
+        trip.notice,
+        "I think I've sent you a little too much data, I'm going to ignore you for a while."
+    );
+    assert_eq!(trip.log, "OUTPUT-FLOOD from alice!~al@host.example");
+    assert_eq!(f.client(a.session).output, 0);
+    assert!(f.client(a.session).ignored);
+}
+
+/// An admin is never ignored (595-598, 707-710).
+#[test]
+fn an_admin_is_exempt() {
+    let mut f = Flood::default();
+    let admin = Sender {
+        admin_level: 800,
+        ..alice()
+    };
+    f.has_flooded(&admin, "X", LIMITS, 0, 0);
+    f.charge(admin.session, admin.ip, 100);
+    f.sent(admin.session, 100_000);
+    assert_eq!(f.has_flooded(&admin, "X", LIMITS, 1, 1), None);
+    assert_eq!(f.has_output_flooded(&admin, LIMITS, 1, 1), None);
+    assert!(!f.client(admin.session).ignored);
+}
+
+/// A second trip on the same mask keeps the first ignore's end (`std::map::insert`).
+#[test]
+fn an_existing_ignore_keeps_its_end() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, a.ip, 31);
+    f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap();
+    f.charge(a.session, a.ip, 31);
+    f.has_flooded(&a, "X", LIMITS, 2, 2).unwrap();
+    assert_eq!(f.ignores()["*!~*@host.example"].expires, 3601);
+}

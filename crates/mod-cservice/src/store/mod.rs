@@ -30,6 +30,9 @@ pub enum StoreError {
 pub struct Store {
     pool: PgPool,
     texts: Texts,
+    /// The database server's clock less the local one, in seconds (GNUWorld's `dbTimeOffset`, cservice.cc
+    /// 296-311).
+    db_offset: i64,
 }
 
 impl Store {
@@ -37,7 +40,21 @@ impl Store {
     pub async fn open(pool: PgPool) -> Result<Store, StoreError> {
         schema::check(&pool).await?.map_err(StoreError::Schema)?;
         let texts = Texts::load(&pool).await?;
-        Ok(Store { pool, texts })
+        // cservice.cc 296: GNUWorld's query of the server's time.
+        let server: i32 = sqlx::query_scalar("SELECT date_part('epoch', CURRENT_TIMESTAMP)::int")
+            .fetch_one(&pool)
+            .await?;
+        let local = i64::try_from(rustworld_util::time::now_unix_ms() / 1000).unwrap_or(i64::MAX);
+        Ok(Store {
+            pool,
+            texts,
+            db_offset: i64::from(server).saturating_sub(local),
+        })
+    }
+
+    /// The database server's offset from the local clock, in seconds.
+    pub fn db_offset(&self) -> i64 {
+        self.db_offset
     }
 
     /// The texts.

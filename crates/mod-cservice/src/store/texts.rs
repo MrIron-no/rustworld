@@ -67,6 +67,16 @@ fn int(row: &sqlx::postgres::PgRow, i: usize) -> Result<i32, sqlx::Error> {
 }
 
 impl Texts {
+    /// No texts.
+    pub const fn empty() -> Texts {
+        Texts {
+            variables: BTreeMap::new(),
+            languages: BTreeMap::new(),
+            translations: BTreeMap::new(),
+            help: BTreeMap::new(),
+        }
+    }
+
     /// Reads the four tables with GNUWorld's queries.
     pub async fn load(pool: &PgPool) -> Result<Texts, sqlx::Error> {
         let mut texts = Texts::default();
