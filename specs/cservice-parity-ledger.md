@@ -25,7 +25,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | C3 | cs:6987-6988 | `day_seconds` at least 1 | R config.rs `Config::parse` | config::tests::gnuworlds_clamps_apply | same |
 | C4 | cs:6979-6985, cservice_config.h | `enable_totp`; the build switches `ALLOW_HELLO`, `USE_SETMAXLOGINS`, SET TOTP as keys, off | R config.rs | config::tests::every_switch_defaults_off | deviation (D12-D15) |
 | C5 | example.conf 210-231, 244, 392-393 | Keys of features not ported refused, naming the key | R config.rs `REFUSED`, `check_refused` | config::tests::unported_keys_are_refused_naming_them; cservice_config.rs an_unported_gnuworld_key_is_refused_naming_it | deviation (D3, D5, D7, D17; P1) |
-| C6 | example.conf 6-28, 129, 155, 219, 251, 311, 395 | sql_*, the identity keys, `webrelay_interval`, `cache_interval`, `preload_user_days`, `connection_retry_total`, `reject_app_on_userfraud`, prometheus_* refused | R config.rs `REFUSED` | config::tests::unported_keys_are_refused_naming_them | deviation (P1) |
+| C6 | example.conf 6-28, 155, 219, 251, 311, 395 | sql_*, the identity keys, `webrelay_interval`, `preload_user_days`, `connection_retry_total`, `reject_app_on_userfraud`, prometheus_* refused | R config.rs `REFUSED` | config::tests::unported_keys_are_refused_naming_them | deviation (P1) |
 | C7 | example.conf 378 | `chanfix_servername` unset by default | R config.rs | config::tests::defaults_are_gnuworlds_example, config::tests::the_example_file_is_the_defaults | deviation (P14) |
 | C8 | cs:270-274 | The database is required | R lib.rs `no_database` | tests::init_needs_core_database | same (the pool is `[core.database]`) |
 | C9 | - | The module registered as kind `cservice` | crates/rustworld/src/modules.rs | rustworld modules::tests::the_registry_holds_the_built_in_modules | new |
@@ -45,7 +45,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | T7 | cs:2021-2037 | `getHelpMessage`: topic, `SET <topic>`, in the user's language | R store/texts.rs `Texts::help` | store::tests::help_by_topic_and_language | same |
 | T8 | cs:2039-2040 | English fallback of a missing topic | R store/texts.rs `Texts::help` | store::tests::help_by_topic_and_language, commands::tests::help_for_a_french_client | fixed (P2; no visible effect on the shipped data) |
 | T9 | client.h 759 (`formatMessage`) | A response's `%s`, `%i`, `%d`, `%.2f`, `%%` filled | R store/texts.rs `fill` | store::tests::fill_replaces_conversions_in_order | same |
-| T10 | cs:297-311; 2665, 2796, 2877 | The database server's time offset, measured at load; GNUWorld measures it again at every poll | R store/mod.rs `Store::open`, lib.rs `current_time` | (every DB test opens the store) | later (phase 2's reconcile measures it again) |
+| T10 | cs:297-311; 2665, 2796, 2877 | The database server's time offset, measured at load; GNUWorld measures it again at every poll | R store/mod.rs `Store::open`, lib.rs `current_time` | (every DB test opens the store); sync::tests::the_reconcile_remeasures_the_offset | same (phase 2: measured again at every reconcile, Y8) |
 | T11 | cs:2137-2160 | `rehashMOTD` | - | - | gone (D19) |
 | T12 | - | One function reloads the texts (REHASH, phase 10) | R store/mod.rs `reload_texts` | store::tests::response_falls_back_as_get_response | new |
 | T13 | cs:6914-6931, 2106-2135, 2049-2058 (`GetValue`, raw bytes) | Text columns read as the database's bytes, UTF-8 where valid, else Latin-1: a `SQL_ASCII` database of Latin-1 loads | R store/texts.rs `decode`, `Texts::load` | store::tests::texts_load_from_a_sql_ascii_database_with_latin1_bytes, store::tests::decode_is_utf8_else_latin1 | same |
@@ -120,7 +120,115 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 - An ignore lasts `currentTime() + 3600` (cs:620, 652, 744), lifted by the expiry timer; `flood_duration` is the flood
   window only.
 
-Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 40 (C2, C3, C8, T2-T7, T9, T13, F1, F4-F9,
+Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 41 (C2, C3, C8, T2-T7, T9, T10, T13, F1, F4-F9,
 F11-F15, F17, F19, F20, F23-F27, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 13 (C1,
 C4-C7, C10, C11, T14, F3, F18, F21, F28, H9; C10 and C11 complete in later phases), fixed 1 (T8), gone 3 (T11, F2, H4),
-later 5 (T10, F10, F16, F22, H6). Untested: none.
+later 4 (F10, F16, F22, H6; T10 became same in phase 2). Untested: none.
+
+## Phase 2: cache, notify sync and accounts (2026-12-24)
+
+Spec: specs/2026-12-24-mod-cservice-phase-2.md. Changes in phase 1's rows: C6 (`cache_interval` is no longer refused,
+A12), T10 (the offset is measured again at every reconcile: now same).
+
+### Records and loads (task 1)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| R1 | constants.h 42-45; sqlUser.cc 118-141 | A user: the 14 columns of `sql::user_fields`, each through `GetValue` and `atoi` | R cache/records.rs `User` | cache::tests::records::records_load_every_column_from_gnuworlds_inserts, cache::tests::records::records_load_from_cservice_apis_inserts | same |
+| R2 | sqlUser.cc 136-137 | `failed_logins` and `failed_login_ts` zeroed at every reload | R cache/records.rs `UserRuntime`, kept by cache/mod.rs | cache::tests::runtime_fields_survive_a_reload | fixed (Q1) |
+| R3 | constants.h 38-41; sqlChannel.cc 213-247 | A channel: the 25 columns of `sql::channel_fields` | R cache/records.rs `Channel` | cache::tests::records::records_load_every_column_from_gnuworlds_inserts, cache::tests::records::records_load_from_cservice_apis_inserts | same |
+| R4 | sqlChannel.cc 312-329, 331-387 | `flood_pro` unpacked by C's `div` into five `unsigned short`s | R cache/records.rs `FloodPeriods::unpack` | cache::tests::records::flood_pro_unpacks_as_set_all_flood | same |
+| R5 | sqlChannel.cc 314-315 | A zero `flood_pro` leaves the old periods | zeros | cache::tests::records::flood_pro_unpacks_as_set_all_flood | fixed (Q11) |
+| R6 | constants.h 46-48; sqlLevel.cc 90-105 | A level: the 13 columns of `sql::level_fields` | R cache/records.rs `Level` | cache::tests::records::records_load_every_column_from_gnuworlds_inserts, cache::tests::records::records_load_from_cservice_apis_inserts | same |
+| R7 | constants.h 49-50; sqlBan.cc 51-63 | A ban: the 9 columns of `sql::ban_fields` | R cache/records.rs `Ban` | cache::tests::records::records_load_every_column_from_gnuworlds_inserts | same |
+| R8 | cs:6517-6527 | A fingerprint: `fingerprint`, `user_id` | R cache/records.rs `Fingerprint` | cache::tests::every_index_finds_its_rows, sync::tests::web_writes_reach_the_cache | same |
+| R9 | doc/cservice.sql 595-612, 800-811, 824-840; cs:8963-8989 | `ip_restrict`, `noreg`, `whitelist` (GNUWorld queries them per use) and `glines` (loaded by `loadGlines`): every column | R cache/records.rs `IpRestrict`, `NoReg`, `Whitelist`, `Gline` | cache::tests::records::nulls_read_as_zero_and_empty | deviation (D1: cached) |
+| R10 | libpq `GetValue`; `atoi` | NULL reads as 0 or ""; numbers through `atoi`; flags as C converts `int` to `unsigned int` | R cache/records.rs `text`, `int`, `flags`; cache/load.rs (`format('%s', …)`) | cache::tests::records::nulls_read_as_zero_and_empty, cache::tests::records::values_read_as_atoi_and_get_value | same |
+| R11 | - | Text read as the database's bytes, UTF-8 if valid, else Latin-1; an `inet` as PostgreSQL writes it | R cache/load.rs | cache::tests::records::latin1_text_reads_as_latin1, cache::tests::records::nulls_read_as_zero_and_empty | deviation (P11) |
+| R12 | sqlUser.h 44-59; sqlChannel.cc 52-76; sqlLevel.cc 41-46 | The flag constants, GNUWorld's names and values | R cache/records/flags.rs | accounts::tests::account_flags_map_as_gnuworld, cache::tests::records::records_load_every_column_from_gnuworlds_inserts | same |
+| R13 | CHANINFOCommand.cc:196; cservice-api db/queries/channel.sql 67-70 | `deleted` not read: a soft-deleted level stays live | R cache/records.rs (no `deleted` column) | cache::tests::records::a_soft_deleted_level_stays_loaded | deviation (Q2, as GNUWorld, to ask) |
+| R14 | constants.h 38-51; cs:2392, 3044 | The schema check covers the cached tables' columns, `users_lastseen` and `webnotices` | R store/schema.rs `NEEDED` | cache::tests::records::the_schema_check_names_a_missing_cache_column, store::tests::first_missing_goes_in_order | new (decision 1) |
+| R15 | sqlBan.cc; doc/cservice.sql 193-206 | `bans.id` is not unique (the key is banmask, channel_id): of two rows with one id in a channel, the first by mask is kept, as `banList.insert` keeps the first | R cache/load.rs `key_tail`, cache/mod.rs `reconcile` | cache::tests::the_reconcile_finds_deletions_and_changes | same |
+
+### The cache (task 2)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| K1 | cs:6369-6397 | Only channels with `registered_ts <> 0` held | R cache/load.rs `full_tail`, cache/mod.rs `apply` | cache::tests::records::records_load_every_column_from_gnuworlds_inserts, cache::tests::a_purged_channel_takes_its_levels_and_bans | same |
+| K2 | cs:6402-6479 | Levels and bans of a channel not held are dropped | R cache/mod.rs `apply` | cache::tests::rows_of_an_unheld_channel_are_dropped | same |
+| K3 | cs:1443-1498, 6488-6512 | Users loaded lazily or preloaded by `users_lastseen` | Every user held | sync::tests::the_start_loads_the_cache | deviation (D1) |
+| K4 | cservice.h 222, 225; libgnuworld misc.cc 221 | User and channel names compared as `strcasecmp` (ASCII), not rfc1459 | R cache/mod.rs `name_key` | cache::tests::names_compare_as_ascii_strcasecmp | same |
+| K5 | cservice.h 229 | Levels by (user_id, channel_id); by channel and by user | R cache/mod.rs `level`, `channel_levels`, `user_levels` | cache::tests::every_index_finds_its_rows | same |
+| K6 | sqlChannel.h 459 | A channel's bans by id | R cache/mod.rs `channel_bans`, `ban` | cache::tests::every_index_finds_its_rows | same |
+| K7 | cservice.h 211, 232 | G-lines by host and fingerprints, case-sensitive | R cache/mod.rs `gline_by_host`, `fingerprint_user` | cache::tests::every_index_finds_its_rows | same |
+| K8 | - | IP restrictions by user, noreg by id, the whitelist by IP | R cache/mod.rs | cache::tests::every_index_finds_its_rows | new (D1) |
+| K9 | sqlUser.cc 98-99; doc/cservice.sql 213-215 | Two users with names that fold the same: the lower id under the name, a warning naming both; the other takes the name when the holder goes | R cache/names.rs, sync.rs `log_clashes` | cache::tests::a_name_held_twice_goes_to_the_lower_id | deviation (Q14) |
+| K10 | cs:1443-1458 | `=nick`: the user the nick's session is bound to | R cache/mod.rs `user_record` | cache::tests::the_nick_lookup_goes_through_the_binding, accounts::tests::connect_and_account_change_bind | same |
+| K11 | - | Every change reported as a `CacheChange`; nothing for an identical row | R cache/change.rs, cache/mod.rs `apply` | cache::tests::each_change_is_reported | new |
+| K12 | cs:2863-2890 (never sees a deletion) | A removed user takes its levels and its bindings | R cache/mod.rs `remove_user` | cache::tests::a_removed_user_takes_its_levels_and_bindings | deviation (Q4) |
+| K13 | cs:2642-2655 (never sees a purge) | `registered_ts = 0` or a deleted row: `ChannelPurged`, its levels and bans removed | R cache/mod.rs `purge_channel` | cache::tests::a_purged_channel_takes_its_levels_and_bans | deviation (Q4) |
+| K14 | sqlUser.cc 136-137; sqlChannel.h 440-530; sqlLevel.h 131-146 | Runtime fields kept across reloads | R cache/mod.rs `UserEntry`, `ChannelEntry`, `LevelEntry` | cache::tests::runtime_fields_survive_a_reload | fixed (Q1) |
+| K15 | - | The reconcile: every loaded row applied, every held key the load lacks removed | R cache/mod.rs `reconcile` | cache::tests::the_reconcile_finds_deletions_and_changes | new (D2) |
+| K16 | sqlChannel.h 440-530 | The channel's flood counters per mask (`chanFloodMap`) | - | - | later (phase 9) |
+
+### The notify triggers (task 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| N1 | doc/cservice.sql 672-703; cs:6360 | GNUWorld's own triggers and `LISTEN channels_u; users_u; levels_u` left as they are, never consumed | R store/notify.rs (own trigger name and channel) | store::notify::tests::the_install_is_idempotent, store::notify::tests::the_scripts_agree_with_the_install, sync::tests::a_malformed_payload_is_ignored (`users_u` not read) | same |
+| N2 | - | A trigger on 11 tables (insert, update, delete) and on `webnotices` (insert); the payload is the key only, a text key cut to 200; a key change also sends the old key | R store/notify.rs `TABLES`, `FUNCTION` | store::notify::tests::each_write_sends_its_key, store::notify::tests::a_payload_carries_no_row_data | new (D2) |
+| N3 | - | A refused notification never fails the writer | R store/notify.rs `FUNCTION` (exception block) | store::notify::tests::a_failing_notification_never_aborts_the_writer, store::notify::tests::without_the_privilege_the_install_names_it (a writer without rights on the schema) | new |
+| N4 | - | Installed at load in one transaction, serialised by an advisory lock; skipped when the version is current and every trigger is there | R store/notify.rs `install` | store::notify::tests::the_install_is_idempotent | new |
+| N5 | - | Without the privilege: `NoPrivilege` naming it; the module loads, logs one error and syncs by the reconcile | R store/notify.rs `install`, sync.rs `start` | store::notify::tests::without_the_privilege_the_install_names_it, sync::tests::without_the_trigger_privilege_the_module_loads | deviation (Q3) |
+| N6 | - | `docs/mod/cservice-triggers.sql` and `cservice-uninstall.sql`, generated from the install; the uninstall leaves GNUWorld's tables as they were | R store/notify.rs `install_script`, `uninstall_script` | store::notify::tests::the_scripts_agree_with_the_install | new |
+
+### Sync, reconcile and web notices (task 4)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| Y1 | cs:2622-2916 | Changes by other writers: polled by `last_updated` every 180 s; here each notified row reloaded by its key | R sync.rs `on_notify`, `reload`; cache/load.rs `load_row` | sync::tests::web_writes_reach_the_cache | deviation (D2) |
+| Y2 | cs:2683-2712, 2724-2731 | A newly registered channel: its levels loaded (GNUWorld: only with a pending manager, through `sqlRegisterChannel`) | R sync.rs `reload`, cache/load.rs `load_channel_rows` | sync::tests::web_writes_reach_the_cache | deviation (Q13); the network side later (phases 5, 10) |
+| Y3 | cs:2678 | `doAutoTopic` on a channel update | `ChannelChanged` reported | cache::tests::each_change_is_reported | later (phase 5) |
+| Y4 | cs:2916 | `updateBans` empty | Web bans seen | sync::tests::web_writes_reach_the_cache | deviation (Q5) |
+| Y5 | cs:2899-2913 | `updateFingerprints` skips an empty table | An emptied table empties the map | sync::tests::web_writes_reach_the_cache (the last fingerprint goes with its user) | fixed (Q6) |
+| Y6 | - | The reconcile: 5 s after the load, every 10 minutes, within 1 s of a reconnect (debounced), after a `Resync` | R sync.rs `on_sync_timer`, `on_notify`, lib.rs `handle` | sync::tests::the_reconcile_finds_missed_changes, sync::tests::a_reconnect_schedules_one_reconcile | new (D2) |
+| Y7 | - | A malformed payload logged at warn and ignored | R sync.rs `parse` | sync::tests::a_malformed_payload_is_ignored | new |
+| Y8 | cs:2665, 2796, 2877 | The database's time offset measured again (at every reconcile) | R store/mod.rs `remeasure_offset` | sync::tests::the_reconcile_remeasures_the_offset | same |
+| Y9 | cs:3039-3074 | The web relay: due notices oldest first, `[X] <contents>` to the relay channel, then `DELETE … created_ts <= <last>` | R sync.rs `relay_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; on insert and at the reconcile: deviation (Q7) |
+| Y10 | cs:137-148 | At attach, notices older than 10 minutes deleted unsent | R sync.rs `clear_old_webnotices` | sync::tests::webnotices_are_relayed_and_deleted | same; a failure keeps the relay going: deviation (Q12) |
+| Y11 | cs:2622-2632 | `processDBUpdates` also runs `UpdatePendingOpLists` and `checkTrafficPass` | `update_interval` not armed in phase 2 | - | later (phase 12; C10) |
+| Y12 | - | `pending` and `supporters` notifications | Parsed, not read | sync::tests::a_malformed_payload_is_ignored (`Notice::Later`) | later (phase 12) |
+
+### Accounts and flags (task 5)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| A1 | cs:4446-4466 | A client connecting with an account (`OnNick`, `+r`) bound to the user of that name, its flags sent | R accounts.rs `on_user_connected`, `bind_session` | accounts::tests::connect_and_account_change_bind | same |
+| A2 | cs:4467-4471 | A live `+r` connect runs `doCommonAuth` (the login side) | Binding only | - | later (phase 3) |
+| A3 | cs:4446-4470 (the burst) | Every client with an account bound at load and after a `Resync`, their flags checked | R accounts.rs `bind_all` | accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different, accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | same |
+| A4 | cs:4393-4408 | An account set later (`OnAccount`): bound | R accounts.rs `on_account_change` | accounts::tests::connect_and_account_change_bind | same; its flags sent: deviation (Q9) |
+| A5 | cs:4419-4439 | Unbound on quit and kill (`F_LOGGEDIN`, deprecated, not kept) | R accounts.rs `on_session_gone` | accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | same |
+| A6 | - | Unbound when the user row is removed | R cache/mod.rs `remove_user` | accounts::tests::sessions_are_unbound_on_quit_kill_and_removal | deviation (Q4) |
+| A7 | cs:9082-9125; cservice.h 391-398; iClient.h 104-110 | `flagMap`; sent only when the client's flags differ | R accounts.rs `account_flags`, `send_account_flags` | accounts::tests::account_flags_map_as_gnuworld, accounts::tests::sessions_are_bound_at_load_and_flags_sent_only_when_different | same; the id sent: deviation (Q15) |
+| A8 | cs:2884-2887 | A changed user's flags sent to every client bound to it | R accounts.rs `account_changes` | accounts::tests::a_web_flag_change_reaches_every_bound_session | same |
+| A9 | cs:2387-2422; sqlUser.cc 200-218 | Users bound for over a day: `users_lastseen` made if missing, `last_seen` set to now | R accounts.rs `refresh_lastseen`, lib.rs `on_cache_timer` | accounts::tests::the_lastseen_refresh_makes_and_updates_rows | same; the day's start: deviation (Q10) |
+| A10 | cs:2428-2436 | Idle users evicted from the cache | - | - | gone (D1) |
+| A11 | cs:2440-2480 | `cacheExpireLevels`: FORCE cleared, idle channels parted | - | - | later (phases 4, 5; Q8) |
+| A12 | example.conf 129; cs:2955-2960 | `cache_interval` kept (3600): the refresh's timer | R config.rs | config::tests::defaults_are_gnuworlds_example, config::tests::the_example_file_is_the_defaults | deviation (Q8) |
+| A13 | - | Scope `account.set` with its note; the grant block | R lib.rs `SCOPE_NOTES` | tests::the_manifest_declares_the_pseudo_user; rustworld grant.rs the_docs_quote_the_commands_output | new |
+| A14 | util irc.rs 47-53 | A name the mesh does not allow as an account is never a session's account, so never bound | (nothing needed) | - | same (nothing to test) |
+
+### Notes
+
+- The cache's changes that act on the network (`ChannelRegistered`, `ChannelChanged`, `ChannelPurged`,
+  `UserRemoved`) are produced and tested here; their effects land in phases 3 and 5.
+- GNUWorld's `bans.id` and `ip_restrict.id` have no unique constraint; the reload by key takes the first row by mask
+  (bans) or by id (IP restrictions).
+- In GNUWorld's schema a user cannot be deleted while it has levels (`levels_users_id_ref`); its fingerprints go by
+  `ON DELETE CASCADE`, and the cascade fires the fingerprints' trigger.
+
+Status tally (R1-R15, K1-K16, N1-N6, Y1-Y12, A1-A14; 63 rows): same 28 (R1, R3, R4, R6, R7, R8, R10, R12, R15, K1, K2,
+K4, K5, K6, K7, K10, N1, Y8, Y9, Y10, A1, A3, A4, A5, A7, A8, A9, A14; Y9, Y10, A4, A7 and A9 with a deviation in part),
+new 11 (R14, K8, K11, K15, N2, N3, N4, N6, Y6, Y7, A13), deviation 13 (R9, R11, R13, K3, K9, K12, K13, N5, Y1, Y2, Y4,
+A6, A12), fixed 4 (R2, R5, K14, Y5), later 6 (K16, Y3, Y11, Y12, A2, A11), gone 1 (A10). Untested: the later and gone
+rows K16, Y11, A2, A10, A11 (nothing ported) and A14 (nothing to test).

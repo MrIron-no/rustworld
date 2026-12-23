@@ -483,3 +483,28 @@ async fn the_schema_check_names_a_missing_cache_column() {
         })
     );
 }
+
+/// `deleted` is not read, as GNUWorld (only CHANINFOCommand.cc:196 reads `channels.deleted`): a level cservice-api
+/// removed softly (`RemoveChannelMember`, cservice-api db/queries/channel.sql 67-70, `deleted = 1`) stays loaded.
+#[tokio::test]
+async fn a_soft_deleted_level_stays_loaded() {
+    let Some(db) = seeded_database("records_deleted").await else {
+        return;
+    };
+    let p = &db.pool;
+    exec(
+        p,
+        "UPDATE levels SET deleted = 1, last_modif = 5, last_modif_by = 'web', last_updated = 5 \
+         WHERE channel_id = (SELECT id FROM channels WHERE name = '#cs-a') \
+         AND user_id = (SELECT id FROM users WHERE user_name = 'carol')",
+    )
+    .await;
+    let all = load_all(p).await.unwrap();
+    let (_, levels) = all.iter().find(|(t, _)| *t == Table::Levels).unwrap();
+    assert_eq!(levels.len(), 10);
+    assert!(
+        levels
+            .iter()
+            .any(|r| matches!(r, Row::Level(l) if l.last_modif_by == "web"))
+    );
+}

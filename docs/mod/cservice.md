@@ -5,11 +5,17 @@ The channel service X, being ported from GNUWorld's `mod.cservice` phase by phas
 GNUWorld's source in `specs/cservice-parity-ledger.md`, and every way RustWorld differs from GNUWorld is listed, with
 its status, in [`specs/cservice-deviations.md`](../../specs/cservice-deviations.md).
 
-**Phase 1** (this state): the module loads against GNUWorld's database, checks its schema, holds its translations,
-help texts and `variables` in memory, reads commands with GNUWorld's flood control and ignores, answers CTCPs, and
-answers HELP, SHOWCOMMANDS (the level-0 view) and SHOWIGNORE. Every other command is answered as GNUWorld answers an
-unknown command (not at all) until its phase lands. There are no logins yet, so every client is treated as not logged
-in, in English.
+**Phase 1**: the module loads against GNUWorld's database, checks its schema, holds its translations, help texts and
+`variables` in memory, reads commands with GNUWorld's flood control and ignores, answers CTCPs, and answers HELP,
+SHOWCOMMANDS (the level-0 view) and SHOWIGNORE. Every other command is answered as GNUWorld answers an unknown command
+(not at all) until its phase lands.
+
+**Phase 2** (this state): X holds every row of GNUWorld's users, registered channels, levels, bans, fingerprints, IP
+restrictions, noreg, whitelist and G-line tables in memory, sees each insert, update and delete by anyone (the web,
+cservice-api, psql, GNUWorld) within a second through triggers and LISTEN, or at the latest at the 10-minute reconcile
+([The cache and its sync](#the-cache-and-its-sync)); relays the web notices; binds each network client logged in to an
+account to the user of that name and pushes its account flags ([Accounts](#accounts)). Commands still treat every
+client as not logged in, in English: the commands that read the cache land in phases 3 and 4.
 
 ## Setup
 
@@ -34,11 +40,16 @@ The module needs GNUWorld's own cservice database, through its `[core.database]`
 `database` in its `[core]` table); without one the instance does not load, and the error names `core.database`.
 
 GNUWorld's schema (`doc/cservice.sql` and its data files) is used **unchanged**: the module never creates or alters
-GNUWorld's tables or columns, and in phase 1 it only reads. At load it checks that every table and column it reads
-exists (phase 1: `variables`, `languages`, `translations`, `help`) and refuses to load naming the first one missing,
-for example `GNUWorld's cservice column translations.text is missing`. It then reads those tables with GNUWorld's own
-queries and keeps them in memory, and measures the database server's clock: times are the server's, as GNUWorld's
-`currentTime()`.
+GNUWorld's tables or columns. At load it checks that every table and column it reads exists (`variables`,
+`languages`, `translations`, `help`; the cached tables `users`, `channels`, `levels`, `bans`, `users_fingerprints`,
+`ip_restrict`, `noreg`, `whitelist`, `glines` with the columns GNUWorld reads; `users_lastseen` and `webnotices`) and
+refuses to load naming the first one missing, for example `GNUWorld's cservice column levels.suspend_reason is
+missing`. It then reads those tables with GNUWorld's own columns and keeps them in memory, and measures the database
+server's clock: times are the server's, as GNUWorld's `currentTime()`, the offset measured again at every reconcile.
+
+What the module writes in phase 2: `users_lastseen` (the daily refresh, [Accounts](#accounts)) and `webnotices` (the
+relayed rows are deleted, as GNUWorld does). What it adds: the notify triggers on GNUWorld's tables and its own
+schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 
 ## Config
 
@@ -47,7 +58,7 @@ queries and keeps them in memory, and measures the database server's clock: time
 | `nick`, `ident`, `host`, `realname` | `nickname`, `username`, `hostname`, `userdescription` | `X`, `cservice`, `undernet.org`, `For help type: /msg X help` | The pseudo-user |
 | `umodes` | `mode` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
 | `log_commands` | `log_commands` | true | Log each command run: `HELP by nick!ident@host` under `module::<instance>::commands` (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
-| `relay_channel` | `relay_channel` | `#coder-com` | Flood warnings, as server notices `[X] …`, when the `variables` row `FLOOD_MESSAGES` is 1 |
+| `relay_channel` | `relay_channel` | `#coder-com` | Flood warnings, as server notices `[X] …`, when the `variables` row `FLOOD_MESSAGES` is 1; the web notices |
 | `priv_relay_channel`, `debug_channel` | the same | `#coder-com` | The privileged and debug relay channels (later phases) |
 | `coder_channel` | `coder_channel` | `#coder-com` | Its access levels give the coder access (phase 4) |
 | `pending_page_url` | `pending_page_url` | `http://www.yoursite.com/live/view_app.php` | The page of a channel application (phase 12) |
@@ -57,6 +68,7 @@ queries and keeps them in memory, and measures the database server's clock: time
 | `expire_interval` | `expire_interval` | `3600` | How often expired ignores (later also bans, suspensions, G-lines and whitelist entries) are removed |
 | `update_interval` | `update_interval` | `180` | How often the judge's traffic pass and the chanfix OPLIST requests run (phase 12); no polling (the database is followed by LISTEN/NOTIFY) |
 | `connection_check_frequency` | `connection_check_frequency` | `10` | How often the reop pass runs (phase 5); the core's pool does the reconnecting |
+| `cache_interval` | `cache_interval` | `3600` | How often the `users_lastseen` rows of users logged in for over a day are refreshed; nothing is evicted (every row is cached) |
 | `channels_flood_period`, `floodpro_relaxtime` | the same | `30`, `300` | Channel flood protection (phase 9) |
 | `topic_duration` | `topic_duration` | `1800` | Shortest time between topics X sets in a channel that is not idle (phase 5) |
 | `pending_duration`, `pending_notif_duration` | the same | `180`, `1800` | Pending channel commits and notifications (phase 12) |
@@ -88,8 +100,7 @@ These GNUWorld keys are refused, the error naming the key and why: `sql_host`, `
 `sql_pass` (the database is `[core.database]`); `nickname`, `username`, `hostname`, `userdescription`, `mode` (the
 keys above); `w_server`, `w_nick` (W is not ported); `loc_message` (login-on-connect is not ported); `max_notes`,
 `note_duration`, `note_limit` (NOTE is not ported); `admin_logfile`, `command_logfile` (the file logs are not ported);
-`webrelay_interval` (web notices come by LISTEN/NOTIFY, not polled); `cache_interval`, `preload_user_days` (every
-account is cached); `connection_retry_total` (the core's pool reconnects); `reject_app_on_userfraud` (GNUWorld reads it nowhere); `prometheus_enable`, `prometheus_ip`,
+`webrelay_interval` (web notices come by LISTEN/NOTIFY, not polled); `preload_user_days` (every account is cached); `connection_retry_total` (the core's pool reconnects); `reject_app_on_userfraud` (GNUWorld reads it nowhere); `prometheus_enable`, `prometheus_ip`,
 `prometheus_port` (metrics are the core's).
 
 ## Commands
@@ -130,6 +141,78 @@ unknown command, not `Incomplete command`.
 GNUWorld's databases often hold Latin-1 texts (in a `SQL_ASCII` database). The module reads each text as the database's
 bytes and decodes it as UTF-8 where it is valid, else as Latin-1, and sends UTF-8.
 
+## The cache and its sync
+
+At load X reads, in one consistent snapshot, every row of `users`; every `channels` row with `registered_ts <> 0` (a
+row with 0, or NULL, is a purged or unregistered channel and is not held, as in GNUWorld); every `levels` and `bans`
+row of those channels; and every `users_fingerprints`, `ip_restrict`, `noreg`, `whitelist` and `glines` row. Each
+record has exactly the columns GNUWorld reads, NULL read as 0 or the empty text. Users and channels are found by id and
+by name, the name compared without ASCII case as GNUWorld's `strcasecmp` (so `#a[` and `#a{` are two channels); two
+users whose names differ only in case (GNUWorld's `user_name` is not unique) leave the lower id under the name, with a
+warning naming both. Fields X keeps at run time (failed logins, the sessions logged in, a channel's join-limit state,
+forced access and the like) survive a reload of their row.
+
+Changes reach the cache in two ways:
+
+- **NOTIFY**: each insert, update and delete of a cached table notifies the channel `rustworld_cservice` with the
+  table and the row's key ([The notify triggers](#the-notify-triggers)); X reloads that row and applies it. A channel
+  newly registered comes with its levels and bans; a purge (`registered_ts` set to 0) or a deleted channel takes its
+  levels and bans out; a deleted user takes its levels out and is no longer bound to anyone's session.
+- **The reconcile**: every cached table read again in full and compared with the cache, so a deletion or a lost
+  notification (sent while the listener was reconnecting, or dropped by a full inbox) is found. It runs 5 s after the
+  load, every 10 minutes, within a second of the core's listener reconnecting, and after a network resync.
+
+GNUWorld polled `users`, `channels` and `levels` by `last_updated` every 180 s and never saw a deletion, a purge or a
+web ban; X sees all of them. What a web change does on the network (joining a newly registered channel, parting a
+purged one, the auto-topic, logging out a deleted user) lands with the phases that own it (3 and 5).
+
+### Web notices
+
+On each `webnotices` insert, and at each reconcile, every notice whose `created_ts` has come by the database's clock
+is sent to `relay_channel` as `[X] <contents>`, oldest first, and the sent rows are deleted (GNUWorld's web relay). A
+notice with a later `created_ts` waits for the reconcile after it falls due. At load the notices older than 10 minutes
+are deleted unsent, as GNUWorld does when it attaches.
+
+## The notify triggers
+
+At load X installs, in one transaction:
+
+- the schema `rustworld_cservice` with a function `rustworld_cservice.notify()` and a version table
+  `rustworld_cservice.meta`;
+- a trigger `rw_cs_notify` on each of `users`, `channels`, `levels`, `bans`, `users_fingerprints`, `ip_restrict`,
+  `noreg`, `whitelist`, `glines`, `pending` and `supporters` (after each insert, update and delete) and on
+  `webnotices` (after each insert).
+
+A notification carries keys only, never row data: `{"t":"levels","op":"U","k":{"channel_id":5,"user_id":7}}`. The
+function never fails the writer's transaction: a notification PostgreSQL refuses is dropped (the reconcile finds the
+change). GNUWorld's own triggers and their unused channels (`t_update_*`, `users_u` and the like) are left as they are.
+The install is skipped when the version is current and every trigger is there; it is safe to run as often as X loads.
+
+The database user needs `CREATE` on the database (for the schema) and `TRIGGER` on GNUWorld's tables (or their
+ownership). **Without them X still loads**: it logs one error naming the missing privilege and syncs by the 10-minute
+reconcile alone. A DBA can install the same objects with
+[`docs/mod/cservice-triggers.sql`](cservice-triggers.sql) as the tables' owner, then grant X's user `USAGE` on schema
+`rustworld_cservice` and `SELECT` on `rustworld_cservice.meta`. [`docs/mod/cservice-uninstall.sql`](cservice-uninstall.sql)
+removes the triggers and the schema, leaving GNUWorld's tables as they were (do it with X stopped, or X installs them
+again at its next load).
+
+## Accounts
+
+A network client logged in to an account is **bound** to the user whose `user_name` is the account's name (without
+ASCII case): every client with an account when X loads and after a network resync, a client that connects with an
+account, and one whose account is set later. A client is unbound when it quits or is killed, and when its user's row
+is deleted. Binding is all phase 2 does: the login side (notices, `user_sec_history`, ban checks) is phase 3's.
+
+**Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,
+global suspension 0x004, fraud 0x008, certificate only 0x010, certificate disables TOTP 0x020, web disables TOTP
+0x040) and, when the result differs from what the client shows, sets the client's account flags (an `account.set`
+with the account name, the user's id and the flags). It does so when a client is bound and, for every client bound to
+a user, when that user's row changes (a web change of `users.flags` reaches every logged-in client of the account
+within a second).
+
+**`users_lastseen`**: every `cache_interval`, a user bound for more than a day gets its `users_lastseen` row (made
+when it is missing) set to now, as GNUWorld's cache timer does, so an account in constant use does not expire.
+
 ## Network grant
 
 <!-- rustworld grant: cservice -->
@@ -162,3 +245,9 @@ commands not ported are unknown commands, though their help rows are still in GN
 them; no SILENCE is set on the network (X drops an ignored mask's messages itself); the VERSION reply; HELP's English
 fallback for a client whose language lacks a topic; the texts sent as UTF-8; the command log as a text line only;
 every config key has a default; `chanfix_servername` unset by default.
+
+Phase 2's are listed in the deviations file's phase 2 section: deletions, purges and web bans are now seen; the
+runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` rows (cservice-api's soft
+removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers and the privilege they need; web
+notices relayed on insert rather than every 10 s; the fingerprints always reloaded; `cache_interval` with a narrower
+meaning; account flags also sent when an account is set after connecting.
