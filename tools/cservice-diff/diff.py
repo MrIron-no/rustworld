@@ -12,7 +12,11 @@ Each compared reply is one of: same; expected (it differs only as `specs/cservic
 tag naming the deviation); unexpected (everything else: a finding, not fixed here).
 """
 import argparse
+import base64
 import json
+import os
+import subprocess
+import urllib.request
 import re
 import socket
 import sys
@@ -34,7 +38,7 @@ LATIN1 = "\u2400L1"  # appended to a line that was not valid UTF-8
 class Client:
     """A minimal IRC client: registers, records every line it receives with its arrival time."""
 
-    def __init__(self, nick, ident, port=PORTS[0], oper=False):
+    def __init__(self, nick, ident, port=PORTS[0], oper=False, sasl=None):
         self.nick, self.ident = nick, ident
         self.lines = []  # (arrival time, line)
         self.lock = threading.Lock()
@@ -43,6 +47,15 @@ class Client:
         self.sock.settimeout(None)
         self.closed = False
         threading.Thread(target=self._read, daemon=True).start()
+        if sasl:  # (account, password): SASL PLAIN against the mesh's policy backend before registering
+            self.send("CAP REQ :sasl")
+            self.send("AUTHENTICATE PLAIN")
+            if not self.wait(lambda l: l.startswith("AUTHENTICATE +"), 5):
+                raise RuntimeError(f"{nick}: no AUTHENTICATE + from port {port}")
+            self.send("AUTHENTICATE " + base64.b64encode(f"{sasl[0]}\0{sasl[0]}\0{sasl[1]}".encode()).decode())
+            if not self.wait(lambda l: " 903 " in l, 5):
+                raise RuntimeError(f"{nick}: SASL refused: {[l for _, l in self.since(0) if ' 90' in l]}")
+            self.send("CAP END")
         self.send(f"NICK {nick}")
         self.send(f"USER {ident} 0 * :cservice-diff")
         if not self.wait(lambda l: " 001 " in l, 10):
@@ -179,7 +192,13 @@ def rule_p11(gw, rw):
     return None
 
 
-RULES = {"D19": rule_d19, "P4": rule_p4, "P5": rule_later, "P11": rule_p11}
+def rule_b2(gw, rw):
+    """B2: GNUWorld ends the flood warning in the relay channel with a NUL byte (a bug of its own, not copied)."""
+    new = [l.rstrip("\x00 ") if "FLOOD" in l else l for l in gw]
+    return (new, rw) if new != gw else None
+
+
+RULES = {"D19": rule_d19, "P4": rule_p4, "P5": rule_later, "P11": rule_p11, "B2": rule_b2}
 
 
 def classify(gw, rw, tags):
@@ -471,7 +490,7 @@ class Runner:
         rl = [l for _, l in obs.since(mark_obs) if f.ident in l and "FLOOD" in l]
         gw_r = [normalise(l, f.nick) for l in rl if RELAY_GW in l]
         rw_r = [normalise(l, f.nick) for l in rl if RELAY_RW in l]
-        self.record("flood", "relay channel line", "flood-relay", gw_r, rw_r, [], [None, None])
+        self.record("flood", "relay channel line", "flood-relay", gw_r, rw_r, ["B2"], [None, None])
 
         # The ignored client's own SHOWIGNORE after reconnecting from the same ident is still silent (mask match).
         f.quit()
@@ -511,6 +530,459 @@ class Runner:
         return counts["unexpected"]
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Stage 2 (phase 2): the sync stage and the account flags
+
+DOCKER_CONTEXT = "colima-rekey"
+DB_A, DB_B = "ircu3-csdiff-db-a", "ircu3-csdiff-db-b"  # GNUWorld's copy, RustWorld's copy
+GW_CONTAINER = "ircu3-csdiff-gnuworld"
+SOCKET_LOG = os.path.expanduser("~/.config/ircu3/irc-up-cs/logs/socket.log")  # the gateway's raw P10 traffic
+PROBE = "CSDIFF-PROBE"  # the line cache-probe.patch makes X2 log for every cache change (README.md)
+BULK_WARN = r"subscriber inbox full; notification dropped"  # the core's listener inbox (256) overflows in a bulk change
+LISTENER_DOWN = r"notification listener disconnected"
+ACCOUNTS = {"alice": "alice-secret", "bob": "bob-secret", "carol": "carol-secret"}  # the mesh's SASL accounts
+
+
+def psql(container, sql, check=True):
+    """Runs `sql` in a database container; returns its output. A failed statement raises."""
+    r = subprocess.run(["docker", "--context", DOCKER_CONTEXT, "exec", "-i", container, "psql", "-U", "cservice", "-X",
+                        "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "cservice"],
+                       input=sql, capture_output=True, text=True, timeout=120)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"psql on {container}: {r.stderr.strip()}\n{sql}")
+    return r.stdout.strip() if r.returncode == 0 else r.stderr.strip()
+
+
+class Tail:
+    """The new lines of a growing log file (X2's log, the gateway's socket log)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def mark(self):
+        return os.path.getsize(self.path)
+
+    def since(self, mark):
+        with open(self.path, "rb") as f:
+            f.seek(mark)
+            return f.read().decode("utf-8", "replace").splitlines()
+
+
+NOW = "EXTRACT(EPOCH FROM NOW())::int"
+
+
+class SyncStage:
+    """Changes rows in copy B the way the web does (psql) and checks that X2's cache saw each one, through the
+    `CSDIFF-PROBE <origin> <change>` lines of an X2 built with cache-probe.patch; then compares the account flags
+    X and X2 push for a logged-in client as the gateway sees them."""
+
+    def __init__(self, args, runner):
+        self.args, self.runner, self.results = args, runner, []
+        self.log = Tail(args.rw_log)
+        self.sock = Tail(SOCKET_LOG)
+
+    # -- one change in copy B, and what X2 does about it ---------------------------------------------------------
+
+    def step(self, name, sql, expect, forbid=(), wait=4.0, settle=1.0, db=DB_B, note="", allow=()):
+        """Runs `sql` on copy B, then waits up to `wait` s for every regex of `expect` to match a new probe line of
+        X2's log (a tuple (regex, count) wants that many matches). Lines matching `forbid`, or WARN/ERROR lines, fail
+        the step. The latency is that of the last expected line after psql returned."""
+        mark = self.log.mark()
+        out = psql(db, sql)
+        t0 = time.time()
+        want = [(e, 1) if isinstance(e, str) else e for e in expect]
+        got, lines, lat = {}, [], None
+        while True:
+            lines = self.log.since(mark)
+            probe = [l for l in lines if PROBE in l]
+            got = {e: sum(1 for l in probe if re.search(e, l)) for e, _ in want}
+            if all(got[e] >= n for e, n in want):
+                lat = round(time.time() - t0, 2)
+                break
+            if time.time() - t0 > wait:
+                break
+            time.sleep(0.02)
+        time.sleep(settle)  # whatever else X2 does about it
+        lines = self.log.since(mark)
+        probe = [l.split(PROBE + " ", 1)[1] for l in lines if PROBE in l]
+        warned = [l for l in lines if re.search(r" (WARN|ERROR) ", l)]
+        bad = [l for l in warned if not any(re.search(a, l) for a in allow)]
+        if warned and not bad:
+            note = (note + "; " if note else "") + f"{len(warned)} expected WARN/ERROR line(s) of the core: {warned[0].split(' ', 1)[1][:110]}"
+        bad += [l for l in probe if any(re.search(f, l) for f in forbid)]
+        missing = [e for e, n in want if got.get(e, 0) < n]
+        ok = not missing and not bad
+        self.record(name, ok, lat, probe, missing, bad, out, note)
+        return ok
+
+    def record(self, name, ok, lat, probe, missing, bad, out="", note=""):
+        shown = probe if len(probe) <= 6 else probe[:3] + [f"... {len(probe) - 5} more ..."] + probe[-2:]
+        res = {"case": "sync", "step": name, "group": "sync", "verdict": "pass" if ok else "fail", "latency": lat,
+               "probe_lines": len(probe), "missing": missing, "bad": bad, "note": note}
+        self.results.append(res)
+        print(f"{'PASS' if ok else 'FAIL'}       sync: {name}  (latency {lat} s, {len(probe)} probe lines)", flush=True)
+        if not ok or self.args.verbose:
+            for l in shown:
+                print(f"      X2: {l}")
+            for m in missing:
+                print(f"      missing: {m}")
+            for b in bad:
+                print(f"      unexpected: {b}")
+            if note:
+                print(f"      {note}")
+
+    def ids(self):
+        q = lambda sql: psql(DB_B, sql)
+        self.alice = int(q("SELECT id FROM users WHERE lower(user_name)='alice'"))
+        self.bob = int(q("SELECT id FROM users WHERE lower(user_name)='bob'"))
+        self.chan_a = int(q("SELECT id FROM channels WHERE lower(name)='#cs-a'"))
+        self.chan_b = int(q("SELECT id FROM channels WHERE lower(name)='#cs-b'"))
+
+    # -- the cases ---------------------------------------------------------------------------------------------
+
+    def run(self):
+        probe_seen = [l for l in self.log.since(0) if PROBE in l and "InitialLoad" in l]
+        if not probe_seen:
+            sys.exit(f"{self.args.rw_log} has no {PROBE} lines: run an X2 built with tools/cservice-diff/cache-probe.patch")
+        self.ids()
+        n = self.runner.run_id
+        a, b, al = self.chan_a, self.chan_b, self.alice
+        t = NOW
+        print("\n== sync stage: rows changed in copy B ==", flush=True)
+
+        # users
+        self.step("user insert", f"INSERT INTO users (user_name, password, email, language_id, last_updated, last_updated_by) "
+                  f"VALUES ('dave{n}', 'x', 'dave@example.test', 1, {t}, 'sync stage');",
+                  [r"Notify UserAdded \{ id: \d+ \}"])
+        dave = int(psql(DB_B, f"SELECT id FROM users WHERE user_name='dave{n}'"))
+        self.step("user update (email)", f"UPDATE users SET email='dave2@example.test', last_updated={t} WHERE id={dave};",
+                  [rf"Notify UserChanged \{{ id: {dave}, old_name: \"dave{n}\", flags_before: 0, flags_after: 0 \}}"])
+        self.step("user rename", f"UPDATE users SET user_name='Dave{n}', last_updated={t} WHERE id={dave};",
+                  [rf"Notify UserChanged \{{ id: {dave}, old_name: \"dave{n}\""])
+
+        # levels
+        lv = f"channel_id={a} AND user_id={dave}"
+        self.step("level insert", f"INSERT INTO levels (channel_id, user_id, access, flags, added, added_by, last_modif, "
+                  f"last_modif_by, last_updated) VALUES ({a}, {dave}, 100, 0, {t}, 'sync', {t}, 'sync', {t});",
+                  [rf"Notify LevelAdded \{{ channel_id: {a}, user_id: {dave} \}}"])
+        self.step("level update", f"UPDATE levels SET access=250, flags=1, last_updated={t} WHERE {lv};",
+                  [rf"Notify LevelChanged \{{ channel_id: {a}, user_id: {dave} \}}"])
+        self.step("level delete", f"DELETE FROM levels WHERE {lv};",
+                  [rf"Notify LevelRemoved \{{ channel_id: {a}, user_id: {dave} \}}"])
+
+        # bans
+        self.step("ban insert", f"INSERT INTO bans (channel_id, banmask, set_by, set_ts, level, expires, reason, last_updated) "
+                  f"VALUES ({a}, '*!*@sync{n}.example.test', 'sync', {t}, 75, {t} + 3600, 'sync stage', {t});",
+                  [rf"Notify BanAdded \{{ channel_id: {a}, id: \d+ \}}"])
+        bid = int(psql(DB_B, f"SELECT id FROM bans WHERE banmask='*!*@sync{n}.example.test'"))
+        self.step("ban update", f"UPDATE bans SET reason='sync stage 2', last_updated={t} WHERE id={bid};",
+                  [rf"Notify BanChanged \{{ channel_id: {a}, id: {bid} \}}"])
+        self.step("ban delete", f"DELETE FROM bans WHERE id={bid};",
+                  [rf"Notify BanRemoved \{{ channel_id: {a}, id: {bid}, banmask: \"\*!\*@sync{n}.example.test\" \}}"])
+
+        # channels: register (insert with registered_ts), levels and bans of it, purge (registered_ts = 0), register
+        # again, delete
+        cn = f"#cs-sync{n}"
+        self.step("channel register (insert with registered_ts)",
+                  f"INSERT INTO channels (name, flags, channel_ts, registered_ts, last_updated, description) "
+                  f"VALUES ('{cn}', 0, {t}, {t}, {t}, 'sync stage');", [r"Notify ChannelRegistered \{ id: \d+ \}"])
+        cid = int(psql(DB_B, f"SELECT id FROM channels WHERE name='{cn}'"))
+        self.step("level on the new channel",
+                  f"INSERT INTO levels (channel_id, user_id, access, flags, added, added_by, last_modif, last_modif_by, "
+                  f"last_updated) VALUES ({cid}, {dave}, 500, 0, {t}, 'sync', {t}, 'sync', {t});",
+                  [rf"Notify LevelAdded \{{ channel_id: {cid}, user_id: {dave} \}}"])
+        self.step("ban on the new channel",
+                  f"INSERT INTO bans (channel_id, banmask, set_by, set_ts, level, expires, reason, last_updated) "
+                  f"VALUES ({cid}, '*!*@nc{n}.example.test', 'sync', {t}, 75, 0, 'sync stage', {t});",
+                  [rf"Notify BanAdded \{{ channel_id: {cid}, id: \d+ \}}"])
+        self.step("channel update (description)", f"UPDATE channels SET description='sync stage 2', last_updated={t} WHERE id={cid};",
+                  [rf"Notify ChannelChanged \{{ id: {cid} \}}"])
+        self.step("channel purge (registered_ts = 0)", f"UPDATE channels SET registered_ts=0, last_updated={t} WHERE id={cid};",
+                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\" \}}"],
+                  note="its level and ban go out of the cache with it: no separate lines are expected")
+        self.step("channel register again (registered_ts set); its level and ban come back",
+                  f"UPDATE channels SET registered_ts={t}, last_updated={t} WHERE id={cid};",
+                  [rf"Notify ChannelRegistered \{{ id: {cid} \}}", rf"Notify LevelAdded \{{ channel_id: {cid}, user_id: {dave} \}}",
+                   rf"Notify BanAdded \{{ channel_id: {cid}, id: \d+ \}}"])
+        self.step("channel row deleted (its level and ban first, as the foreign keys need)",
+                  f"DELETE FROM bans WHERE channel_id={cid}; DELETE FROM levels WHERE channel_id={cid}; "
+                  f"DELETE FROM channels WHERE id={cid};",
+                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\" \}}"])
+
+        # the other tables
+        self.step("fingerprint insert and delete",
+                  f"INSERT INTO users_fingerprints (user_id, fingerprint, added_ts, added_by) VALUES ({dave}, 'fp{n}', {t}, 'sync'); "
+                  f"SELECT pg_sleep(0.5); DELETE FROM users_fingerprints WHERE fingerprint='fp{n}';",
+                  [rf"Notify Fingerprint \{{ fingerprint: \"fp{n}\", user_id: {dave}, change: Added \}}",
+                   rf"Notify Fingerprint \{{ fingerprint: \"fp{n}\", user_id: {dave}, change: Removed \}}"], settle=2.0)
+        self.step("ip_restrict insert and delete",
+                  f"INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry) VALUES ({dave}, {t}, 1, 1, '192.0.2.0/24', 0); "
+                  f"SELECT pg_sleep(0.5); DELETE FROM ip_restrict WHERE user_id={dave};",
+                  [rf"Notify IpRestrict \{{ user_id: {dave}, id: \d+, change: Added \}}",
+                   rf"Notify IpRestrict \{{ user_id: {dave}, id: \d+, change: Removed \}}"], settle=2.0)
+        self.step("noreg insert and delete",
+                  f"INSERT INTO noreg (user_name, type, never_reg, for_review, expire_time, created_ts, set_by, reason) "
+                  f"VALUES ('nr{n}', 2, 1, 0, 0, {t}, 'sync', 'sync stage'); SELECT pg_sleep(0.5); DELETE FROM noreg WHERE user_name='nr{n}';",
+                  [r"Notify NoReg \{ id: \d+, change: Added \}", r"Notify NoReg \{ id: \d+, change: Removed \}"], settle=2.0)
+        self.step("whitelist insert and delete",
+                  f"INSERT INTO whitelist (ip, addedby, addedon, expiresat) VALUES ('192.0.2.{int(n, 16) % 200 + 1}', 'sync', {t}, 0); "
+                  f"SELECT pg_sleep(0.5); DELETE FROM whitelist WHERE addedby='sync';",
+                  [r"Notify Whitelist \{ id: \d+, change: Added \}", r"Notify Whitelist \{ id: \d+, change: Removed \}"], settle=2.0)
+        self.step("gline insert and delete",
+                  f"INSERT INTO glines (host, addedby, addedon, expiresat, lastupdated, reason) VALUES ('*@sync{n}.example.test', 'sync', {t}, {t} + 3600, {t}, 'sync stage'); "
+                  f"SELECT pg_sleep(0.5); DELETE FROM glines WHERE addedby='sync';",
+                  [r"Notify Gline \{ id: \d+, change: Added \}", r"Notify Gline \{ id: \d+, change: Removed \}"], settle=2.0)
+        # dave goes (its fingerprint rows cascade; users_lastseen has none)
+        self.step("user delete (not logged in; its users_lastseen row, made by GNUWorld's t_new_user, first)",
+                  f"DELETE FROM users_lastseen WHERE user_id={dave}; DELETE FROM users WHERE id={dave};",
+                  [rf"Notify UserRemoved \{{ id: {dave}, user_name: \"Dave{n}\", sessions: \[\] \}}"])
+
+    def bulk(self):
+        """300 rows in one transaction: insert, update, delete (more than 200 keys at once run the reconcile)."""
+        n, t = self.runner.run_id, NOW
+        self.step("bulk insert: 300 users in one transaction",
+                  f"BEGIN; INSERT INTO users (user_name, password, email, language_id, last_updated, last_updated_by) "
+                  f"SELECT 'bulk{n}_' || g, 'x', 'b@example.test', 1, {t}, 'sync stage' FROM generate_series(1, 300) g; COMMIT;",
+                  [(r"(Notify|Reconcile) UserAdded \{ id: \d+ \}", 300)], wait=15, settle=2.0, allow=[BULK_WARN])
+        self.step("bulk update: 300 users in one transaction",
+                  f"BEGIN; UPDATE users SET email='b2@example.test', last_updated={t} WHERE user_name LIKE 'bulk{n}\\_%'; COMMIT;",
+                  [(r"(Notify|Reconcile) UserChanged \{ id: \d+, old_name: \"bulk", 300)], wait=15, settle=2.0, allow=[BULK_WARN])
+        self.step("bulk delete: 300 users in one transaction",
+                  f"BEGIN; DELETE FROM users_lastseen WHERE user_id IN (SELECT id FROM users WHERE user_name LIKE 'bulk{n}\\_%'); "
+                  f"DELETE FROM users WHERE user_name LIKE 'bulk{n}\\_%'; COMMIT;",
+                  [(r"(Notify|Reconcile) UserRemoved \{ id: \d+, user_name: \"bulk", 300)], wait=15, settle=2.0, allow=[BULK_WARN])
+
+    def reconnect(self):
+        """The listener's connection is lost, a change is made at the same moment (no notification reaches X2), and
+        the reconcile that follows the reconnect finds it; then copy B's container is restarted."""
+        a, t, n = self.chan_a, NOW, self.runner.run_id
+        kill = ("SELECT count(*) FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE pid <> pg_backend_pid() AND query ILIKE 'LISTEN%') k;")
+        self.step("change made while the listener is down, found by the reconcile after it reconnects",
+                  f"{kill} INSERT INTO bans (channel_id, banmask, set_by, set_ts, level, expires, reason, last_updated) "
+                  f"VALUES ({a}, '*!*@down{n}.example.test', 'sync', {t}, 75, 0, 'while down', {t});",
+                  [rf"Reconcile BanAdded \{{ channel_id: {a}, id: \d+ \}}"], wait=8, allow=[LISTENER_DOWN],
+                  note="the line says Reconcile, not Notify: the notification was lost")
+        self.step("cleanup of that ban", f"DELETE FROM bans WHERE banmask='*!*@down{n}.example.test';",
+                  [rf"Notify BanRemoved \{{ channel_id: {a}"])
+        # a notification trigger switched off: a change nobody notifies, found by the next reconcile
+        self.step("a change with the trigger disabled is not seen at once",
+                  f"ALTER TABLE bans DISABLE TRIGGER rw_cs_notify; INSERT INTO bans (channel_id, banmask, set_by, set_ts, level, expires, reason, last_updated) "
+                  f"VALUES ({a}, '*!*@silent{n}.example.test', 'sync', {t}, 75, 0, 'silent', {t}); ALTER TABLE bans ENABLE TRIGGER rw_cs_notify;",
+                  [], wait=0, settle=3.0, note="no probe line expected until a reconcile (the 10-minute timer, or a reconnect)")
+        # restart copy B's container: the core's listener reconnects and X2 reconciles
+        mark = self.log.mark()
+        print("      restarting copy B's container ...", flush=True)
+        r = subprocess.run(["docker", "--context", DOCKER_CONTEXT, "restart", DB_B], capture_output=True, text=True, timeout=120)
+        t0 = time.time()
+        end = time.time() + 90
+        found = None
+        while time.time() < end:
+            lines = self.log.since(mark)
+            if any(PROBE in l and "Reconcile BanAdded" in l and f"id: " in l for l in lines):
+                found = round(time.time() - t0, 1)
+                break
+            time.sleep(0.25)
+        lines = self.log.since(mark)
+        rel = [l.split("rustworld", 1)[-1][:160] for l in lines if "listener" in l or "database" in l or PROBE in l]
+        self.record("copy B restarted: the listener reconnects and a reconcile finds the silent ban", found is not None,
+                    found, [l.split(PROBE + " ", 1)[1] for l in lines if PROBE in l], [] if found else ["Reconcile BanAdded"], [],
+                    note="log: " + " | ".join(rel[:6]))
+        psql(DB_B, f"DELETE FROM bans WHERE banmask='*!*@silent{n}.example.test';")
+        time.sleep(2)
+
+    # -- web notices ---------------------------------------------------------------------------------------------
+
+    def webnotices(self):
+        """The same notice inserted into both copies: X's relay (webrelay_interval 10 s) and X2's (on the insert)
+        must show the same text in the relay channel, and each must delete the row. A notice dated 8 s ahead must
+        wait for its time on both sides."""
+        n = self.runner.run_id
+        obs = self.runner.new_client(label="w")
+        for ch in (RELAY_GW, RELAY_RW):
+            obs.send(f"JOIN {ch}")
+        time.sleep(1.5)
+        print("\n== web notices (copy A and B, the same row) ==", flush=True)
+        texts = [f"sync stage notice {n}: plain", f"sync stage notice {n}: 100% %s %n {{braces}} café ☃ #x",
+                 f"sync stage notice {n}: " + "x" * 220]
+        for i, text in enumerate(texts):
+            mark = obs.mark()
+            t0 = time.time()
+            q = f"INSERT INTO webnotices (created_ts, contents) VALUES ({NOW}, $q${text}$q$);"
+            psql(DB_B, q)
+            psql(DB_A, q)
+            lat = {}
+            end = t0 + 30
+            while time.time() < end and len(lat) < 2:
+                for t, l in obs.since(mark):
+                    if f"notice {n}: " in l and text[:40] in l:
+                        side = "gw" if RELAY_GW in l else "rw" if RELAY_RW in l else None
+                        if side and side not in lat:
+                            lat[side] = (round(t - t0, 2), normalise(l, obs.nick))
+                time.sleep(0.05)
+            gw, rw = lat.get("gw"), lat.get("rw")
+            same = gw is not None and rw is not None and gw[1].rstrip("\x00 ") == rw[1]
+            ok = same
+            left = {c: int(psql(db, f"SELECT count(*) FROM webnotices WHERE contents LIKE 'sync stage notice {n}%'")) for c, db in (("A", DB_A), ("B", DB_B))}
+            res = {"case": "sync", "step": f"web notice {i + 1}", "group": "sync", "verdict": "pass" if ok and not left["B"] else "fail",
+                   "latency": [gw[0] if gw else None, rw[0] if rw else None], "gw": gw[1] if gw else None, "rw": rw[1] if rw else None,
+                   "rows_left": left}
+            self.results.append(res)
+            print(f"{'PASS' if res['verdict'] == 'pass' else 'FAIL'}       sync: web notice {i + 1} (X {gw[0] if gw else None} s, X2 {rw[0] if rw else None} s; rows left A {left['A']}, B {left['B']})", flush=True)
+            if res["verdict"] != "pass" or self.args.verbose:
+                print(f"      X : {gw[1] if gw else None!r}\n      X2: {rw[1] if rw else None!r}")
+            psql(DB_A, f"DELETE FROM webnotices WHERE contents LIKE 'sync stage notice {n}%'")
+        # a notice dated in the future waits
+        mark = obs.mark()
+        t0 = time.time()
+        q = f"INSERT INTO webnotices (created_ts, contents) VALUES ({NOW} + 9, 'sync stage notice {n}: later');"
+        psql(DB_B, q)
+        psql(DB_A, q)
+        seen = {}
+        while time.time() < t0 + 40 and len(seen) < 2:
+            for t, l in obs.since(mark):
+                if f"notice {n}: later" in l:
+                    seen.setdefault("gw" if RELAY_GW in l else "rw", round(t - t0, 2))
+            time.sleep(0.05)
+        ok = all(k in seen and seen[k] >= 8.0 for k in ("gw", "rw"))
+        self.results.append({"case": "sync", "step": "web notice dated 9 s ahead", "group": "sync", "verdict": "pass" if ok else "fail", "seen_after_s": seen})
+        print(f"{'PASS' if ok else 'FAIL'}       sync: web notice dated 9 s ahead (seen after {seen} s; due at 9)", flush=True)
+        psql(DB_A, f"DELETE FROM webnotices WHERE contents LIKE 'sync stage notice {n}%'")
+        psql(DB_B, f"DELETE FROM webnotices WHERE contents LIKE 'sync stage notice {n}%'")
+        obs.quit()
+
+    # -- account flags -------------------------------------------------------------------------------------------
+
+    def mesh_accounts(self, nicks):
+        """The account (name, id, flags) the mesh holds for each nick, from a hub's admin API `/state` (the replicated
+        users; the gateway sends no flag change to the P10 side while `network_features` is off, so the P10 side of
+        the run, the socket log, never shows an `AC` for a change)."""
+        req = urllib.request.Request(f"http://127.0.0.1:35500/state", headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            users = json.load(r)["state"]["users"]
+        out = {}
+        for u in (users.values() if isinstance(users, dict) else users):
+            if u["nick"] in nicks and u.get("account"):
+                m = u.get("account_meta") or {}
+                out[u["nick"]] = (u["account"], m.get("id", 0), m.get("flags", 0))
+        return out
+
+    def accounts(self):
+        """Account flags, X2 against X, as the mesh holds them (see `mesh_accounts`).
+
+        1. alice, bob and carol log in to the mesh by SASL (the policy backend's accounts); both services bind them.
+           `users.flags` is set in copy B alone: X2 pushes the flags (an `account.set`), and the mesh shows them.
+        2. The same flags are set in copy A alone, and the stage waits for X's poll (`update_interval`, 180 s; it only
+           refreshes X's cache of the users). GNUWorld's `UpdateAccountFlags` writes its `AC` only when the uplink's
+           protocol is 11 or more (src/server.cc 3076) and the gateway says J10, so X pushes nothing to the SASL
+           sessions: the mesh must still show X2's flags after the wait (nothing is pushed twice or taken back).
+        3. Plain clients log in to X (`/msg X@services.testnet login`): X's login path sends an `AC` (the user's id and
+           flags, unconditionally, src/server.cc 2594-2603). The account and flags the mesh holds for them must equal
+           what X2 pushed to the SASL sessions of the same accounts; the ids differ by design (X's login stamps the
+           cservice user id, the SASL session keeps the policy backend's id), which is reported, not failed."""
+        print("\n== account flags: SASL sessions (X2 pushes), then logins to X ==", flush=True)
+        with open(self.args.admin_token) as fh:
+            self.token = fh.read().strip()
+        passwords = {}
+        with open(self.args.accounts_file) as fh:
+            for line in fh:
+                w = line.split()
+                if len(w) == 2 and not line.startswith("#") and w[0] in ACCOUNTS:
+                    passwords[w[0]] = w[1]
+        run = self.runner.run_id
+        sess, nick = {}, {}
+        for i, (acct, pw) in enumerate(ACCOUNTS.items()):
+            sess[acct] = Client(f"cs{acct}{run}"[:12], f"sa{i}{run}"[:10], PORTS[i], sasl=(acct, pw))
+            nick[acct] = sess[acct].nick
+        time.sleep(3)
+        for acct, c in sess.items():
+            notices = [l.split(" :", 1)[1][:44] for _, l in c.since(0) if "NOTICE" in l and ("X!" in l or "X2!" in l)]
+            print(f"      {acct}: SASL session, mesh account {self.mesh_accounts(nick.values()).get(nick[acct])}; "
+                  f"services said to it: {notices}", flush=True)
+        # users.flags -> the flags GNUWorld's flagMap makes. `plain`: flags X accepts a login with (enable_totp is 0 in
+        # the run, so the TOTP flags do not stop it): alice TOTP_ENABLED + CERT_DISABLE_TOTP + WEB_DISABLE_TOTP = 0x61,
+        # bob only flags GNUWorld does not map (OPER, NOPURGE) = none, carol those and TOTP_REQ_IPR = 0x63.
+        # `suspend`: GLOBAL_SUSPEND with others (X refuses the login of such a user): alice 0x05, carol every mapped
+        # flag 0x7f; checked on X2 alone.
+        plain = {"alice": (0x6400, 0x61), "bob": (0x120, 0x00), "carol": (0x6C00, 0x63)}
+        suspend = {"alice": (0x401, 0x05), "carol": (0x7C09, 0x7F)}
+
+        def push(db, setting, side):
+            """Sets users.flags in `db`; returns the mesh's (account, id, flags) of each SASL session once X2 has
+            pushed them (up to 20 s) and the seconds it took."""
+            before = self.mesh_accounts(nick.values())
+            t0 = time.time()
+            for acct, (f, _) in setting.items():
+                psql(db, f"UPDATE users SET flags={f}, last_updated={NOW} WHERE lower(user_name)='{acct}';")
+            want = {nick[a]: (a, before[nick[a]][1], e) for a, (_, e) in setting.items() if e != before[nick[a]][2]}
+            at, got = {}, {}
+            while time.time() < t0 + 20 and len(at) < len(want):
+                got = self.mesh_accounts(nick.values())
+                at.update({n: round(time.time() - t0, 1) for n, v in want.items() if got.get(n) == v and n not in at})
+                time.sleep(0.2)
+            for acct, (f, exp) in setting.items():
+                mv = got.get(nick[acct]) or self.mesh_accounts(nick.values()).get(nick[acct])
+                ok = mv is not None and mv[2] == exp and (exp == before[nick[acct]][2] or nick[acct] in at)
+                self.results.append({"case": "sync", "step": f"{side} pushes account flags: {acct} users.flags={f:#x}", "group": "accounts",
+                                     "verdict": "pass" if ok else "fail", "mesh": mv, "expected_flags": exp, "after_s": at.get(nick[acct])})
+                print(f"{'PASS' if ok else 'FAIL'}       accounts: {side}, {acct} users.flags={f:#x}: mesh account {mv}, expected flags "
+                      f"{exp:#x}, pushed after {at.get(nick[acct])} s", flush=True)
+            return {a: self.mesh_accounts(nick.values()).get(nick[a]) for a in setting}
+
+        x2 = push(DB_B, plain, "X2")
+        push(DB_B, suspend, "X2 (GLOBAL_SUSPEND)")
+        push(DB_B, plain, "X2 (back)")
+        # copy A alone, then X's poll
+        for acct, (f, _) in plain.items():
+            psql(DB_A, f"UPDATE users SET flags={f}, last_updated={NOW} WHERE lower(user_name)='{acct}';")
+        print(f"      flags set in copy A; waiting {self.args.ac_wait} s for X's poll (it never pushes flags to a J10 uplink) ...", flush=True)
+        time.sleep(self.args.ac_wait)
+        after = {a: self.mesh_accounts(nick.values()).get(nick[a]) for a in plain}
+        ok = after == x2
+        self.results.append({"case": "sync", "step": "X pushes nothing to the SASL sessions at its poll", "group": "accounts",
+                             "verdict": "pass" if ok else "fail", "mesh_before": x2, "mesh_after": after})
+        print(f"{'PASS' if ok else 'FAIL'}       accounts: after X's poll the mesh still shows X2's flags: {ok}", flush=True)
+        # X's login path. The SASL sessions end first (X counts them as logins: maxlogins is 1).
+        for c in sess.values():
+            c.quit()
+        time.sleep(2)
+        logins = {}
+        for i, acct in enumerate(plain):
+            c = Client(f"cp{acct}{run}"[:12], f"lp{i}{run}"[:10], PORTS[i + 1])
+            c.send(f"PRIVMSG X@{GW_SERVER} :login {acct} {passwords[acct]}")
+            logins[acct] = c
+        time.sleep(4)
+        mesh = self.mesh_accounts([c.nick for c in logins.values()])
+        for acct, (f, exp) in plain.items():
+            said = [l.split(" :", 1)[1][:60] for _, l in logins[acct].since(0) if "NOTICE" in l and "X!" in l]
+            xv, sv = mesh.get(logins[acct].nick), x2[acct]
+            ok = xv is not None and sv is not None and xv[0] == sv[0] and xv[2] == sv[2] == exp
+            self.results.append({"case": "sync", "step": f"AC flags, X's login against X2's push: {acct} users.flags={f:#x}", "group": "accounts",
+                                 "verdict": "pass" if ok else "fail", "X_login": xv, "X2_sasl": sv, "expected_flags": exp, "x_said": said})
+            print(f"{'PASS' if ok else 'FAIL'}       accounts: {acct}: X's login AC left the mesh at (account, id, flags) {xv}; "
+                  f"X2's push had left the SASL session at {sv}; expected flags {exp:#x}", flush=True)
+            if not ok or self.args.verbose:
+                print(f"      X said: {said}")
+        self.sessions = {"plain-" + a: c for a, c in logins.items()}
+        # leave both copies' flags at 0 again
+        for db in (DB_A, DB_B):
+            psql(db, f"UPDATE users SET flags=0, last_updated={NOW} WHERE lower(user_name) IN ('alice','bob','carol');")
+        time.sleep(1.5)
+
+    def user_delete_bound(self):
+        """bob is logged in on the mesh; his row (and what references it) is deleted in copy B: the binding goes."""
+        b = self.bob
+        t0 = self.log.mark()
+        ok = self.step("user delete while logged in (bob): the binding is dropped",
+                       f"DELETE FROM levels WHERE user_id={b}; DELETE FROM users_lastseen WHERE user_id={b}; DELETE FROM users WHERE id={b};",
+                       [rf"Notify UserRemoved \{{ id: {b}, user_name: \"bob\", sessions: \[SessionId\(\d+\)(, SessionId\(\d+\))*\] \}}"],
+                       note="X2 also logs 'user bob removed from the database; 1 session(s) no longer bound to it'")
+        lines = [l for l in self.log.since(t0) if "no longer bound" in l]
+        print(f"      log: {[l.split('accounts: ')[-1] for l in lines]}")
+        for c in getattr(self, "sessions", {}).values():
+            c.quit()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--only", action="append", help="run only cases whose name or group matches (repeatable)")
@@ -519,16 +991,43 @@ def main():
     p.add_argument("--min-wait", type=float, default=1.2, help="least seconds to wait for replies")
     p.add_argument("--quiet", type=float, default=1.0, help="seconds without a reply before a case ends")
     p.add_argument("--max-wait", type=float, default=20.0, help="most seconds to wait for replies")
+    p.add_argument("--sync", action="store_true", help="after the stage 1 cases, run the phase 2 sync stage (README.md)")
+    p.add_argument("--sync-only", action="store_true", help="run only the phase 2 sync stage and the account flags")
+    p.add_argument("--parts", default="rows,bulk,notices,accounts,delete,reconnect",
+                   help="the parts of the sync stage to run, in this order (default all; `delete` needs `accounts`)")
+    p.add_argument("--rw-log", help="X2's log file (an X2 built with cache-probe.patch); needed by the sync stage")
+    p.add_argument("--ac-wait", type=int, default=190, help="seconds to wait for GNUWorld's update poll (update_interval 180) (default 190)")
+    p.add_argument("--admin-token", default=os.path.expanduser("~/.config/ircu3/harness-admin-token"),
+                   help="bearer token of the mesh's admin API (hub1 is on 127.0.0.1:35500; read only: /state)")
+    p.add_argument("--accounts-file", default=os.path.expanduser("~/.config/ircu3/irc-up-cs/accounts.txt"),
+                   help="the run's accounts.txt (the passwords of alice, bob and carol for X's LOGIN; read only)")
     p.add_argument("--json", help="write the results to this file")
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    r.run_cases(args.only)
-    if not args.no_flood and not args.only:
+    if not args.sync_only:
+        r.run_cases(args.only)
+    if not args.no_flood and not args.only and not args.sync_only:
         r.flood_case("HELP")
         r.flood_case("SHOWIGNORE", 14)  # 3 points a line
         r.flood_case("HELP LOGIN", 12)  # a two-word command (the flood relay line names both words)
-    bad = r.summary()
+    bad = r.summary() if not args.sync_only else 0
+    if args.sync or args.sync_only:
+        if not args.rw_log:
+            sys.exit("--rw-log is needed by the sync stage")
+        ss = SyncStage(args, r)
+        parts = args.parts.split(",")
+        ss.ids()
+        for name, fn in (("rows", ss.run), ("bulk", ss.bulk), ("notices", ss.webnotices), ("accounts", ss.accounts),
+                         ("delete", ss.user_delete_bound), ("reconnect", ss.reconnect)):
+            if name in parts:
+                fn()
+        failed = [x for x in ss.results if x["verdict"] == "fail"]
+        print(f"\n== sync stage ==\nchecks: {len(ss.results)}  pass: {len(ss.results) - len(failed)}  fail: {len(failed)}")
+        for x in failed:
+            print(f"FAIL {x['step']}")
+        bad += len(failed)
+        r.results += ss.results
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(r.results, fh, indent=1)
