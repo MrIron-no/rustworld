@@ -209,8 +209,8 @@ async fn the_client_limit_stops_after_twenty_failures() {
 }
 
 /// The alert (7274-7307): `FAILED_LOGINS` 50 is passed when the user's count before this failure is above it, so the
-/// 52nd wrong password alerts `priv_relay_channel` with the count (51) and the check digit; the next within
-/// `FAILED_LOGINS_RATE` (900) does not, one 901 s later does.
+/// 52nd wrong password alerts `priv_relay_channel` with the count (51) and the check digit; the next ones do not
+/// while the last alert is not older than `FAILED_LOGINS_RATE` (900 s: 900 s after it still not, 901 s after it does).
 #[tokio::test]
 async fn the_alert_fires_on_the_fifty_second_failure() {
     let Some((mut m, ctx, log, net, _db)) = module_started("auth_alert", "", &passwords("")).await
@@ -318,7 +318,8 @@ async fn totp_tokens() {
         &crate::auth::crypto::base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").unwrap(),
         (NOW / 30) as u64,
         6,
-    );
+    )
+    .unwrap();
     let failed = m.flood().auth(ALICE).failed_logins;
     m.cache.user_mut(alice).unwrap().record.totp_key = "1!".into();
     assert_eq!(
@@ -454,6 +455,38 @@ async fn the_same_ip_exception() {
     assert_eq!(
         login(&mut m, &ctx, &net, &from_bob).await.0,
         AuthResult::Succeeded
+    );
+    // `LOGINS_FROM_SAME_IP` is a cap (7185): with ALICE and BOB bound, a third session from the same IP is refused.
+    assert_eq!(m.cache().user(alice).unwrap().rt.sessions, [ALICE, BOB]);
+    let mut third = request(&net, crate::testkit::CAROL, "alice", "alicepass");
+    third.ip = "192.0.2.1".into();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &third).await.0,
+        AuthResult::MlExceeded
+    );
+}
+
+/// Failure texts are English whatever the user's language (`getResponse(NULL, …)`, cservice.cc 7246-7247): alice of
+/// language 2 (French has response 17) gets the English text.
+#[tokio::test]
+async fn failure_texts_are_english() {
+    let setup = passwords("UPDATE users SET language_id = 2 WHERE user_name = 'alice';");
+    let Some((mut m, ctx, log, net, _db)) = module_started("auth_english", "", &setup).await else {
+        return;
+    };
+    assert!(
+        m.texts()
+            .response(Some(2), 17, "")
+            .starts_with("AUTHENTIFICATION")
+    );
+    let req = request(&net, ALICE, "alice", "wrong");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::InvalidPass
+    );
+    assert_eq!(
+        notices_to(&log, ALICE).await,
+        ["AUTHENTICATION FAILED as alice (Invalid Password)"]
     );
 }
 

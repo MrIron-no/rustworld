@@ -34,7 +34,8 @@ impl ModuleHost {
             .iter()
             .position(|s| s.instance == instance && s.generation == generation)
         else {
-            tracing::debug!(target: TARGET, instance, generation, ?req, "request from a stale context dropped");
+            let request = req.kind_name();
+            tracing::debug!(target: TARGET, instance, generation, request, "request from a stale context dropped");
             return None;
         };
         let slot = &self.slots[idx];
@@ -59,7 +60,7 @@ impl ModuleHost {
                 instance,
                 generation,
                 state = ?slot.state,
-                ?req,
+                request = req.kind_name(),
                 "request from a module that is not running dropped"
             );
             return None;

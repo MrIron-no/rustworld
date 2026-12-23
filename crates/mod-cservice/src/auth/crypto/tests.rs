@@ -170,3 +170,22 @@ fn bad_totp_keys_are_errors() {
     assert_eq!(base32_decode("MZXW6==="), Some(b"foo".to_vec()));
     assert_eq!(base32_decode("MZXW6"), Some(b"foo".to_vec()));
 }
+
+/// L8, L1: an empty alphabet is an error, not a panic; HOTP of other than 6-8 digits is none; a parsed record's
+/// iterations stay within 1 to 100 000 (R32).
+#[test]
+fn bounds_are_errors_not_panics() {
+    assert!(random_string(b"", 8).is_err());
+    assert!(
+        hotp(b"k", 1, 5).is_none() && hotp(b"k", 1, 10).is_none() && hotp(b"k", 1, 6).is_some()
+    );
+    let rec = scram_record_with_salt("p", b"salt");
+    let tail = rec.strip_prefix("SCRAM-SHA-256$4096").unwrap();
+    for bad in ["0", "-1", "100001"] {
+        assert_eq!(
+            parse_scram_record(&format!("SCRAM-SHA-256${bad}{tail}")),
+            Err("iterations out of range")
+        );
+    }
+    assert!(parse_scram_record(&format!("SCRAM-SHA-256$100000{tail}")).is_ok());
+}

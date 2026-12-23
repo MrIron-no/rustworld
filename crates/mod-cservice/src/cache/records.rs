@@ -50,8 +50,8 @@ fn flags(v: &Values, i: usize) -> u32 {
 }
 
 /// A `users` row as `sqlUser::setAllMembers` reads it (sqlUser.cc 118-141; the columns of `sql::user_fields`,
-/// constants.h 42-45).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// constants.h 42-45). Its `Debug` leaves the password, the TOTP key and the SCRAM record out.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct User {
     /// `users.id`.
     pub id: i32,
@@ -81,6 +81,27 @@ pub struct User {
     pub totp_key: String,
     /// `users.scram_record`.
     pub scram_record: String,
+}
+
+impl std::fmt::Debug for User {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("User")
+            .field("id", &self.id)
+            .field("user_name", &self.user_name)
+            .field("password", &"<redacted>")
+            .field("url", &self.url)
+            .field("language_id", &self.language_id)
+            .field("flags", &self.flags)
+            .field("last_updated_by", &self.last_updated_by)
+            .field("last_updated", &self.last_updated)
+            .field("signup_ts", &self.signup_ts)
+            .field("email", &self.email)
+            .field("maxlogins", &self.maxlogins)
+            .field("verificationdata", &self.verificationdata)
+            .field("totp_key", &"<redacted>")
+            .field("scram_record", &"<redacted>")
+            .finish()
+    }
 }
 
 impl User {

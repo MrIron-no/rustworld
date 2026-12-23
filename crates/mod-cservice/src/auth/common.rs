@@ -13,7 +13,8 @@
 //! 8. An admin's relay line (`logAdminMessage` below 900, `logPrivAdminMessage` from 900 with GNUWorld's stray `)`),
 //!    or the greeting (9998) for anyone else (8501-8523).
 //! 9. The network account (`AccountSet`: the user's name, `users.id` and `makeAccountFlags`, R6), unless the client
-//!    came with an account (`LoC`, 8532-8534). A refused account unbinds the session and stops here (R5).
+//!    came with an account (`LoC`, 8532-8534). A refused account unbinds the session, tells it the AUTH_ERROR text
+//!    and stops here (R5).
 //! 10. AUTOHIDE's `+x` (8537-8539) is not done: it needs scope `user.opmode` (ledger, later).
 //! 11. A globally suspended user is told and nothing more is done (8545-8549; reachable only by a live `+r` connect).
 //! 12. Bans on the client's channels (8554-8561, phase 8), auto-op, auto-voice and auto-invite (8563-8685, phase 5)
@@ -29,6 +30,9 @@ use crate::accounts::account_flags;
 use crate::cache::records::{User, user_flags};
 use crate::store::texts::{Arg, fill};
 use crate::store::users::{self, SecHistory};
+
+/// How long the login's `AccountSet` is awaited (M2: a stalled network must not hold the module's event loop).
+pub const ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `language::auth_success` (responses.h 34).
 pub const AUTH_SUCCESS: i32 = 2;
@@ -296,8 +300,9 @@ impl Cservice {
     }
 
     /// Step 9 (cservice.cc 8532-8534; `UserLogin`, src/server.cc 2583-2604): the network account of `session`, the
-    /// user's name, `users.id` and `makeAccountFlags` (R6), sent and its outcome awaited. A refusal unbinds the
-    /// session with a warning and returns `false` (R5); no answer in time is logged and the binding kept.
+    /// user's name, `users.id` and `makeAccountFlags` (R6), sent and its outcome awaited for [`ACCOUNT_TIMEOUT`]. A
+    /// refusal unbinds the session with a warning, tells the client the AUTH_ERROR text and returns `false` (R5); no
+    /// answer in time is logged and the binding kept.
     async fn set_account(&mut self, ctx: &Ctx, session: SessionId, user: &User) -> bool {
         let action = Action::AccountSet {
             target: session,
@@ -305,10 +310,16 @@ impl Cservice {
             id: u64::try_from(user.id).unwrap_or_default(),
             flags: account_flags(user.flags),
         };
-        match ctx.submit_with_outcome(action, None).await {
+        match ctx.submit_with_outcome(action, Some(ACCOUNT_TIMEOUT)).await {
             Outcome::Confirmed => true,
             Outcome::Refused(why) => {
                 self.cache.unbind(session);
+                // R5: the client was told it logged in; it is told it did not.
+                self.notice(
+                    ctx,
+                    session,
+                    &crate::commands::login::auth_error(&user.user_name),
+                );
                 ctx.log_event(
                     Level::WARN,
                     None,

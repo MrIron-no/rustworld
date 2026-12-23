@@ -10,7 +10,8 @@ use tracing::Level;
 
 use crate::Cservice;
 use crate::auth::crypto::{
-    PASSWORD_ALPHABET, make_password, make_scram_record, password_matches, random_string,
+    PASSWORD_ALPHABET, RandomError, make_password, make_scram_record, password_matches,
+    random_string,
 };
 use crate::cache::records::{User, user_flags};
 use crate::dispatch::Request;
@@ -85,6 +86,18 @@ impl Cservice {
     }
 }
 
+/// NEWPASSCommand.cc 133-141: the new SCRAM record, or `None` (the old record stays) with an ERROR when it could not
+/// be made.
+pub(crate) fn new_scram(ctx: &Ctx, made: Result<String, RandomError>) -> Option<String> {
+    match made {
+        Ok(r) => Some(r),
+        Err(e) => {
+            ctx.log_event(Level::ERROR, None, &format!("SCRAM generation error: {e}"));
+            None
+        }
+    }
+}
+
 /// NEWPASS (NEWPASSCommand.cc 51-156): a new salted MD5 and SCRAM record of the words after NEWPASS. No check of the
 /// old password, no notice to the other sessions (as GNUWorld).
 pub async fn newpass(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
@@ -137,14 +150,7 @@ pub async fn newpass(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>
             return true;
         }
     };
-    // NEWPASSCommand.cc 133-141: on a SCRAM failure the old record stays.
-    let scram = match make_scram_record(&pass) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            ctx.log_event(Level::ERROR, None, &format!("SCRAM generation error: {e}"));
-            None
-        }
-    };
+    let scram = new_scram(ctx, make_scram_record(&pass));
     let by = Cservice::mask_of(net, req.from, false).unwrap_or_default();
     let Some(pool) = m.store.as_ref().map(|s| s.pool().clone()) else {
         m.notice(ctx, req.from, NEWPASS_FAILED);

@@ -126,7 +126,7 @@ pub struct Cservice {
     triggers: bool,
     /// Whether a missing `*` has been logged (R10).
     star_warning: crate::access::StarWarning,
-    /// The database time the login delay counts from (R2): the load and every `Resync`.
+    /// The database time the login delay counts from (R2): the load and every `Ready`.
     login_anchor: i64,
     /// The local time of the load, unix milliseconds (R3's live connects come after it).
     loaded_ms: u64,
@@ -196,6 +196,16 @@ impl Cservice {
             .map_err(|e| ModuleError::Other(format!("arming the cache timer: {e}")))?;
         self.cache_timer = Some(id);
         Ok(())
+    }
+
+    /// What the load does once the cache is up, at local time `now_ms`: the load time (R3), the login delay (R2), the
+    /// TOTP switch warning (R11) and the bindings of the snapshot.
+    pub(crate) fn loaded(&mut self, ctx: &Ctx, now_ms: u64) {
+        self.loaded_ms = now_ms;
+        let now = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
+        self.start_login_delay(self.current_time(now));
+        self.warn_totp_switch(ctx);
+        self.bind_all(ctx, &ctx.snapshot(), now);
     }
 
     /// The cache timer: the `users_lastseen` refresh, the timer armed again.
@@ -270,10 +280,7 @@ impl Module for Cservice {
                     "cservice database ready"
                 );
             }
-            self.loaded_ms = rustworld_util::time::now_unix_ms();
-            self.start_login_delay(self.current_time(Cservice::now()));
-            self.warn_totp_switch(ctx);
-            self.bind_all(ctx, &ctx.snapshot(), Cservice::now());
+            self.loaded(ctx, rustworld_util::time::now_unix_ms());
             self.arm_cache(ctx)?;
             self.arm_expire(ctx)
         })
@@ -319,10 +326,16 @@ impl Module for Cservice {
                 } => {
                     self.on_notify(ctx, channel, payload);
                 }
-                NetEvent::Resync => {
+                NetEvent::Ready => {
+                    // R2: a (re)established link starts the login delay; a `Resync` alone (a module that fell
+                    // behind) does not, so an overflowed inbox cannot hold logins back.
                     self.start_login_delay(self.current_time(Cservice::now()));
+                }
+                NetEvent::Resync => {
                     self.reconcile(ctx, &d.snapshot).await;
                     self.bind_all(ctx, &d.snapshot, Cservice::now());
+                    self.flood
+                        .retain_sessions(|s| d.snapshot.users.contains_key(s));
                 }
                 _ => {}
             }

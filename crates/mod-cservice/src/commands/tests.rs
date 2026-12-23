@@ -168,24 +168,14 @@ async fn help_for_a_french_client() {
         now_db: 100,
     };
     let lines = |t: &str| crate::dispatch::notice_lines(t, crate::dispatch::NOTICE_ROOM);
-    assert!(super::info::help(
-        &mut m,
-        &ctx,
-        &net,
-        &request(vec!["HELP", "showignore"])
-    ));
+    assert!(super::info::help(&mut m, &ctx, &net, &request(vec!["HELP", "showignore"])).await);
     assert_eq!(notices_to(&log, ALICE).await, lines(&french));
     sqlx::query("DELETE FROM help WHERE language_id = 2 AND topic = 'SHOWIGNORE'")
         .execute(&db.pool)
         .await
         .unwrap();
     m.store.as_mut().unwrap().reload_texts().await.unwrap();
-    assert!(super::info::help(
-        &mut m,
-        &ctx,
-        &net,
-        &request(vec!["HELP", "showignore"])
-    ));
+    assert!(super::info::help(&mut m, &ctx, &net, &request(vec!["HELP", "showignore"])).await);
     assert_eq!(notices_to(&log, ALICE).await, lines(&english));
 }
 

@@ -108,7 +108,7 @@ impl Cservice {
             .and_then(|id| self.cache.user(id))
             .map(|u| u.record.clone());
         if auth.result == AuthResult::Succeeded
-            && let (Some(user), Some(_)) = (&user, auth.user_id)
+            && let Some(user) = &user
         {
             if let Some(session) = req.session {
                 self.do_common_auth(ctx, net, session, user.id, now, now_db)

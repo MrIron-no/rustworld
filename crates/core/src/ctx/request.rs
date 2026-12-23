@@ -185,6 +185,28 @@ pub enum HostRequest {
 }
 
 impl HostRequest {
+    /// The request's kind for a log line (`submit message`, `set_timer`, ...): never its free text, which may carry a
+    /// secret (a password in a notice).
+    pub fn kind_name(&self) -> String {
+        let name = match self {
+            HostRequest::Submit { action, .. } => return format!("submit {}", action.kind_name()),
+            HostRequest::Ask { .. } => "ask",
+            HostRequest::SubmitPaced { .. } => "submit_paced",
+            HostRequest::PacedTick { .. } => "paced_tick",
+            HostRequest::SetTimer { .. } => "set_timer",
+            HostRequest::CancelTimer { .. } => "cancel_timer",
+            HostRequest::Publish { .. } => "publish",
+            HostRequest::Call { .. } => "call",
+            HostRequest::Listen { .. } => "listen",
+            HostRequest::SubscribeLog { .. } => "subscribe_log",
+            HostRequest::SendAsTemp { .. } => "send_as_temp",
+            HostRequest::SpawnUsers { .. } => "spawn_users",
+            HostRequest::QuitPoolUser { .. } => "quit_pool_user",
+            HostRequest::Control { .. } => "control",
+        };
+        name.to_owned()
+    }
+
     /// The requesting instance and the load generation of its `Ctx`.
     pub fn origin(&self) -> (&str, u64) {
         match self {

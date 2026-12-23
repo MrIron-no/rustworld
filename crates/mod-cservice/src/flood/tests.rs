@@ -286,3 +286,16 @@ fn the_login_fields_go_with_the_client() {
     f.forget(alice().session);
     assert_eq!(f.auth(alice().session), SessionAuth::default());
 }
+
+/// L7: after a `Resync`, the fields of sessions the snapshot no longer has are dropped.
+#[test]
+fn fields_of_vanished_sessions_are_dropped() {
+    let mut f = Flood::default();
+    f.charge(alice().session, None, 3, 100);
+    f.charge(bob().session, None, 3, 100);
+    f.auth_mut(bob().session).failed_logins = 2;
+    f.retain_sessions(|s| *s == alice().session);
+    assert_eq!(f.client(alice().session).points, 3);
+    assert_eq!(f.client(bob().session), ClientData::default());
+    assert_eq!(f.auth(bob().session), SessionAuth::default());
+}

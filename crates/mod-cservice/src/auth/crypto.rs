@@ -37,6 +37,10 @@ pub const SALT_LEN: usize = 8;
 /// `CRYPT_ITERATIONS` (cservice_config.h 125).
 pub const SCRAM_ITERATIONS: u32 = 4096;
 
+/// The most PBKDF2 iterations a parsed SCRAM record may ask for (R32: a record written by another party must not make
+/// a login cost minutes; GNUWorld's parser takes any `int`).
+pub const SCRAM_MAX_ITERATIONS: i32 = 100_000;
+
 /// `CRYPT_SALT_LEN` (cservice_config.h 131).
 pub const SCRAM_SALT_LEN: usize = 16;
 
@@ -51,6 +55,13 @@ pub const TOTP_STEP: u64 = 30;
 #[error("the random source failed: {0}")]
 pub struct RandomError(String);
 
+impl RandomError {
+    /// The error with `why`.
+    pub fn new(why: impl Into<String>) -> RandomError {
+        RandomError(why.into())
+    }
+}
+
 /// `len` bytes from the operating system's random source.
 pub fn random_bytes(len: usize) -> Result<Vec<u8>, RandomError> {
     let mut buf = vec![0u8; len];
@@ -60,9 +71,16 @@ pub fn random_bytes(len: usize) -> Result<Vec<u8>, RandomError> {
     Ok(buf)
 }
 
-/// `len` characters drawn uniformly from `alphabet` (at most 256 characters), from the random source.
+/// `len` characters drawn uniformly from `alphabet` (1 to 256 characters; any other length is an error), from the
+/// random source.
 pub fn random_string(alphabet: &[u8], len: usize) -> Result<String, RandomError> {
-    let n = alphabet.len().clamp(1, 256);
+    if alphabet.is_empty() || alphabet.len() > 256 {
+        return Err(RandomError(format!(
+            "an alphabet of {} characters",
+            alphabet.len()
+        )));
+    }
+    let n = alphabet.len();
     // The largest multiple of `n` that fits in a byte: bytes at or above it are drawn again, so there is no bias.
     let limit = 256 - 256 % n;
     let mut out = String::with_capacity(len);
@@ -139,10 +157,13 @@ fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 
 /// PBKDF2-HMAC-SHA256 (RFC 8018 5.2) of `password` and `salt` with `iterations`, one 32-byte block: OpenSSL's
 /// `PKCS5_PBKDF2_HMAC` as `pbkdf2_sha256` calls it (cservice_crypt.cc 104-112).
+///
+/// `iterations` is clamped to 1 to [`SCRAM_MAX_ITERATIONS`].
 pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
+    let iterations = iterations.clamp(1, SCRAM_MAX_ITERATIONS as u32);
     let mut u = hmac_sha256(password, &[salt, &1u32.to_be_bytes()]);
     let mut out = u;
-    for _ in 1..iterations.max(1) {
+    for _ in 1..iterations {
         u = hmac_sha256(password, &[&u]);
         for (o, b) in out.iter_mut().zip(u.iter()) {
             *o ^= b;
@@ -151,8 +172,8 @@ pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] 
     out
 }
 
-/// A parsed SCRAM record (`ScramParsed`, cservice_crypt.h).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A parsed SCRAM record (`ScramParsed`, cservice_crypt.h). Its `Debug` shows the iterations only.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ScramRecord {
     /// The PBKDF2 iterations.
     pub iterations: i32,
@@ -162,6 +183,17 @@ pub struct ScramRecord {
     pub stored_key: Vec<u8>,
     /// `ServerKey`: `HMAC(SaltedPassword, "Server Key")`.
     pub server_key: Vec<u8>,
+}
+
+impl std::fmt::Debug for ScramRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScramRecord")
+            .field("iterations", &self.iterations)
+            .field("salt", &"<redacted>")
+            .field("stored_key", &"<redacted>")
+            .field("server_key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// The SCRAM record of `plain` with `salt` and [`SCRAM_ITERATIONS`] (cservice_crypt.cc 236-265).
@@ -211,6 +243,9 @@ pub fn parse_scram_record(rec: &str) -> Result<ScramRecord, &'static str> {
         return Err("bad iterations");
     }
     let iterations: i32 = iterations.parse().map_err(|_| "bad iterations")?;
+    if !(1..=SCRAM_MAX_ITERATIONS).contains(&iterations) {
+        return Err("iterations out of range");
+    }
     let (salt, rest) = rest.split_once('$').ok_or("bad record (no '$')")?;
     let (stored, server) = rest.split_once(':').ok_or("bad record (no second ':')")?;
     let salt = b64decode(salt)?;
@@ -267,19 +302,24 @@ pub fn base32_decode(key: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The RFC 4226 HOTP value of `key` at `counter` with `digits` digits (HMAC-SHA1, dynamic truncation).
-pub fn hotp(key: &[u8], counter: u64, digits: u32) -> String {
-    let mut mac = match Hmac::<sha1::Sha1>::new_from_slice(key) {
-        Ok(m) => m,
-        Err(_) => return String::new(),
-    };
+/// The RFC 4226 HOTP value of `key` at `counter` with `digits` digits (HMAC-SHA1, dynamic truncation); `None` for
+/// other than 6 to 8 digits (liboath's `OATH_INVALID_DIGITS`).
+pub fn hotp(key: &[u8], counter: u64, digits: u32) -> Option<String> {
+    if !(6..=8).contains(&digits) {
+        return None;
+    }
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(key).ok()?;
     mac.update(&counter.to_be_bytes());
     let h = mac.finalize().into_bytes();
     let offset = usize::from(h[19] & 0x0f);
     let code =
         u32::from_be_bytes([h[offset], h[offset + 1], h[offset + 2], h[offset + 3]]) & 0x7fff_ffff;
-    let modulus = 10u32.pow(digits);
-    format!("{:0width$}", code % modulus, width = digits as usize)
+    let modulus = 10u32.checked_pow(digits)?;
+    Some(format!(
+        "{:0width$}",
+        code % modulus,
+        width = digits as usize
+    ))
 }
 
 /// Why a TOTP key cannot be used.
@@ -311,8 +351,9 @@ pub fn totp_valid(key: &str, token: &str, unix_now: u64) -> Result<bool, TotpKey
         .into_iter()
         .flatten()
     {
-        let expected = hotp(&secret, counter, digits as u32);
-        ok |= bool::from(expected.as_bytes().ct_eq(token.as_bytes()));
+        if let Some(expected) = hotp(&secret, counter, digits as u32) {
+            ok |= bool::from(expected.as_bytes().ct_eq(token.as_bytes()));
+        }
     }
     Ok(ok)
 }

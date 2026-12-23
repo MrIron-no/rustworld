@@ -6,7 +6,7 @@
 //! ([`common`]). Both take an optional session and a [`AuthKind`], so SASL (phase 11) can use them unchanged.
 //!
 //! LOGIN by command has no TLS fingerprint (the mesh does not carry one), so `certAuth` is always false there
-//! (specs/cservice-deviations.md R4). The login delay counts from the module's load and from every `Resync` (R2).
+//! (specs/cservice-deviations.md R4). The login delay counts from the module's load and from every `Ready` (R2).
 
 pub mod common;
 pub mod crypto;
@@ -44,8 +44,8 @@ pub enum AuthKind {
     Sasl(SaslMechanism),
 }
 
-/// A login to check (`AuthStruct`, cservice.h).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A login to check (`AuthStruct`, cservice.h). Its `Debug` leaves the password and token out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthRequest {
     /// How it comes.
     pub kind: AuthKind,
@@ -61,6 +61,20 @@ pub struct AuthRequest {
     pub fingerprint: String,
     /// The client's session, when it is on the network.
     pub session: Option<SessionId>,
+}
+
+impl std::fmt::Debug for AuthRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthRequest")
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("ident", &self.ident)
+            .field("ip", &self.ip)
+            .field("fingerprint", &self.fingerprint)
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 /// `cservice::AuthResult` (cservice.h).
@@ -111,14 +125,14 @@ pub(crate) fn unsigned(v: i64) -> u32 {
 }
 
 impl Cservice {
-    /// The database time from which logins are taken (R2: the load and every `Resync`, where GNUWorld has its
+    /// The database time from which logins are taken (R2: the load and every `Ready`, where GNUWorld has its
     /// uplink's link time, cservice.cc 7032, libircu/msg_Server.cc 88-92) plus `login_delay`.
     pub fn login_time(&self) -> i64 {
         let delay = i64::try_from(self.config.login_delay.as_secs()).unwrap_or(i64::MAX);
         self.login_anchor.saturating_add(delay)
     }
 
-    /// Starts the login delay at database time `now_db` (the load, a `Resync`).
+    /// Starts the login delay at database time `now_db` (the load, a `Ready`).
     pub(crate) fn start_login_delay(&mut self, now_db: i64) {
         self.login_anchor = now_db;
     }
@@ -139,7 +153,8 @@ impl Cservice {
                 Level::WARN,
                 None,
                 &format!(
-                    "{n} user(s) have TOTP enabled but enable_totp is off: they log in with their password alone"
+                    "{n} user(s) have TOTP enabled but enable_totp is off: they log in with their password alone, \
+                     and their IP restrictions are checked as for users without TOTP"
                 ),
             );
         }
@@ -158,6 +173,9 @@ impl Cservice {
     }
 
     /// `authenticateUser` (cservice.cc 7025-7220) of `req` at local time `now` and database time `now_db`.
+    ///
+    /// For `Sasl(ScramSha256)` and `Sasl(External)` no password is checked: the caller must have verified the SCRAM
+    /// proof, or that the fingerprint is the client's own, before calling this.
     pub async fn authenticate(
         &mut self,
         ctx: &Ctx,
@@ -263,7 +281,9 @@ impl Cservice {
             return fail(AuthResult::MlExceeded, found);
         }
         if let Some(session) = req.session {
-            self.flood.auth_mut(session).ipr_ts = ipr_ts;
+            let a = self.flood.auth_mut(session);
+            a.ipr_ts = ipr_ts;
+            a.ipr_user = user.id;
         }
         Authenticated {
             result: AuthResult::Succeeded,

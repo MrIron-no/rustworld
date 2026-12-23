@@ -69,6 +69,8 @@ pub struct SessionAuth {
     /// When the client passed its IP restriction check (`ipr_ts`, cservice.cc 1640-1651, 1680-1690): the `added` of
     /// the last row read, 0 when it has not passed one (GNUWorld leaves it uninitialised, cservice.cc 7026, 7217: R8).
     pub ipr_ts: u32,
+    /// The user `ipr_ts` was earned for: a pass counts only while the client is logged in as that user.
+    pub ipr_user: i32,
 }
 
 /// An ignore: GNUWorld's `silenceList` entry, by its mask.
@@ -226,6 +228,13 @@ impl Flood {
     pub fn forget(&mut self, session: SessionId) {
         self.clients.remove(&session);
         self.auth.remove(&session);
+    }
+
+    /// Keeps the flood and login fields of the sessions `keep` accepts only (after a `Resync`: the sessions the
+    /// snapshot no longer has left without a quit being seen).
+    pub fn retain_sessions(&mut self, keep: impl Fn(&SessionId) -> bool) {
+        self.clients.retain(|s, _| keep(s));
+        self.auth.retain(|s, _| keep(s));
     }
 
     /// The login fields of `session` (all zero for a client never seen).

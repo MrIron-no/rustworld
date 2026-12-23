@@ -403,3 +403,121 @@ fn generated_passwords_always_log_in() {
         assert!(password_matches(&stored, &plain), "{plain}");
     }
 }
+
+/// NEWPASS when the SCRAM record cannot be made (NEWPASSCommand.cc 133-141): an ERROR is logged and the old record
+/// stays, the password is still changed.
+#[tokio::test]
+async fn newpass_keeps_the_old_scram_record_when_none_is_made() {
+    let setup = passwords("UPDATE users SET scram_record = 'SCRAM-old' WHERE user_name = 'alice';");
+    let Some((m, ctx, _log, _net, db)) = module_started("newpass_scram", "", &setup).await else {
+        return;
+    };
+    let _ = logged();
+    let made = new_scram(
+        &ctx,
+        Err(crate::auth::crypto::RandomError::new("no entropy")),
+    );
+    assert_eq!(made, None);
+    assert!(
+        logged()
+            .iter()
+            .any(|(_, t)| t == "SCRAM generation error: the random source failed: no entropy")
+    );
+    let alice = user_id(&m, "alice");
+    let stored = make_password("brand new").unwrap();
+    users::set_password(&db.pool, alice, &stored, made.as_deref(), "test")
+        .await
+        .unwrap();
+    let (password, scram, _, _) = user_row(&db.pool, "alice").await;
+    assert_eq!(
+        (password.as_str(), scram.as_str()),
+        (stored.as_str(), "SCRAM-old")
+    );
+}
+
+/// HELLO's block list is keyed by the IP's /64 (`GetNumericIP(true)`, HELLOCommand.cc 41, 182-184): a client of the
+/// same /64 is refused, one of another /64 is not.
+#[tokio::test]
+async fn hello_blocks_an_ipv6_slash_64() {
+    let mut state = (*network()).clone();
+    for (s, ip) in [
+        (ALICE, "2001:db8:1:1::9"),
+        (BOB, "2001:db8:1:1::5"),
+        (CAROL, "2001:db8:1:2::1"),
+    ] {
+        state.users.get_mut(&s).unwrap().ip = ip.into();
+    }
+    let net = Arc::new(state);
+    let Some((mut m, ctx, log, _net, _db)) = module_started_on(
+        "hello_v6",
+        "allow_hello = true",
+        "",
+        Arc::clone(&net),
+        |_: &Action| Outcome::Confirmed,
+    )
+    .await
+    else {
+        return;
+    };
+    say(
+        &mut m,
+        &ctx,
+        &net,
+        ALICE,
+        "HELLO first f@example.test f@example.test",
+    )
+    .await;
+    assert_eq!(notices_to(&log, ALICE).await.len(), 3);
+    say(
+        &mut m,
+        &ctx,
+        &net,
+        BOB,
+        "HELLO second s@example.test s@example.test",
+    )
+    .await;
+    assert!(
+        one(&log, BOB)
+            .await
+            .starts_with("Sorry, an account has already been registered from this IP")
+    );
+    say(
+        &mut m,
+        &ctx,
+        &net,
+        CAROL,
+        "HELLO third t@example.test t@example.test",
+    )
+    .await;
+    assert_eq!(notices_to(&log, CAROL).await.len(), 3);
+}
+
+/// Debug output of the secrets' holders leaves the secrets out (L2).
+#[test]
+fn secrets_stay_out_of_debug_output() {
+    let user = User {
+        password: "SECRETPW".into(),
+        totp_key: "SECRETKEY".into(),
+        scram_record: "SECRETSCRAM".into(),
+        ..User::default()
+    };
+    let req = crate::auth::AuthRequest {
+        kind: crate::auth::AuthKind::Login,
+        username: "u".into(),
+        password: "SECRETPW 123456".into(),
+        ident: String::new(),
+        ip: String::new(),
+        fingerprint: String::new(),
+        session: None,
+    };
+    let rec = crate::auth::crypto::parse_scram_record(
+        &crate::auth::crypto::scram_record_with_salt("x", b"SECRETSALT"),
+    )
+    .unwrap();
+    for text in [format!("{user:?}"), format!("{req:?}"), format!("{rec:?}")] {
+        assert!(
+            !text.contains("SECRET") && !text.contains("123456"),
+            "{text}"
+        );
+    }
+}

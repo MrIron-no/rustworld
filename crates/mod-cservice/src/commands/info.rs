@@ -30,7 +30,7 @@ pub const LEVEL_OPER: &str = "\u{2}Level Oper\u{2}: ";
 
 /// HELP (HELPCommand.cc 37-64): the help of the topic (`HELP` when none; the words after HELP, upper case) in the
 /// client's language, else its INDEX, else the topic in English, else [`NO_HELP`].
-pub fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
+pub async fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     // HELPCommand.cc 41-44: `st.assemble(1)`, the words after HELP joined by one space.
     let topic = match req.words.get(1..) {
         Some(rest) if !rest.is_empty() => rest.join(" ").to_ascii_uppercase(),
@@ -54,7 +54,7 @@ pub fn help(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> boo
 /// SHOWCOMMANDS (SHOWCOMMANDSCommand.cc 58-82): with no channel, or from a client not logged in, the level-0 line,
 /// and the operators' line to an IRC operator. Nobody is logged in until phase 2, and the per-channel view (84-143)
 /// needs phase 4's access levels.
-pub fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
+pub async fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     m.notice(ctx, req.from, LEVEL_0);
     if req.is_oper {
         m.notice(ctx, req.from, LEVEL_OPER);
@@ -64,7 +64,7 @@ pub fn showcommands(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>
 
 /// SHOWIGNORE (SHOWIGNORECommand.cc 32-64): the ignores, each with the minutes left as GNUWorld counts them
 /// (`((expires - currentTime()) / 60) % 60`).
-pub fn showignore(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
+pub async fn showignore(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     let texts = m.texts();
     let lang = req.language;
     if m.flood().ignores().is_empty() {

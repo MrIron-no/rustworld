@@ -9,6 +9,9 @@
 //!
 //! As GNUWorld (and cservice-api), a user whose only rows have expired passes: the expired rows count as "rows"
 //! for the default-reject rule but do not refuse (specs/cservice-deviations.md, "kept as GNUWorld, to ask").
+//!
+//! The rows are the cache's, fed by NOTIFY and the reconcile: a row the web adds or removes takes effect within about
+//! a second, or at the latest at the 10-minute reconcile when the triggers are missing.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -86,7 +89,11 @@ impl Cservice {
         let is_admin = self
             .star_level(ctx, user)
             .is_some_and(|l| l.record.access > 0);
-        if user.has(user_flags::F_TOTP_ENABLED) && !user.has(user_flags::F_TOTP_REQ_IPR) {
+        // R31: the TOTP exemption only while TOTP is checked (`enable_totp`); GNUWorld's build always checks it.
+        if self.config.enable_totp
+            && user.has(user_flags::F_TOTP_ENABLED)
+            && !user.has(user_flags::F_TOTP_REQ_IPR)
+        {
             return false;
         }
         is_admin || user.has(user_flags::F_TOTP_REQ_IPR) || !self.allow_rows(user.id).is_empty()

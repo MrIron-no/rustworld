@@ -35,7 +35,7 @@ fn values_match_as_ircu_masks() {
 #[tokio::test]
 async fn need_ipr_check_branches() {
     use crate::cache::records::user_flags::*;
-    let (mut m, _ctx, _log, _net) = module("");
+    let (mut m, _ctx, _log, _net) = module("enable_totp = true");
     star(&mut m, 2, 1, 0);
     let row = |id: i32, kind: i32| {
         Row::IpRestrict(IpRestrict {
@@ -48,8 +48,12 @@ async fn need_ipr_check_branches() {
     };
     // 1835-1836: an alumnus never, even on `*`.
     assert!(!m.need_ipr_check(None, &user(2, "a", F_ALUMNI)));
-    // 1849-1850: TOTP without TOTP_REQ_IPR never, even on `*`.
+    // 1849-1850: TOTP without TOTP_REQ_IPR never, even on `*`, while TOTP is checked; with `enable_totp` off (the
+    // user logs in by password alone) it is checked as any admin (R31).
     assert!(!m.need_ipr_check(None, &user(2, "a", F_TOTP_ENABLED)));
+    let (mut off, _ctx, _log, _net) = module("");
+    star(&mut off, 2, 1, 0);
+    assert!(off.need_ipr_check(None, &user(2, "a", F_TOTP_ENABLED)));
     // 1851-1852: a level above 0 on `*` (also when suspended there).
     assert!(m.need_ipr_check(None, &user(2, "a", 0)));
     star(&mut m, 2, 1, i64::MAX);
@@ -284,4 +288,25 @@ async fn commands_are_checked_until_the_client_passes() {
     let _ = log.take().await;
     send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100).await;
     assert_ne!(notices_to(&log, ALICE).await, [IPR_REFUSED]);
+}
+
+/// L6: a pass is kept with the user it was earned for; the client bound to another IP-restricted user since is
+/// checked again.
+#[tokio::test]
+async fn a_pass_is_for_one_user() {
+    let setup = format!(
+        "{}{}",
+        setup(&[(1, "192.0.2.0/24", 10, 0)]),
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, expiry) \
+         SELECT id, 20, 1, 1, '198.51.100.1', 0 FROM users WHERE user_name = 'bob';"
+    );
+    let Some((mut m, ctx, log, net, _db)) = module_started("ipr_one_user", "", &setup).await else {
+        return;
+    };
+    assert!(m.cache.bind(ALICE, user_id(&m, "alice"), 1));
+    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 100).await;
+    assert_ne!(notices_to(&log, ALICE).await, [IPR_REFUSED]);
+    assert!(m.cache.bind(ALICE, user_id(&m, "bob"), 1));
+    send(&mut m, &ctx, &net, ALICE, "SHOWIGNORE", 200).await;
+    assert_eq!(notices_to(&log, ALICE).await, [IPR_REFUSED]);
 }

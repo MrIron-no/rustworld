@@ -11,9 +11,10 @@
 //! session is phase 3's). An account name the mesh does not allow (`valid_account`; GNUWorld's names may be longer
 //! than 12) is never a session's account, so such a user is never bound.
 //!
-//! A session that connects with an account after the module's load (a live `+r` connect) is logged in as GNUWorld's
-//! `OnNick` does (`doCommonAuth`, 4471: the notices, `users_lastseen`, `user_sec_history`, no account sent); one of a
-//! burst, or present at load or in a `Resync`, is bound silently (R3, [`Cservice::is_live_connect`]).
+//! A session that connects with an account after the module's load and within [`LIVE_WINDOW_MS`] of now (a live `+r`
+//! connect) is logged in as GNUWorld's `OnNick` does (`doCommonAuth`, 4471: the notices, `users_lastseen`,
+//! `user_sec_history`, no account sent); one of a burst or a netsplit heal, or present at load or in a `Resync`, is
+//! bound silently (R3, [`Cservice::is_live_connect`]).
 //!
 //! # Account flags
 //!
@@ -49,6 +50,14 @@ pub const FLAG_MAP: [(u32, u64); 7] = [
     (user_flags::F_CERT_DISABLE_TOTP, 0x020),
     (user_flags::F_WEB_DISABLE_TOTP, 0x040),
 ];
+
+/// How recent a connect must be to count as live (R3), milliseconds. The mesh carries no burst marker for a user:
+/// `ServerLinked` names mesh members only and is not tied to their users, and a P10 burst behind a gateway has no
+/// event at all. A client that just connected reaches the module within about a second (the P10 `NICK` timestamp is
+/// in whole seconds, the event's delivery normally sub-second); 10 s leaves room for a busy host and modest clock skew
+/// between members, while a heal re-introduces anyone who connected before the split with a connect time at least
+/// that old. A skewed or late live connect is only bound silently (no notices), never refused.
+pub const LIVE_WINDOW_MS: u64 = 10_000;
 
 /// How long a user is bound before its `users_lastseen` is refreshed (cservice.cc 2389: 86400).
 pub const LASTSEEN_AFTER: i64 = 86_400;
@@ -148,13 +157,17 @@ impl Cservice {
         }
     }
 
-    /// Whether `session` connected after the module's load (its `connected_ms` later than the load), so that its
-    /// account is a live `+r` connect rather than one of a burst (R3; GNUWorld: not `isBursting()`, cservice.cc
-    /// 4467-4470). A session of unknown connect time (0) counts as a burst.
-    pub fn is_live_connect(&self, net: &State, session: SessionId) -> bool {
-        net.users
-            .get(&session)
-            .is_some_and(|u| u.connected_ms != 0 && u.connected_ms > self.loaded_ms)
+    /// Whether `session`'s account is a live `+r` connect rather than one of a burst (R3; GNUWorld: neither the uplink
+    /// nor the client's server `isBursting()`, cservice.cc 4467-4473), at local time `now_ms` (unix milliseconds): it
+    /// connected after the module's load and at most [`LIVE_WINDOW_MS`] before now. A netsplit heal or a P10 burst
+    /// introduces users with their original connect time (the mesh event's stamp, or the P10 `NICK` timestamp), so
+    /// they are older than that and bound silently. A session of unknown connect time (0) counts as a burst.
+    pub fn is_live_connect(&self, net: &State, session: SessionId, now_ms: u64) -> bool {
+        net.users.get(&session).is_some_and(|u| {
+            u.connected_ms != 0
+                && u.connected_ms > self.loaded_ms
+                && now_ms.saturating_sub(u.connected_ms) <= LIVE_WINDOW_MS
+        })
     }
 
     /// A session connected (`OnNick`, cservice.cc 4446-4473) at local time `now` and database time `now_db`: with an
@@ -176,8 +189,11 @@ impl Cservice {
             .map(|u| (u.record.id, u.record.flags));
         match user {
             Some((id, flags))
-                if self.is_live_connect(net, session)
-                    && self.cache.bound_user(session).is_none() =>
+                if self.is_live_connect(
+                    net,
+                    session,
+                    u64::try_from(now).unwrap_or(0).saturating_mul(1000),
+                ) && self.cache.bound_user(session).is_none() =>
             {
                 self.send_flags_of(ctx, net, session, flags);
                 self.do_common_auth(ctx, net, session, id, now, now_db)

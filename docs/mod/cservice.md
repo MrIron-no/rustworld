@@ -224,8 +224,9 @@ again at its next load).
 ## Logins
 
 `/msg X@<server> LOGIN <user> <password> [token]` runs GNUWorld's `authenticateUser` and `processAuthentication`. In
-GNUWorld's order: logins are refused for `login_delay` (360 s) after the module loads and after every network resync
-when `USE_LOGIN_DELAY` is 1 (GNUWorld counts from its uplink's link); a client with `MAX_FAILED_LOGINS` (20) failures
+GNUWorld's order: logins are refused for `login_delay` (360 s) after the module loads and after each time its link to
+the network is established again, when `USE_LOGIN_DELAY` is 1 (GNUWorld counts from its uplink's link; a module that
+merely fell behind does not start the delay again); a client with `MAX_FAILED_LOGINS` (20) failures
 is refused; the user must exist and not be globally suspended; a CERTONLY user is refused (see below); with
 `enable_totp` on, a TOTP user's last word is the token; the IP restriction check; the password; the SCRAM record
 written when the user has none; the token (RFC 6238, 30 s steps, one step either side); MAXLOGINS (with
@@ -243,24 +244,27 @@ its account flags), and sends the user's saved notices (`notices`), deleting the
 **Accounts the network will not take**: a session never changes its network account, and the mesh takes account names
 of 1 to 12 letters, digits and `` -_.[]\`^{}| `` only. LOGIN from a session that has an account already, or as a user
 whose name is outside that, is answered `AUTHENTICATION FAILED as <user> due to an error. Please contact a CService
-representative` and counts nothing. Should the network still refuse the account, the session is not logged in and a
-warning is logged.
+representative` and counts nothing. Should the network still refuse the account (X waits 2 s for its answer), the
+session is not logged in, gets the same text, and a warning is logged.
 
 **No fingerprints**: the mesh does not carry TLS fingerprints, so LOGIN never knows one. A CERTONLY user cannot log in
 by LOGIN (`Password login disabled and fingerprint mismatch`), and the passwordless `LOGIN <user> [token]` of a client
 with a registered fingerprint is not possible. SASL EXTERNAL (phase 11) will use fingerprints.
 
 **TOTP**: with `enable_totp` off (the default, as GNUWorld's example), a TOTP user logs in with its password alone, and
-X logs one warning at load naming how many such users there are. A TOTP user without a key, or with one that is not
+X logs one warning at load naming how many such users there are. Such users are then IP-checked as users without
+TOTP (GNUWorld exempts a TOTP user without TOTP_REQ_IPR, which is safe only while the token is checked). A TOTP user without a key, or with one that is not
 base32, gets the internal error text.
 
 **IP restrictions**: a user is checked against its `ip_restrict` rows of type 1 when it is an admin (any level above 0
-on `*`), has TOTP_REQ_IPR, or has such a row; a TOTP user without TOTP_REQ_IPR is not checked. The rows that have
+on `*`), has TOTP_REQ_IPR, or has such a row; with `enable_totp` on, a TOTP user without TOTP_REQ_IPR is not
+checked. The rows that have
 not expired are tried, then the permanent ones (`expiry` 0); a value is an address or a CIDR block, IPv4 also matching
 the IPv4-mapped address. An admin with no row at all is refused (GNUWorld's `IPR_DEFAULT_REJECT`); a user whose only
 rows have expired passes, as GNUWorld. A match sets `last_used` on the user's rows of that value. A logged-in client
 that has not passed a check is checked before each command but LOGIN, and refused `Insufficient access for this
-command. (IPR)`.
+command. (IPR)`; a pass counts for the user it was earned for. The rows are the cache's, so a web change takes
+effect within about a second (at the latest at the 10-minute reconcile).
 
 X writes only the columns a command changes (GNUWorld writes the whole `users` row back, and with it the obsolete
 logged-in flag 0x02, which cservice-api reads as a channel limit tier).
@@ -272,8 +276,9 @@ ASCII case): every client with an account when X loads and after a network resyn
 account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
 is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
 after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
-name are bound to whoever holds the name now. A client that connects with an account after X has loaded (a live
-connect, not one of a network burst) is logged in as by LOGIN, without setting the account it already has: its
+name are bound to whoever holds the name now. A client that connects with an account after X has loaded and less
+than 10 s before X sees it (a live connect, not one of a network burst or a netsplit heal, which bring users back with
+their old connect times) is logged in as by LOGIN, without setting the account it already has: its
 other sessions are warned, the notices sent and the rows written. The others are bound silently.
 
 **Account flags**: X maps the user's flags as GNUWorld's `flagMap` does (TOTP enabled 0x001, TOTP requires IPR 0x002,
@@ -332,6 +337,9 @@ Phase 3's are in the deviations file's phase 3 section: the login delay counted 
 fingerprint for LOGIN; LOGIN refused for a session that has an account or a name the mesh will not take; the flood
 relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
 stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; AUTOHIDE's
-`+x` at login not done yet. Kept as GNUWorld, to ask: expired-only IP restrictions pass; SUSPENDME's single text and
+`+x` at login not done yet; with TOTP off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction
+pass kept per user. Kept as GNUWorld, to ask: expired-only IP restrictions pass; SUSPENDME's single text and
 two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
-failure; the client's failure count never reset by a success; the stray `)` of the privileged login line.
+failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; NEWPASS
+without the old password; SUSPENDME's uncounted password check; failure texts that name a suspension, IPR or
+CERTONLY; the unthrottled IPR relay line; the check digit over the token too.

@@ -312,13 +312,20 @@ async fn a_logged_in_client_is_told_as_whom() {
     );
 }
 
-/// R3: a client that connects with an account after the load is logged in as `OnNick` does (its flags checked, then
-/// `doCommonAuth` as `LoC`: the notices, no account sent); one of a burst (connect time unknown or before the load)
-/// is bound silently.
+/// R3: a client that connects with an account after the load and within 10 s of now is logged in as `OnNick` does
+/// (its flags checked, then `doCommonAuth` as `LoC`: the notices, no account sent); one of a burst (connect time
+/// unknown) or of a netsplit heal (connected after the load but long before now) is bound silently.
 #[tokio::test]
 async fn a_live_connect_is_logged_in_and_a_burst_bound() {
     let mut state = (*network()).clone();
-    for (session, nick, connected) in [(7u128, "dan", 5u64), (8, "erin", 0)] {
+    // dan connected 2 s before now (live); erin's connect time is unknown; fay connected after the load but an hour
+    // before now, as a user a netsplit heal brings back (GNUWorld: a bursting server, bound silently).
+    let now_ms = u64::try_from(NOW).unwrap() * 1000;
+    for (session, nick, connected) in [
+        (7u128, "dan", now_ms - 2000),
+        (8, "erin", 0),
+        (9, "fay", now_ms - 3_600_000),
+    ] {
         let mut u = state.users.get(&ALICE).unwrap().clone();
         u.nick = nick.into();
         u.account = Some("alice".into());
@@ -326,25 +333,23 @@ async fn a_live_connect_is_logged_in_and_a_burst_bound() {
         state.users.insert(SessionId(session), u);
     }
     let net = Arc::new(state);
-    let setup = passwords("UPDATE users SET maxlogins = 3 WHERE user_name = 'alice';");
+    let setup = passwords("UPDATE users SET maxlogins = 4 WHERE user_name = 'alice';");
     let Some((mut m, ctx, log, net, _db)) =
         module_started_on("login_r3", "", &setup, net, |_: &Action| Outcome::Confirmed).await
     else {
         return;
     };
     let alice = user_id(&m, "alice");
-    let deliver = |session: u128| Delivery {
-        event: NetEvent::UserConnected {
-            session: SessionId(session),
-            nick: String::new(),
-        },
-        snapshot: Arc::clone(&net),
-        seq: None,
-    };
-    m.handle(&ctx, deliver(8)).await.unwrap();
+    m.on_user_connected(&ctx, &net, SessionId(8), NOW, NOW)
+        .await;
     assert_eq!(m.cache().bound_user(SessionId(8)), Some(alice));
     assert!(sent(&log).await.is_empty());
-    m.handle(&ctx, deliver(7)).await.unwrap();
+    m.on_user_connected(&ctx, &net, SessionId(9), NOW, NOW)
+        .await;
+    assert_eq!(m.cache().bound_user(SessionId(9)), Some(alice));
+    assert!(sent(&log).await.is_empty(), "a heal binds silently");
+    m.on_user_connected(&ctx, &net, SessionId(7), NOW, NOW)
+        .await;
     assert_eq!(m.cache().bound_user(SessionId(7)), Some(alice));
     let all = sent(&log).await;
     assert!(
@@ -389,4 +394,94 @@ async fn a_suspended_user_is_told_and_nothing_more() {
         .await
         .unwrap();
     assert_eq!(left, 1);
+}
+
+/// R2 through the module: the load starts the login delay (`USE_LOGIN_DELAY` 1), so a LOGIN at once is TOO_EARLY; a
+/// `Resync` (a module that fell behind) does not start it again (M2); a `Ready` (the link established again) does.
+#[tokio::test]
+async fn the_login_delay_starts_at_the_load_and_at_ready() {
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_delay", "", &passwords("")).await
+    else {
+        return;
+    };
+    m.loaded(&ctx, rustworld_util::time::now_unix_ms());
+    let now = Cservice::now();
+    let at = |m: &Cservice, t: i64| (t, m.current_time(t));
+    let (t, t_db) = at(&m, now);
+    m.on_message(
+        &ctx,
+        &net,
+        &privmsg(ALICE, "LOGIN alice alicepass", true),
+        t,
+        t_db,
+    )
+    .await;
+    let text = notices_to(&log, ALICE).await.remove(0);
+    assert!(
+        text.starts_with(
+            "AUTHENTICATION FAILED as alice (Unable to login during reconnection, please try again in "
+        ),
+        "{text}"
+    );
+    // The delay over; a Resync leaves it so.
+    m.start_login_delay(t_db - 1000);
+    let deliver = |event: NetEvent| Delivery {
+        event,
+        snapshot: Arc::clone(&net),
+        seq: None,
+    };
+    m.handle(&ctx, deliver(NetEvent::Resync)).await.unwrap();
+    let _ = sent(&log).await;
+    m.on_message(
+        &ctx,
+        &net,
+        &privmsg(BOB, "LOGIN bob bobpass", true),
+        t,
+        t_db,
+    )
+    .await;
+    assert_eq!(
+        sent(&log).await[0],
+        Sent::ToUser(BOB, "AUTHENTICATION SUCCESSFUL as bob".into())
+    );
+    m.handle(&ctx, deliver(NetEvent::Ready)).await.unwrap();
+    let (t, t_db) = at(&m, now + 60);
+    m.on_message(
+        &ctx,
+        &net,
+        &privmsg(ALICE, "LOGIN alice alicepass", true),
+        t,
+        t_db,
+    )
+    .await;
+    assert!(notices_to(&log, ALICE).await[0].contains("(Unable to login during reconnection"));
+}
+
+/// No answer to the login's `AccountSet` in time (2 s, M2) keeps the binding with a warning; a refusal after the
+/// success notice tells the client the AUTH_ERROR text (R5).
+#[tokio::test]
+async fn the_account_set_timed_out_or_refused() {
+    let answer = |a: &Action| match a {
+        Action::AccountSet { account, .. } if account == "bob" => Outcome::Refused("no".into()),
+        Action::AccountSet { .. } => Outcome::TimedOut,
+        _ => Outcome::Confirmed,
+    };
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started_on("login_timeout", "", &passwords(""), network(), answer).await
+    else {
+        return;
+    };
+    let _ = logged();
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
+    assert_eq!(m.cache().bound_user(ALICE), Some(user_id(&m, "alice")));
+    assert!(
+        logged()
+            .iter()
+            .any(|(_, t)| t.contains("no answer from the network to account alice"))
+    );
+    let _ = sent(&log).await;
+    secure(&mut m, &ctx, &net, BOB, "LOGIN bob bobpass").await;
+    let all = sent(&log).await;
+    assert_eq!(all.last(), Some(&Sent::ToUser(BOB, auth_error("bob"))));
+    assert_eq!(m.cache().bound_user(BOB), None);
 }

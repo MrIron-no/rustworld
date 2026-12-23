@@ -59,21 +59,6 @@ pub const CTCP_POINTS: u16 = 5;
 pub type Handler =
     for<'a> fn(&'a mut Cservice, &'a Ctx, &'a State, &'a Request<'a>) -> BoxFuture<'a, bool>;
 
-/// A synchronous command (`fn(&mut Cservice, &Ctx, &State, &Request) -> bool`) as a [`Handler`].
-macro_rules! sync_handler {
-    ($f:path) => {{
-        fn run<'a>(
-            m: &'a mut Cservice,
-            ctx: &'a Ctx,
-            net: &'a State,
-            req: &'a Request<'a>,
-        ) -> BoxFuture<'a, bool> {
-            Box::pin(async move { $f(m, ctx, net, req) })
-        }
-        run as Handler
-    }};
-}
-
 /// An `async fn(&mut Cservice, &Ctx, &State, &Request) -> bool` command as a [`Handler`].
 macro_rules! async_handler {
     ($f:path) => {{
@@ -143,7 +128,7 @@ pub static COMMANDS: &[CommandInfo] = &[
         "[#channel]",
         3,
         1,
-        sync_handler!(info::showcommands),
+        async_handler!(info::showcommands),
     ),
     landed(
         "LOGIN",
@@ -161,8 +146,8 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("CHANINFO", "<#channel>", 3, 4),
     c("ISREG", "<#channel>", 4, 4),
     c("VERIFY", "<nick>", 3, 4),
-    landed("HELP", "[command]", 4, 1, sync_handler!(info::help)),
-    landed("SHOWIGNORE", "", 3, 1, sync_handler!(info::showignore)),
+    landed("HELP", "[command]", 4, 1, async_handler!(info::help)),
+    landed("SHOWIGNORE", "", 3, 1, async_handler!(info::showignore)),
     c("SUPPORT", "#channel <YES|NO>", 15, 12),
     c("CERT", "<ADD|REM|LIST> [fingerprint] [note]", 10, 10),
     c("OP", "<#channel> [nick] [nick] ..", 3, 5),
@@ -428,8 +413,9 @@ impl Cservice {
     }
 
     /// The IP restriction check before a command (cservice.cc 845-860): a client logged in as a user whose logins are
-    /// checked ([`Cservice::need_ipr_check`]) and that has not passed a check yet (`ipr_ts` 0, `passedIPR`, 1640-1651)
-    /// is checked now from its numeric IP `ip`; `false` when it fails. A pass is kept (`setIPRts`).
+    /// checked ([`Cservice::need_ipr_check`]) and that has not passed a check yet as that user (`ipr_ts` 0,
+    /// `passedIPR`, 1640-1651; a pass is kept with the user it was for, so a client bound to another user since is
+    /// checked again) is checked now from its numeric IP `ip`; `false` when it fails. A pass is kept (`setIPRts`).
     async fn passes_ipr(
         &mut self,
         ctx: &Ctx,
@@ -445,14 +431,19 @@ impl Cservice {
         else {
             return true;
         };
-        if !self.need_ipr_check(Some(ctx), &user) || self.flood.auth(session).ipr_ts > 0 {
+        let passed = self.flood.auth(session);
+        if !self.need_ipr_check(Some(ctx), &user)
+            || (passed.ipr_ts > 0 && passed.ipr_user == user.id)
+        {
             return true;
         }
         let check = self
             .check_ipr(ctx, ip.unwrap_or_default(), &user, now_db)
             .await;
         if check.passed {
-            self.flood.auth_mut(session).ipr_ts = check.ipr_ts;
+            let a = self.flood.auth_mut(session);
+            a.ipr_ts = check.ipr_ts;
+            a.ipr_user = user.id;
         }
         check.passed
     }
