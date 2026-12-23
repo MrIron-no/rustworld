@@ -28,6 +28,7 @@
 
 #![warn(missing_docs)]
 
+pub mod access;
 pub mod accounts;
 pub mod auth;
 pub mod cache;
@@ -119,6 +120,8 @@ pub struct Cservice {
     cache_timer: Option<u64>,
     /// Whether the notify triggers are in place.
     triggers: bool,
+    /// Whether a missing `*` has been logged (R10).
+    star_warning: crate::access::StarWarning,
 }
 
 impl Cservice {
@@ -133,6 +136,7 @@ impl Cservice {
             sync: crate::sync::SyncState::default(),
             cache_timer: None,
             triggers: true,
+            star_warning: crate::access::StarWarning::default(),
         }
     }
 

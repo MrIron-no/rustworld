@@ -11,7 +11,7 @@ use rustworld_mesh::{
 };
 
 use crate::store::Store;
-use crate::store::testdb::{TestDb, gnuworld_database};
+use crate::store::testdb::{TestDb, gnuworld_database, seeded_database};
 use crate::{Config, Cservice};
 
 /// The pseudo-user's session.
@@ -66,6 +66,28 @@ pub(crate) async fn module_with_db(
     let (mut m, ctx, log, net) = module(config);
     m.store = Some(Store::open(db.pool.clone()).await.unwrap());
     Some((m, ctx, log, net, db))
+}
+
+/// [`module`] started on the seeded database ([`seeded_database`]: GNUWorld's data, `cservice.addme.sql` and the
+/// differential seed) with its cache loaded, after `setup` has run on the database; `None` when it cannot be.
+pub(crate) async fn module_started(
+    test: &str,
+    config: &str,
+    setup: &str,
+) -> Option<(Cservice, Ctx, HostLog, Arc<State>, TestDb)> {
+    let db = seeded_database(test).await?;
+    if !setup.is_empty() {
+        sqlx::raw_sql(setup).execute(&db.pool).await.unwrap();
+    }
+    let (mut m, ctx, log, net) = module(config);
+    m.start(&ctx, db.pool.clone(), None).await.unwrap();
+    let _ = log.take().await;
+    Some((m, ctx, log, net, db))
+}
+
+/// The id of user `name`.
+pub(crate) fn user_id(m: &Cservice, name: &str) -> i32 {
+    m.cache().user_by_name(name).unwrap().record.id
 }
 
 /// A PRIVMSG from `from` to X (`secure`: as `X@<server>`).

@@ -13,7 +13,9 @@
 //!    phase has not landed yet. Each check of the flood ([`Flood::has_flooded`](crate::flood::Flood::has_flooded),
 //!    with `PRIVMSG` for an unknown word and the whole line for a registered command, as 815 and 832; then the output
 //!    flood) may ignore the client first;
-//! 5. a known command is charged its points and run; when it succeeds and `log_commands` is on, it is logged (`HELP by
+//! 5. a known command is charged its points; a logged-in client whose user's logins are IP-restricted and that has
+//!    not passed a check is checked now, and refused on failure (845-860, not for LOGIN);
+//! 6. the command is run; when it succeeds and `log_commands` is on, it is logged (`HELP by
 //!    nick!ident@host`, under the sub-target `commands`).
 //!
 //! A CTCP (a PRIVMSG starting with `\1`) is GNUWorld's `OnCTCP`: 5 points, then GNUWorld's answers.
@@ -42,6 +44,9 @@ pub const NOTICE_ROOM: usize = 512 - 2 - 15;
 
 /// The commands that must be sent to `X@<server>` (cservice.cc 786-790).
 pub const SECURE_ONLY: [&str; 3] = ["LOGIN", "NEWPASS", "SUSPENDME"];
+
+/// The answer to a logged-in client that fails the IP restriction check before a command (cservice.cc 855).
+pub const IPR_REFUSED: &str = "Insufficient access for this command. (IPR)";
 
 /// The points of an unknown command (cservice.cc 825).
 pub const UNKNOWN_POINTS: u16 = 3;
@@ -363,9 +368,34 @@ impl Cservice {
         }
     }
 
-    /// The admin level of a client: phase 4's `getAdminAccessLevel`; 0 until then.
-    pub fn admin_level(&self, _session: SessionId) -> i32 {
-        0
+    /// The IP restriction check before a command (cservice.cc 845-860): a client logged in as a user whose logins are
+    /// checked ([`Cservice::need_ipr_check`]) and that has not passed a check yet (`ipr_ts` 0, `passedIPR`, 1640-1651)
+    /// is checked now from its numeric IP `ip`; `false` when it fails. A pass is kept (`setIPRts`).
+    async fn passes_ipr(
+        &mut self,
+        ctx: &Ctx,
+        session: SessionId,
+        ip: Option<&str>,
+        now_db: i64,
+    ) -> bool {
+        let Some(user) = self
+            .cache
+            .bound_user(session)
+            .and_then(|id| self.cache.user(id))
+            .map(|u| u.record.clone())
+        else {
+            return true;
+        };
+        if !self.need_ipr_check(Some(ctx), &user) || self.flood.auth(session).ipr_ts > 0 {
+            return true;
+        }
+        let check = self
+            .check_ipr(ctx, ip.unwrap_or_default(), &user, now_db)
+            .await;
+        if check.passed {
+            self.flood.auth_mut(session).ipr_ts = check.ipr_ts;
+        }
+        check.passed
     }
 
     /// A PRIVMSG to the module (see the module documentation), at local time `now` and database time `now_db`.
@@ -389,7 +419,7 @@ impl Cservice {
             session: msg.from,
             nick_user_host: &nick_user_host,
             ip: ip.as_deref(),
-            admin_level: self.admin_level(msg.from),
+            admin_level: self.admin_level(Some(ctx), msg.from, now_db),
         };
         if msg.text.starts_with('\u{1}') {
             self.on_ctcp(ctx, net, msg, &sender, now, now_db);
@@ -431,6 +461,10 @@ impl Cservice {
             return;
         };
         self.flood.charge(msg.from, ip.as_deref(), info.points, now);
+        if info.name != "LOGIN" && !self.passes_ipr(ctx, msg.from, ip.as_deref(), now_db).await {
+            self.notice(ctx, msg.from, IPR_REFUSED);
+            return;
+        }
         let request = Request {
             from: msg.from,
             nick_user_host: nick_user_host.clone(),
