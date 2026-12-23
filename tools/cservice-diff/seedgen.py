@@ -211,6 +211,58 @@ READ_CHANLOG = [
     ("#rd-main", 9, "A comment for the channel log", 86400 * 4),
 ]
 
+# Phase 5 presence stage (`presence.py`): users `pr_*` (the admins, level 1 on `*` and the allowed address, are exempt from
+# the flood checks, so they can send commands right after their LOGIN; the others are the recipients of automatic modes)
+# and the channels `#pr-*`, all with the same levels (PR_LEVELS), mass_deop_pro 0 (MASSDEOPPRO is phase 9) and every
+# one AUTOJOIN but the `#pr-n*` ones (X is not in them) and `#pr-idle-*`, see PR_CHANNELS.
+PR_USERS = {
+    "pr_own": {"level": 1, "ipr": [(ALLOW, None)]}, "pr_mgr": {"level": 1, "ipr": [(ALLOW, None)]},
+    "pr_op": {"level": 1, "ipr": [(ALLOW, None)]}, "pr_v25": {"level": 1, "ipr": [(ALLOW, None)]},
+    "pr_lo": {"level": 1, "ipr": [(ALLOW, None)]}, "pr_ai": {"level": 1, "ipr": [(ALLOW, None)]},
+    "pr_vo": {}, "pr_ao": {}, "pr_avl": {}, "pr_sus": {}, "pr_none": {}, "pr_tsus": {}, "pr_str": {},
+}
+USERS.update(PR_USERS)
+AJ, NOOP, STRICT, SUSPEND, AUTOTOPIC, OPLOG, FLOATLIM, SPECIAL = 0x200000, 0x40000, 0x20000, 0x10, 0x80000, 0x08000000, 0x200, 0x03
+# (user, access, levels.flags, suspension): levels.flags 1 AUTOOP, 8 AUTOVOICE, 0x20 AUTOINVITE
+PR_LEVELS = [
+    ("pr_own", 500, 1, None), ("pr_mgr", 450, 0, None), ("pr_op", 200, 1, None), ("pr_vo", 100, 8, None),
+    ("pr_ao", 150, 9, None), ("pr_avl", 60, 8, None), ("pr_v25", 25, 0, None), ("pr_lo", 10, 0, None),
+    ("pr_sus", 300, 1, (86400 * 30, 300, "pr_own", "Suspended for the presence stage")),
+    ("pr_ai", 100, 0x21, None), ("pr_tsus", 200, 1, None), ("pr_str", 99, 1, None),
+]
+PR_CHANNELS = {
+    "#pr-aj": {"flags": AJ, "channel_mode": "+nt", "description": "Presence channel"},
+    "#pr-mode": {"flags": AJ, "channel_mode": "+ntmC", "description": "Stored modes"},
+    "#pr-key": {"flags": AJ, "channel_mode": "+ntk sekret", "description": "A stored key (T16)"},
+    "#pr-fl": {"flags": AJ | FLOATLIM, "channel_mode": "+ntl 25", "description": "FLOATLIM leaves the limit out"},
+    "#pr-topic": {"flags": AJ | AUTOTOPIC, "description": "Presence autotopic", "url": "http://pr.example.test/t"},
+    "#pr-topic2": {"flags": AJ | AUTOTOPIC, "description": "Second autotopic channel"},
+    "#pr-noop": {"flags": AJ | NOOP, "description": "NOOP"},
+    "#pr-strict": {"flags": AJ | STRICT, "description": "STRICTOP"},
+    "#pr-susp": {"flags": AJ | SUSPEND, "description": "Suspended channel"},
+    "#pr-flipn": {"flags": AJ, "description": "NOOP turned on while X runs"},
+    "#pr-flips": {"flags": AJ, "description": "STRICTOP turned on while X runs"},
+    "#pr-flipx": {"flags": AJ, "description": "SUSPEND turned on while X runs"},
+    "#pr-flipu": {"flags": AJ, "description": "A user suspended while logged in"},
+    "#pr-oplog": {"flags": AJ | OPLOG, "description": "OPLOG"},
+    "#pr-cmd": {"flags": AJ, "description": "Commands"},
+    "#pr-mode2": {"flags": AJ, "description": "MODE and CLEARMODE"},
+    "#pr-kick": {"flags": AJ, "description": "KICK"},
+    "#pr-inv": {"flags": AJ, "description": "INVITE"},
+    "#pr-inv2": {"flags": AJ, "description": "INVITE"},
+    "#pr-topic3": {"flags": AJ, "description": "TOPIC"},
+    "#pr-deopx": {"flags": AJ, "description": "X is deopped"},
+    "#pr-na": {"flags": 0, "description": "Registered, X not in it"},
+    "#pr-nb": {"flags": 0, "description": "Registered, X not in it (JOIN, PART)"},
+    "#pr-nc": {"flags": 0, "description": "Registered, X not in it (client joins)"},
+    "#pr-idle-a": {"flags": AJ, "description": "Unused: parted when idle"},
+    "#pr-idle-b": {"flags": AJ, "description": "Kept used by a command"},
+    "#pr-idle-c": {"flags": AJ | SPECIAL, "description": "SPECIAL: never parted"},
+    "#pr-idle-d": {"flags": AJ, "description": "Kept used by channel messages"},
+    "#pr-idle-e": {"flags": AJ, "description": "Joined once by a client, then unused: its PART is seen"},
+}
+PR_IDLE = [c for c in PR_CHANNELS if c.startswith("#pr-idle")]
+
 DEFAULT_PW = "Pw-{name}-1"
 
 
@@ -298,6 +350,26 @@ def sql():
             f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, {se}, {sl}, {sb}, {sr}, "
             f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
             f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
+    out.append("")
+    out.append("-- phase 5 presence stage: channels (mass_deop_pro 0) and their levels")
+    for name, c in PR_CHANNELS.items():
+        cols = {"flags": c["flags"], "description": q(c.get("description", "")), "channel_ts": now,
+                "registered_ts": f"{now} - 86400 * 20", "last_updated": now, "mass_deop_pro": 0}
+        if "url" in c:
+            cols["url"] = q(c["url"])
+        if "channel_mode" in c:
+            cols["channel_mode"] = q(c["channel_mode"])
+        out.append(f"INSERT INTO channels (name, {', '.join(cols)}) VALUES ({q(name)}, {', '.join(str(v) for v in cols.values())});")
+    for ch in PR_CHANNELS:
+        for user, access, flags, susp in PR_LEVELS:
+            if user == "pr_ai" and ch not in ("#pr-inv", "#pr-inv2"):
+                flags = 0  # AUTOINVITE only where the invite scenario looks for it
+            se, sl, sb, sr = (f"{now} + ({susp[0]})", susp[1], q(susp[2]), q(susp[3])) if susp else ("0", 0, "NULL", "NULL")
+            out.append(
+                "INSERT INTO levels (channel_id, user_id, access, flags, suspend_expires, suspend_level, suspend_by, suspend_reason, "
+                f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, {se}, {sl}, {sb}, {sr}, "
+                f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
+                f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
     out.append("")
     out.append("-- phase 4 read stage: userlog and channellog")
     for user, ev, msg, ago in READ_USERLOG:

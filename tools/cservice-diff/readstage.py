@@ -7,8 +7,8 @@ database holds (`adminlog`, `channellog`) and the relay-channel lines. It reuses
 
 - the scenarios (`read_scenarios()`): who logs in as which seed user (`seedgen.READ_*`) and what each client sends;
 - the normalisation of the replies (`read_normalise`): times (`prettyDuration`'s clock part), then the expected
-  differences, each tagged with its row of specs/cservice-deviations.md (S2, S7, S9, S11) or, for the channel
-  presence X has and X2 has not before phase 5, `J5`.
+  differences, each tagged with its row of specs/cservice-deviations.md (S2, S7, S9, S11). J5 (channel presence
+  X had and X2 lacked) was removed with phase 5: the two now report the same.
 """
 import os
 import re
@@ -158,17 +158,9 @@ def rule_s9(cmd, g, r):
     return (ng, nr) if hit else None
 
 
-def rule_j5(cmd, g, r):
-    """J5: GNUWorld joins an AUTOJOIN channel (phase 5, channel presence); X2 does not yet."""
-    if cmd != "STATUS":
-        return None
-    ng = [l.replace("I'm currently in this channel.", "I'm \x02not\x02 in this channel.") for l in g]
-    return (ng, r) if ng != g else None
-
-
 def rule_s7(cmd, g, r, arg=""):
     """S7: `STATUS *`: no user-cache hit-rate and memory lines, every user cached (D1), the commands counted from the
-    load, the channels X is a member of (J5), the variables by name."""
+    load, the variables by name. (J5, the channels X is a member of, is gone: phase 5 gives X2 the same presence.)"""
     if cmd != "STATUS" or arg.strip() != "*":
         return None
 
@@ -179,7 +171,6 @@ def rule_s7(cmd, g, r, arg=""):
             if "[User Record Stats]" in body or "Memory usage:" in body:
                 continue
             l = re.sub(r"\(in cache: \d+ \([\d.]+% of total\)\)", "(in cache: <n>)", l)
-            l = re.sub(r"I am in \d+ channels out of \d+ on the network\. \([\d.]+%\)", "I am in <n> channels out of <m> on the network.", l)
             l = re.sub(r"I've received \d+ commands since I started \([\d.]+ commands per second\)", "I've received <n> commands since I started.", l)
             out.append(l)
         # the variables: GNUWorld's table order, X2's by name
@@ -220,7 +211,7 @@ def rule_s4(cmd, g, r):
     return (ng, nr) if hit else None
 
 
-TAG_RULES = [("D19", rule_d19), ("S4", rule_s4), ("S2", rule_s2), ("S11", rule_s11), ("S9", rule_s9), ("J5", rule_j5), ("S7", rule_s7)]
+TAG_RULES = [("D19", rule_d19), ("S4", rule_s4), ("S2", rule_s2), ("S11", rule_s11), ("S9", rule_s9), ("S7", rule_s7)]
 
 
 def read_normalise(step_text, gw, rw):

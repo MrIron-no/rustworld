@@ -1,14 +1,14 @@
 diff --git a/crates/mod-cservice/src/sync.rs b/crates/mod-cservice/src/sync.rs
-index 0152305..a80eab7 100644
+index 9a6f038..0000000 100644
 --- a/crates/mod-cservice/src/sync.rs
 +++ b/crates/mod-cservice/src/sync.rs
-@@ -438,6 +438,9 @@ impl Cservice {
+@@ -452,6 +452,9 @@ impl Cservice {
      /// Acts on what the cache reports, from `origin`.
      fn on_changes(&mut self, ctx: &Ctx, net: &State, origin: Origin, changes: &[CacheChange]) {
          self.log_clashes(ctx, changes);
 +        for c in changes {
 +            Self::sync_log(ctx, Level::INFO, &format!("CSDIFF-PROBE {origin:?} {c:?}"));
 +        }
-         if origin != Origin::InitialLoad {
-             // At the load the bindings are made from the snapshot afterwards (`bind_all`).
-             self.account_changes(ctx, net, changes);
+         let now_db = self.current_time(Cservice::now());
+         self.mark_used(changes, now_db);
+         if origin == Origin::Notify {

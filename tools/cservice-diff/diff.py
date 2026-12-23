@@ -712,7 +712,7 @@ class SyncStage:
                   f"VALUES ({cid}, '*!*@nc{n}.example.test', 'sync', {t}, 75, 0, 'sync stage', {t});",
                   [rf"Notify BanAdded \{{ channel_id: {cid}, id: \d+ \}}"])
         self.step("channel update (description)", f"UPDATE channels SET description='sync stage 2', last_updated={t} WHERE id={cid};",
-                  [rf"Notify ChannelChanged \{{ id: {cid} \}}"])
+                  [rf"Notify ChannelChanged \{{ id: {cid}(,| \}})"])  # phase 5 adds the `*_before` fields
         self.step("channel purge (registered_ts = 0)", f"UPDATE channels SET registered_ts=0, last_updated={t} WHERE id={cid};",
                   [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\" \}}"],
                   note="its level and ban go out of the cache with it: no separate lines are expected")
@@ -1559,12 +1559,18 @@ def main():
     p.add_argument("--login-only", action="store_true", help="run only the phase 3 login stage")
     p.add_argument("--read", action="store_true", help="after the other stages, run the phase 4 read stage (README.md)")
     p.add_argument("--read-only", action="store_true", help="run only the phase 4 read stage")
+    p.add_argument("--presence", action="store_true", help="after the other stages, run the phase 5 presence stage (README.md)")
+    p.add_argument("--presence-only", action="store_true", help="run only the phase 5 presence stage")
+    p.add_argument("--rw-dir", help="the presence stage: the directory of X2's rustworld.toml (modules/cservice.toml is rewritten for the idle half)")
+    p.add_argument("--rw-bin", default="/Users/erik/Code/rustworld/target/debug/rustworld", help="the presence stage: X2's binary (an unpatched build)")
+    p.add_argument("--gw-cfg-dir", default=os.path.expanduser("~/.cache/cs5diff-gw"),
+                   help="the presence stage: the directory with override.yml and the cservice.conf copies etc-main and etc-idle (README.md)")
     p.add_argument("--extras", action="store_true", help="with the login stage: run the X2-only scenarios (login delay, TOTP on; README.md)")
     p.add_argument("--json", help="write the results to this file")
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    only_stage = args.sync_only or args.login_only or args.read_only
+    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only
     if not only_stage:
         r.run_cases(args.only)
     if not args.no_flood and not args.only and not only_stage:
@@ -1597,6 +1603,13 @@ def main():
         rs = readstage.ReadStage(args, r)
         bad += rs.run()
         r.results += rs.results
+    if args.presence or args.presence_only:
+        if not args.rw_dir:
+            sys.exit("--rw-dir is needed by the presence stage")
+        import presence
+        ps = presence.PresenceStage(args, r)
+        bad += ps.run()
+        r.results += ps.results
     if args.json:
         with open(args.json, "w") as fh:
             json.dump(r.results, fh, indent=1)

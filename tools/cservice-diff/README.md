@@ -8,7 +8,9 @@ relays web notices as X does, and compares the account flags X and X2 push (belo
 logs in to each service and compares LOGIN, NEWPASS and SUSPENDME: notices, relay lines, the mesh account and the
 rows each database holds (the last section). Stage 4 (phase 4, `--read`, `readstage.py`) logs in the seed's `rd_*` users and
 compares ACCESS, CHANINFO / INFO, STATUS, ISREG, VERIFY, SHOWCOMMANDS, FORCE and UNFORCE, and the `adminlog` and
-`channellog` rows each side wrote (the "Stage 4" section). Each later phase adds its cases to `diff.py` (or a module it
+`channellog` rows each side wrote (the "Stage 4" section). Stage 5 (phase 5, `--presence`, `presence.py`) plays X and X2
+**one at a time, the other stopped**, and compares what plain clients see in the channels they hold: the burst, auto-op and
+auto-voice, enforcement, the auto-topic, the idle part and the eleven channel commands (the "Stage 5" section). Each later phase adds its cases to `diff.py` (or a module it
 imports). The results of each run are in `specs/cservice-diff-phase-<n>.md`.
 
 Python 3, standard library only (the sync stage also runs `docker --context colima-rekey exec ... psql`). Clients are plain IRC connections to 127.0.0.1 ports 34000-34004 (irc-up's port
@@ -233,3 +235,64 @@ Things to know:
   something: S2 (the `L` after an access level), S11 (entries of equal access are sorted; owner and Auth lists as sets), S9
   (the welcome line), S7 (`STATUS *`), S4 (VERIFY's coder roles and the `adminlog` row they make), D19 (`motd*`), J5 (STATUS' "I'm
   currently in this channel").
+
+## Stage 5: the presence stage (phase 5)
+
+```
+python3 -I tools/cservice-diff/diff.py --presence-only --rw-dir <X2's config directory> --json presence.json
+python3 -I tools/cservice-diff/diff.py --presence-only --rw-dir <dir> --only cmd-kick      # scenarios whose name contains a word
+```
+
+**Why one at a time.** From phase 5 both services join the same AUTOJOIN channels and enforce there: with both running, a
+mode change would be answered twice (two deops, two auto-ops, two replies' network effects) and neither would be what one
+service does alone. The stage therefore runs a **half** per service: it stops the other (GNUWorld's container with
+`docker stop`, X2's daemon with SIGTERM), starts this one fresh, waits for its burst (`Channel join complete`, then X in
+`#pr-deopx` as a plain client's NAMES shows it, then a message per client port to X2, which ircu3 holds for 2 s per
+origin, and `login_delay`), plays every scenario with plain clients, and goes on to the other half. Each service reads its
+own database copy, which `reseed.sh` made identical, and every scenario touches the same rows in both. After the last half both services are started again (GNUWorld from
+the run's compose file, X2 on its normal config). Nothing runs in lockstep, so the stage needs no seed with separate
+channels per service: the same `#pr-*` channels serve both halves.
+
+**What the stage needs.**
+
+- A reseed with this directory's `seed.sql` (its generated block holds the `pr_*` users and the `#pr-*` channels: `seedgen.py`
+  `PR_*`) and X2 built from the head under test (`--rw-bin`, default `/Users/erik/Code/rustworld/target/debug/rustworld`; an
+  unpatched build). X2's network grant needs the phase 5 scopes (`channel.burst.ts`, `channel.register`: `rustworld grant
+  --config <rustworld.toml>` prints the block; sign the next network config with them and post it to a hub).
+- `--rw-dir`: the directory of X2's `rustworld.toml` (the stage writes `x2.pid` and appends to `run.log` there, and rewrites
+  `modules/cservice.toml` with `cache_interval` and `part_idle_chan` for the idle half, restoring it afterwards). The module
+  config is the run's usual one (`relay_channel = "#csdiff-relay"`, `priv_relay_channel = "#csdiff-priv"`, `login_delay = "5s"`).
+- `--gw-cfg-dir` (default `~/.cache/cs5diff-gw`): `etc-main/` and `etc-idle/`, copies of the run's `gnuworld-etc/` with
+  `cservice.conf` changed (`etc-main`: `update_interval = 5`, so a flag changed in the database reaches GNUWorld in seconds
+  where its default poll is 180 s; `etc-idle`: also `cache_interval = 20` and `part_idle_chan = 45`), and an `override.yml`
+  for `docker compose` that mounts `etc-$GWCFG` over `/gnuworld/etc-template`:
+
+  ```
+  services:
+    gnuworld:
+      volumes:
+        - <dir>/etc-${GWCFG:-main}:/gnuworld/etc-template:ro
+        - ~/.config/ircu3/irc-up-cs/logs:/gnuworld/log
+  ```
+
+  The run's own config and scripts are untouched: the stage starts GNUWorld as `docker compose -p ircu3-csdiff -f compose.yml
+  -f override.yml up -d --no-deps --force-recreate gnuworld` and, at the end, once more without the override.
+- The mesh's `/state` token is not needed.
+
+**What is compared**, per scenario (`presence_scenarios.py`; every client of a scenario, each step):
+
+- `events`: for every step, the lines every client of the scenario received afterwards that concern a channel: JOIN, PART,
+  KICK, MODE (channel), TOPIC, INVITE, NOTICE and PRIVMSG (the service's replies, the setter and target notices, the OPLOG
+  notice to the operators) and the numerics of NAMES (353, members sorted), MODE (324, 329), TOPIC (331-333) and the
+  errors; nicks, the service's nick, its server and times are normalised, a channel TS is named (`<channel_ts>`,
+  `<registered_ts>`, `<recent>`);
+- `relay`: the lines of the relay channels (B2: GNUWorld's trailing byte);
+- `db:adminlog`, `db:channellog` and `db:channels`: the rows the scenario's users and channels wrote in each copy and the
+  AUTOJOIN flag of its channels.
+
+The scenarios: `burst` (LIST and every registered channel as a plain client that has not joined sees it, right after the
+start), `join-plain`, `automodes-join`, `automodes-login`, `enforce-strictop`, `enforce-noop`, `enforce-globalsuspend`,
+`autotopic`, `cmd-op-deop`, `cmd-op-refused`, `cmd-voice-devoice`, `cmd-invite`, `cmd-topic`, `cmd-mode`, `cmd-kick`,
+`cmd-clearmode`, `cmd-join-part`, `cmd-unauthenticated` and, in a second pair of halves with the lowered idle settings,
+`idle-part`. Users `pr_own` ... (`presence_scenarios.py`'s header names them): the admins of level 1 are exempt from the flood
+checks, so they can send commands right after their LOGIN.
