@@ -94,6 +94,9 @@ same line to X and to X2 as fast as it could: 12 x `HELP` (4 points each), 14 x 
 
 ### Unexpected differences
 
+Resolved: U1 is a GNUWorld bug (a stray NUL on the wire); RustWorld does not copy it, recorded as B2 in
+`specs/cservice-deviations.md` (fixed, awaiting the user). No unexplained difference remains.
+
 **U1. The flood warning in the relay channel ends in a NUL byte on GNUWorld's side (3 steps, one per flood
 variant).** The observer client joined `#coder-com` (GNUWorld's `relay_channel`) and `#csdiff-relay` (X2's).
 
