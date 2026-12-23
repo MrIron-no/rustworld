@@ -397,6 +397,9 @@ fn join_hint_admits_creation_and_creator_status() {
                 session: sid(1),
                 op: true,
                 voice: false,
+                by: None,
+                was_op: false,
+                was_voice: false,
             },
         ]
     );

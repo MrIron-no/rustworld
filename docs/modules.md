@@ -399,6 +399,19 @@ A module that reacts to users joining (flood counting, greetings) usually wants 
 override `OnJoin` for `JoinKind::Join` do. The kind is read from the ircu3 events of the update; when one update
 empties a channel and fills it again, the rejoin counts as `Live`.
 
+`MemberStatus { channel, session, op, voice, by, was_op, was_voice }` gives the member's op and voice after the change
+and before it (`was_op`, `was_voice`; both `false` for a new member). `by` is the user whose mode change made it, as
+GNUWorld's `theChanUser` in `OnChannelModeO`:
+
+| `by` | When |
+|---|---|
+| `Some(user)` | A channel `MODE` or `OPMODE` from a user who is a member of the channel, or a pseudo-user of a service granted `channel.mode`; a service's act with `Source::PseudoAct(s)` gives `s` |
+| `None` | A server's mode (`Source::Server`, a P10 server), a burst, a `CLEARMODE`, a TS takeover, a mode from a user who is neither, or a change no mode accounts for (a merge, a correction after a rewind) |
+
+When one update changes a member's status more than once, the last mode that touched it decides. `-o+o` in one update
+changes nothing, so no event comes. The rules are in the crate docs of `rustworld_core::derive`, "Member status
+actors".
+
 `UserQuit { session, nick, reason, hinted }` covers every removal of a user that is not a kill. `hinted` says whether
 the user really quit: `true` when ircu3 reported a `QUIT` (or a held session's deadline passing) and `reason` is its
 reason; `false` when nothing accounts for the removal (the users of a split server, a merge, a kill the guard refused),

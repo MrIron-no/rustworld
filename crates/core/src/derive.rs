@@ -43,6 +43,9 @@
 //!
 //! Other removals (a `Partition`, a `Merge`, P10 lines) carry no recognised hint and get the defaults.
 //!
+//! Channel modes (mesh `ChannelMode`, `OperMode` and `ClearMode`, a service's `Mode`, `OpMode` and `ClearMode` acts,
+//! P10 `MODE`, `OPMODE`, `CLEARMODE` and `BURST`) supply the actor of a `MemberStatus` (see "Member status actors").
+//!
 //! # Join kinds
 //! Each `Join` carries a [`JoinKind`](crate::event::JoinKind), GNUWorld's tell of a `JOIN`, a `CREATE` and a `BURST` line, from the last
 //! hint among `hints` that brought the member into the channel:
@@ -69,6 +72,23 @@
 //! - any other user (a `Merge` of a linking server or a heal, which brings users in its side states and replays no
 //!   connect, a P10 burst, a correction of a full update): [`ConnectKind::Burst`](crate::event::ConnectKind::Burst).
 //!
+//! # Member status actors
+//! Each `MemberStatus` carries the member's status before the change (`was_op`, `was_voice`, both `false` for a new
+//! member) and `by`, the user whose mode change made it: GNUWorld's `theChanUser` of `OnChannelModeO`. `by` is read
+//! from the **last** hint among `hints` that changed the member's op or voice in that channel:
+//! - a mesh `ChannelMode` or `OperMode` from a user, and a P10 `MODE` or `OPMODE` (in `P10Ops`) from a user: that
+//!   user, if the hint passes the guard (see "Rejected hints"); a hint that fails it is skipped as if absent;
+//! - a service's `Mode` or `OpMode` act (`ServiceAct`) with a pseudo-user `by` (`Source::PseudoAct`): the
+//!   pseudo-user. ircu3 applies such an act only within the member's grant, so it passes no guard;
+//! - a service's act without `by` (`Source::Server`), and a P10 `MODE` or `OPMODE` from a server: `None`.
+//!
+//! These drop every earlier actor: a member's arrival in the channel (its status came with the join, the create or
+//! the burst), and, for every member of the channel, a `CLEARMODE` (mesh, P10 or a service's) and a burst whose TS is
+//! older than the channel's in `old` (a P10 `BURST`, a service's `BurstJoin` with a `ts`), which takes it over. A
+//! change no hint accounts for (a `Merge`, a correction of a full update) has `None` too. So `by` is `None` for a
+//! server, a burst, a `CLEARMODE` and a TS takeover, as GNUWorld's `theChanUser` is NULL then
+//! (`libircu/msg_B.cc` 390).
+//!
 //! # Rejected hints
 //! The log also holds events ircu3 refused when applying them (a kick by a non-op, a kill by a non-oper, an act
 //! whose authority a rewind voided). Such a hint must not label a removal that something else caused, so kick and kill
@@ -82,7 +102,12 @@
 //!   is a pseudo-user of a service member whose grant holds `channel.kick`;
 //! - `UserKill` (ircu3 `apply_oper::kill`: the killer's grant resolves, via `rules::oper_authority`, to `KILL` with a
 //!   scope covering the target's server; a service member's pseudo-user needs `user.kill`, `service::check`): accepted
-//!   when that holds for the killer in `old` or in `new` (the target's server as of `old`).
+//!   when that holds for the killer in `old` or in `new` (the target's server as of `old`);
+//! - a channel mode from a user (mesh `ChannelMode` or `OperMode`, P10 `MODE` or `OPMODE`), for the actor of a
+//!   `MemberStatus`: accepted when, in `old` or `new`, the user is a member of the channel or a pseudo-user of a
+//!   service member whose grant holds `channel.mode`. It asks for membership, not op: an op taken within the update
+//!   is not seen in `old`, and a member's mode that ircu3 refused changed nothing, so it can label a change only when
+//!   something else changed the same member's status in the same update.
 //!
 //! Limits of the approximation: a channel op taken after `old` (even one still held in `new`, such as the creator of
 //! a channel made in the interval), an oper grant or service scope held only between `old` and `new`, and the
@@ -471,6 +496,9 @@ fn channel_events(
                 session: *session,
                 op: m.op,
                 voice: m.voice,
+                by: hints.status_by(key, *session),
+                was_op: before.0,
+                was_voice: before.1,
             });
         }
     }

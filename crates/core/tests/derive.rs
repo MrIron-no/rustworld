@@ -679,6 +679,9 @@ fn channel_created_before_join_and_status() {
                 session: sid(1),
                 op: true,
                 voice: true,
+                by: None,
+                was_op: false,
+                was_voice: false,
             },
         ]
     );
@@ -771,6 +774,9 @@ fn new_user_gets_field_events_then_memberships() {
                 session: sid(1),
                 op: false,
                 voice: true,
+                by: None,
+                was_op: false,
+                was_voice: false,
             },
         ]
     );

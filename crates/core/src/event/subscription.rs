@@ -143,6 +143,9 @@ mod tests {
                 session: s,
                 op: true,
                 voice: false,
+                by: None,
+                was_op: false,
+                was_voice: false,
             },
             NetEvent::ChannelModeChange {
                 channel: c(),

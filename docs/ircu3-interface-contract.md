@@ -99,6 +99,13 @@ event. The state carried by the latest update is always the truth.
 - **Silent correction.** The core stores every `Live` state and derives module events from the old and new states
   and the hints. On a `full` update it keeps only the events the hints account for; whatever else a rewind changed
   reaches modules only through the snapshot. No `Resync` is sent for a rewind.
+- **Hints decorate.** Which events exist is decided by the states; the hints only supply reasons and actors. The
+  actor of a `MemberStatus` (`by`) is read from the channel mode payloads among them: `Payload::ChannelMode` and
+  `OperMode` from a user (`session`), `ServiceAct::Mode` and `OpMode` (`by` is the pseudo-user of a `PseudoAct`;
+  none is the server), and `P10Op::Mode` and `OpMode` (`P10Source::User` or `Server`). `ClearMode` (mesh,
+  `ServiceAct` or P10) and a `P10Op::Burst` or `ServiceAct::BurstJoin` older than the channel's TS clear it. A
+  user's mode counts only if the user is a member of the channel or a pseudo-user of a service granted
+  `channel.mode`. The rules are in the crate docs of `rustworld_core::derive` ("Member status actors").
 - **Before the first `Ready`**, `StateChanged` may already flow while the node catches up. The adapter drops it, and
   every `StateChanged` while not linked, because the snapshot sent after `Linked` covers it.
 - **One clone per drain, at most one per 25 ms.** The changes of one runner drain are batched; the first schedules

@@ -1,11 +1,12 @@
 //! The decorations `derive` takes from the hints (module docs of [`super`], "Recognised hints", "Join kinds" and
-//! "Connect kinds"): removal reasons, part and kick reasons, join kinds and connect kinds.
+//! "Connect kinds", "Member status actors"): removal reasons, part and kick reasons, join kinds, connect kinds and the
+//! actors of member status changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ircu3_core::event::{Payload, ServiceAct};
+use ircu3_core::event::{ModeChange, Payload, ServiceAct};
 use ircu3_core::oper::Target;
-use ircu3_core::p10::{P10Op, ServerNumeric};
+use ircu3_core::p10::{P10Op, P10Source, ServerNumeric};
 use ircu3_core::privs::Priv;
 use ircu3_core::rules::{casefold_rfc1459, oper_authority};
 use ircu3_core::service::{Scope, grant_of};
@@ -38,6 +39,9 @@ pub(super) struct Hints {
     joins: BTreeMap<String, BTreeMap<SessionId, JoinKind>>,
     /// The sessions a live connect among the hints introduced (module docs, "Connect kinds").
     connects: BTreeSet<SessionId>,
+    /// Casefolded channel → member → the actor of the last op or voice change of it among the hints (module docs,
+    /// "Member status actors"); `None` for a server's. A member absent here has no actor.
+    status: BTreeMap<String, BTreeMap<SessionId, Option<SessionId>>>,
 }
 
 impl Hints {
@@ -55,7 +59,66 @@ impl Hints {
         if let Some(m) = self.leaves.get_mut(&key) {
             m.remove(&session);
         }
+        if let Some(m) = self.status.get_mut(&key) {
+            m.remove(&session);
+        }
         self.joins.entry(key).or_default().insert(session, kind);
+    }
+
+    /// Records `actor` (`None`: a server) as the source of the op and voice changes among `changes` in `channel`.
+    fn mode(&mut self, channel: &str, actor: Option<SessionId>, changes: &[ModeChange]) {
+        let targets = changes.iter().filter_map(|c| match c {
+            ModeChange::Op { target, .. } | ModeChange::Voice { target, .. } => Some(*target),
+            _ => None,
+        });
+        let map = self.status.entry(casefold_rfc1459(channel)).or_default();
+        for target in targets {
+            map.insert(target, actor);
+        }
+    }
+
+    /// Records a user `actor`'s mode change in `channel`, if it passes the guard; a failing hint is skipped.
+    fn user_mode(
+        &mut self,
+        old: &State,
+        new: &State,
+        channel: &str,
+        actor: SessionId,
+        changes: &[ModeChange],
+    ) {
+        if mode_plausible(old, new, actor, &casefold_rfc1459(channel)) {
+            self.mode(channel, Some(actor), changes);
+        }
+    }
+
+    /// Forgets every actor recorded so far in `channel`: a `CLEARMODE` or a TS takeover changed its members'
+    /// status with no user as the source.
+    fn wipe(&mut self, channel: &str) {
+        self.status.remove(&casefold_rfc1459(channel));
+    }
+
+    /// Records a burst of `channel` at `ts`: a TS older than the channel's in `old` takes it over, wiping every
+    /// member's status. (The status a burst gives its own members has no actor: their arrival drops any.)
+    fn burst(&mut self, old: &State, channel: &str, ts: Option<u64>) {
+        let key = casefold_rfc1459(channel);
+        let older = ts.is_some_and(|ts| {
+            old.channels
+                .get(&key)
+                .is_some_and(|c| ts < c.created.wall_ms / 1000)
+        });
+        if older {
+            self.status.remove(&key);
+        }
+    }
+
+    /// The actor of `session`'s status change in the channel under casefolded `key` (module docs, "Member status
+    /// actors"): `None` when no hint names one.
+    pub(super) fn status_by(&self, key: &str, session: SessionId) -> Option<SessionId> {
+        self.status
+            .get(key)
+            .and_then(|m| m.get(&session))
+            .copied()
+            .flatten()
     }
 
     /// The kind of `session`'s connect: [`ConnectKind::Live`] when a live connect among the hints introduced it.
@@ -121,6 +184,26 @@ impl Hints {
                 Payload::ChannelJoin {
                     session, channel, ..
                 } => h.arrive(old, channel, *session, Arrival::Join),
+                Payload::ChannelMode {
+                    session,
+                    channel,
+                    changes,
+                }
+                | Payload::OperMode {
+                    session,
+                    channel,
+                    changes,
+                } => h.user_mode(old, new, channel, *session, changes),
+                Payload::ClearMode { channel, .. } => h.wipe(channel),
+                Payload::ServiceAct {
+                    act:
+                        ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
+                    by,
+                } => h.mode(channel, *by, changes),
+                Payload::ServiceAct {
+                    act: ServiceAct::ClearMode { channel, .. },
+                    ..
+                } => h.wipe(channel),
                 Payload::P10Ops { ops } => {
                     for op in ops {
                         match op {
@@ -138,20 +221,42 @@ impl Hints {
                                 session, channel, ..
                             } => h.arrive(old, channel, *session, Arrival::Create),
                             P10Op::Burst {
-                                channel, members, ..
+                                channel,
+                                ts,
+                                members,
+                                ..
                             } => {
+                                h.burst(old, channel, Some(*ts));
                                 for m in members {
                                     h.arrive(old, channel, m.session, Arrival::Burst);
                                 }
                             }
+                            P10Op::Mode {
+                                by,
+                                channel,
+                                changes,
+                                ..
+                            }
+                            | P10Op::OpMode {
+                                by,
+                                channel,
+                                changes,
+                            } => match by {
+                                P10Source::User(s) => h.user_mode(old, new, channel, *s, changes),
+                                P10Source::Server(_) => h.mode(channel, None, changes),
+                            },
+                            P10Op::ClearMode { channel, .. } => h.wipe(channel),
                             _ => {}
                         }
                     }
                 }
                 Payload::ServiceAct {
-                    act: ServiceAct::BurstJoin { channel, .. },
+                    act: ServiceAct::BurstJoin { channel, ts, .. },
                     by: Some(by),
-                } => h.arrive(old, channel, *by, Arrival::Burst),
+                } => {
+                    h.burst(old, channel, *ts);
+                    h.arrive(old, channel, *by, Arrival::Burst);
+                }
                 Payload::ChannelPart {
                     session,
                     channel,
@@ -246,6 +351,20 @@ fn kick_plausible(old: &State, new: &State, kicker: SessionId, key: &str) -> boo
                 .get(&kicker)
                 .is_some_and(|k| k.oper.is_some() || service_may(s, k, Scope::ChannelKick))
         })
+}
+
+/// The guard on a channel mode hint by user `actor` on the channel under casefolded `key` (module docs, "Member
+/// status actors"): in `old` or `new` the actor is a member of the channel, or is a pseudo-user of a service granted
+/// `channel.mode`.
+fn mode_plausible(old: &State, new: &State, actor: SessionId, key: &str) -> bool {
+    [old, new].into_iter().any(|s| {
+        s.channels
+            .get(key)
+            .is_some_and(|c| c.members.contains_key(&actor))
+            || s.users
+                .get(&actor)
+                .is_some_and(|u| service_may(s, u, Scope::ChannelMode))
+    })
 }
 
 /// The guard on a `UserKill` hint by `killer` on `target` (module docs, "Rejected hints"): in `old` or in `new`, the

@@ -352,6 +352,7 @@ impl ServiceView {
                 session,
                 op,
                 voice,
+                ..
             } => {
                 if let Some(m) = self
                     .channels
@@ -725,6 +726,9 @@ mod tests {
             session: sid(2),
             op: true,
             voice: true,
+            by: None,
+            was_op: false,
+            was_voice: false,
         });
         before
             .channels
@@ -994,6 +998,9 @@ mod tests {
                 session: sid(2),
                 op: true,
                 voice: false,
+                by: None,
+                was_op: false,
+                was_voice: false,
             },
         ]);
         assert_eq!(v, target);

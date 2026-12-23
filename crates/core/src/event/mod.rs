@@ -174,6 +174,14 @@ pub enum NetEvent {
         op: bool,
         /// Voice now.
         voice: bool,
+        /// The user whose mode change made it, when known: GNUWorld's `theChanUser` of `OnChannelModeO`. `None` for
+        /// a server, a burst, a `CLEARMODE`, a TS takeover or an actor that fails the guard (see
+        /// [`crate::derive`], "Member status actors").
+        by: Option<SessionId>,
+        /// Op before the change (`false` for a new member).
+        was_op: bool,
+        /// Voice before the change (`false` for a new member).
+        was_voice: bool,
     },
     /// Channel modes changed; encoding in [`crate::view`] ("Channel mode encoding").
     ChannelModeChange {

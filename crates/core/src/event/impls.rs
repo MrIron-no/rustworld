@@ -144,14 +144,22 @@ impl PartialEq for NetEvent {
                     session: s1,
                     op: o1,
                     voice: v1,
+                    by: b1,
+                    was_op: wo1,
+                    was_voice: wv1,
                 },
                 E::MemberStatus {
                     channel: c2,
                     session: s2,
                     op: o2,
                     voice: v2,
+                    by: b2,
+                    was_op: wo2,
+                    was_voice: wv2,
                 },
-            ) => c1 == c2 && s1 == s2 && o1 == o2 && v1 == v2,
+            ) => {
+                c1 == c2 && s1 == s2 && o1 == o2 && v1 == v2 && b1 == b2 && wo1 == wo2 && wv1 == wv2
+            }
             (
                 E::ChannelModeChange {
                     channel: c1,
@@ -438,12 +446,18 @@ impl fmt::Debug for NetEvent {
                 session,
                 op,
                 voice,
+                by,
+                was_op,
+                was_voice,
             } => f
                 .debug_struct("MemberStatus")
                 .field("channel", channel)
                 .field("session", session)
                 .field("op", op)
                 .field("voice", voice)
+                .field("by", by)
+                .field("was_op", was_op)
+                .field("was_voice", was_voice)
                 .finish(),
             E::ChannelModeChange {
                 channel,
