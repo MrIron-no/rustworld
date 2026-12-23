@@ -236,6 +236,11 @@ impl NetQuery {
         self.state.users.get(&session)
     }
 
+    /// The host others see for the user with this session ([`displayed_host`]), if there is one.
+    pub fn displayed_host(&self, session: SessionId) -> Option<String> {
+        self.user(session).map(|u| displayed_host(&self.state, u))
+    }
+
     /// Users at `ip`; an IPv4-mapped IPv6 address finds the users at the IPv4 address it carries. O(log a).
     pub fn users_by_ip(&self, ip: IpAddr) -> Vec<SessionId> {
         self.index.users_by_ip(ip).to_vec()
@@ -382,6 +387,13 @@ pub(crate) fn member_absent_since_ms(state: &State, id: ServerId) -> Option<u64>
     state.absent_since.get(&id).map(|s| s.wall_ms)
 }
 
+/// The host others see for `user` in `state`, as ircu shows it: `<account>.<hidden_host>` (the network config's
+/// `hidden_host` suffix, ircu's `FEAT_HIDDEN_HOST`) once the user has `+x` and an account, else the real host
+/// (ircu3's `rules::displayed_host`). Modules use it where a GNUWorld module reads `iClient::getNickUserHost()`.
+pub fn displayed_host(state: &State, user: &User) -> String {
+    rules::displayed_host(user, &rules::settings(state)).into_owned()
+}
+
 /// The host part of [`NetQuery::users_matching`].
 fn host_matches(pattern: &str, cidr: Option<Cidr>, u: &User) -> bool {
     if glob_match(pattern, &u.host) || glob_match(pattern, &u.ip) {
@@ -515,6 +527,28 @@ mod tests {
 
     fn q() -> NetQuery {
         NetQuery::new(Arc::new(state()))
+    }
+
+    #[test]
+    fn the_displayed_host_is_the_hidden_one_with_x_and_an_account() {
+        let s = StateBuilder::new()
+            .user(1, "plain", "p", "real.example", "10.0.0.1")
+            .user(2, "hidden", "h", "real.example", "10.0.0.2")
+            .account(2, "acct", 7, 0)
+            .umodes(2, "+x")
+            .user(3, "xonly", "x", "real.example", "10.0.0.3")
+            .umodes(3, "+x")
+            .user(4, "acctonly", "a", "real.example", "10.0.0.4")
+            .account(4, "other", 8, 0)
+            .build();
+        let q = NetQuery::new(Arc::new(s));
+        let host = |n| q.displayed_host(sid(n)).unwrap();
+        assert_eq!(host(1), "real.example");
+        // No network config: ircu's default suffix.
+        assert_eq!(host(2), "acct.users.undernet.org");
+        assert_eq!(host(3), "real.example");
+        assert_eq!(host(4), "real.example");
+        assert_eq!(q.displayed_host(sid(99)), None);
     }
 
     #[test]
