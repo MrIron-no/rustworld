@@ -13,6 +13,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import re
+
 import seedgen
 from presence import Pn
 
@@ -79,7 +81,9 @@ def scenarios():
     steps = [L(u) for u in users] + [J("w", four)]
     steps += [J(u, four) for u in users] + [J("anon", four)]
     steps += [SNAP("w", four.replace(",", " "))]
-    S.append(Pn("automodes-join", cl, steps, chans=four.split(","), users=[f"pr_{u}" for u in users]))
+    sc = Pn("automodes-join", cl, steps, chans=four.split(","), users=[f"pr_{u}" for u in users])
+    sc.rules = [("T12", t12_join)]
+    S.append(sc)
 
     # 4. Auto-op, auto-voice and auto-invite at login: the users are in the channels already and log in then
     cl = {u: f"pr_{u}" for u in users + ["ai"]}
@@ -87,7 +91,9 @@ def scenarios():
     steps = [J("w", four)] + [J(u, four) for u in users] + [SNAP("w", four.replace(",", " "))]
     steps += [L(u) for u in users] + [L("ai")]
     steps += [SNAP("w", four.replace(",", " "))]
-    S.append(Pn("automodes-login", cl, steps, chans=four.split(",") + ["#pr-inv", "#pr-inv2"], users=[f"pr_{u}" for u in users + ["ai"]]))
+    sc = Pn("automodes-login", cl, steps, chans=four.split(",") + ["#pr-inv", "#pr-inv2"], users=[f"pr_{u}" for u in users + ["ai"]])
+    sc.rules = [("T12", t12_login)]
+    S.append(sc)
 
     # 5. STRICTOP enforcement and the setter notices
     cl = {"own": "pr_own", "op": "pr_op", "lo": "pr_lo", "anon": None, "w": None}
@@ -132,6 +138,20 @@ def scenarios():
              SNAP("w", ch),
              SQL("UPDATE users SET flags = flags & ~1, last_updated = EXTRACT(EPOCH FROM NOW())::int WHERE user_name = 'pr_tsus';")]
     S.append(Pn("enforce-globalsuspend", cl, steps, chans=[ch], users=["pr_own", "pr_tsus"]))
+
+    # 7b. X deopped (by an operator's OPMODE; the mesh's `opmode` feature on): X ops itself again, tells the relay channel, and
+    #     runs the enforcement of the channel (SUSPEND and STRICTOP turned on while it runs deop the operators)
+    cl = {"o": (None, {"oper": True}), "own": "pr_own", "lo": "pr_lo", "w": None}
+    three = "#pr-deopx,#pr-flipx,#pr-flips"
+    steps = [L("own"), L("lo"), J("w", three), J("own", three), J("lo", three), J("o", "#pr-deopx"),
+             IRC("own", "MODE #pr-flips +o <<lo>>"), IRC("own", "MODE #pr-flipx +o <<lo>>"),
+             SQL(NOOP_SQL.format(bit=0x20000, ch="#pr-flips")), SQL(NOOP_SQL.format(bit=0x10, ch="#pr-flipx")), WAIT(9),
+             SNAP("w", "#pr-deopx #pr-flipx #pr-flips"),
+             IRC("o", "OPMODE #pr-deopx -o <<svc>>"), WAIT(12), SNAP("w", "#pr-deopx"),
+             IRC("o", "OPMODE #pr-flipx -o <<svc>>"), WAIT(12), SNAP("w", "#pr-flipx"),
+             IRC("o", "OPMODE #pr-flips -o <<svc>>"), WAIT(12), SNAP("w", "#pr-flips"),
+             IRC("o", "OPMODE #pr-deopx -o <<own>>"), WAIT(3), SNAP("w", "#pr-deopx")]
+    S.append(Pn("xdeopped", cl, steps, chans=["#pr-deopx", "#pr-flipx", "#pr-flips"], users=["pr_own", "pr_lo"]))
 
     # 8. The auto-topic: on a join, when the description changes (T4), when only another column does (T4)
     cl = {"w": None, "c1": None, "own": "pr_own"}
@@ -201,7 +221,9 @@ def command_scenarios():
              SAY("own", "INVITE #pr-na #pr-inv"), SAY("own", "INVITE"), SAY("own", "INVITE #pr-inv #pr-inv"),
              SAY("mgr", "INVITE " + " ".join(many[:10])), SAY("mgr", "INVITE " + ",".join(many[:11])),
              J("own", "#pr-inv"), SAY("own", "INVITE #pr-inv")]
-    S.append(Pn("cmd-invite", cl, steps, chans=["#pr-inv", "#pr-inv2", "#pr-na"] + many, users=["pr_own", "pr_lo", "pr_mgr"]))
+    sc = Pn("cmd-invite", cl, steps, chans=["#pr-inv", "#pr-inv2", "#pr-na"] + many, users=["pr_own", "pr_lo", "pr_mgr"])
+    sc.rules = [("T12", t12_invite)]
+    S.append(sc)
 
     # TOPIC
     cl = {"own": "pr_own", "v25": "pr_v25", "mgr": "pr_mgr", "w": None}
@@ -211,7 +233,10 @@ def command_scenarios():
              SAY("mgr", "TOPIC #pr-topic3 " + t145), SAY("mgr", "TOPIC #pr-topic3 " + t146), SAY("mgr", "TOPIC #pr-topic3"),
              SAY("mgr", "TOPIC"), SAY("mgr", "TOPIC #nosuchchannel hello"), SAY("mgr", "TOPIC #pr-nb hello"),
              SAY("mgr", "TOPIC #pr-topic3 café ☃ snow"), SAY("mgr", "TOPIC #pr-topic3 with   spaces  kept"), SNAP("w", "#pr-topic3")]
-    S.append(Pn("cmd-topic", cl, steps, chans=["#pr-topic3", "#pr-nb"], users=["pr_own", "pr_v25", "pr_mgr"]))
+    sc = Pn("cmd-topic", cl, steps, chans=["#pr-topic3", "#pr-nb"], users=["pr_own", "pr_v25", "pr_mgr"])
+    sc.rules = [("T12", t12_topic_limit)]
+    sc.rules_db = [("T12", t12_topic_rows)]
+    S.append(sc)
 
     # MODE
     ch = "#pr-mode2"
@@ -278,4 +303,79 @@ def idle_scenario():
         steps += [WAIT(10), SAY("w", "ISREG #pr-idle-b"), IRC("w", "PRIVMSG #pr-idle-d :still here")]
     steps += [SNAP("w", "#pr-idle-a #pr-idle-b #pr-idle-c #pr-idle-d #pr-idle-e")]
     sc = Pn("idle-part", {"w": None}, steps, chans=[f"#pr-idle-{c}" for c in "abcde"], users=[], only="idle")
+    sc.merge = True
+    sc.rules = [("F2", f2_idle_messages)]
+    sc.rules_db = [("F2", f2_idle_messages)]
     return sc
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The scenario rules: each states a deviation row and checks the whole difference it explains (a rule gives nothing back,
+# and the step stays unexpected, when what it expects is not there).
+
+
+def _sort_names(lines):
+    out = []
+    for l in lines:
+        m = re.match(r"^(\S+: \S+ 353 \S+ \S+ \S+ :)(.*)$", l)
+        out.append(m.group(1) + " ".join(sorted(m.group(2).split())) if m else l)
+    return out
+
+
+def t12_join(g, r):
+    """T12 (a): on a join AUTOOP is first (both flags op); GNUWorld's AUTOVOICE comes first, so `pr_ao` (AUTOOP and AUTOVOICE)
+    is voiced by X and opped by X2. The rewrite turns X's voice of `<ao>` in `#pr-aj` and `#pr-strict` into X2's op, and
+    its `+<ao>` in a NAMES into `@<ao>`."""
+    ng = []
+    for l in g:
+        l = re.sub(r"^(\S+: X MODE (?:#pr-aj|#pr-strict)) \+v (<ao>)$", r"\1 +o \2", l)
+        l = re.sub(r"^(\S+: \S+ 353 \S+ \S+ (?:#pr-aj|#pr-strict) :.*?)\+<ao>", r"\1@<ao>", l)
+        ng.append(l)
+    ng = _sort_names(ng)
+    return (ng, _sort_names(r)) if ng != g else None
+
+
+def t12_login(g, r):
+    """T12 (a, b): at login NOOP no longer stops AUTOVOICE (X2 voices `ao`, `vo` and `avl` in `#pr-noop`, X does not), and
+    STRICTOP is checked (X ops `str` at login and the enforcement deops it at once; X2 never ops it)."""
+    nr = [l for l in r if not re.match(r"^\S+: X MODE #pr-noop \+v <(ao|vo|avl)>$", l)]
+    nr = [re.sub(r"^(\S+: \S+ 353 \S+ \S+ #pr-noop :.*)$", lambda m: re.sub(r"\+(<(?:ao|vo|avl)>)", r"\1", m.group(1)), l) for l in nr]
+    ng = [l for l in g if not re.match(r"^\S+: X MODE #pr-strict [+-]o <str>$", l)]
+    ng, nr = _sort_names(ng), _sort_names(nr)
+    return (ng, nr) if (ng != g or nr != r) else None
+
+
+def t12_invite(g, r):
+    """T12 (c): INVITE in the space form takes 10 channels (GNUWorld 9): X2's tenth invite is the extra line."""
+    extra = [l for l in r if re.match(r"^\S+: X INVITE \S+ :#pr-flips$", l)]
+    if len(extra) == 1 and not any(re.match(r"^\S+: X INVITE \S+ :#pr-flips$", l) for l in g):
+        nr = [l for l in r if l not in extra]
+        return (g, nr)
+    return None
+
+
+def t12_topic_limit(g, r):
+    """T12 (e): the 145-character limit counts the `(user) ` prefix. A topic whose body is 145 characters is set by GNUWorld
+    (prefix beyond the limit) and refused by X2."""
+    err = [l for l in r if re.match(r"^\S+: X NOTICE \S+ :ERROR: Topic cannot exceed 145 chars$", l)]
+    if not err:
+        return None
+    long = [l for l in g if re.match(r"^\S+: X TOPIC #\S+ :\(\w+\) x{100,}[\x00 ]*$", l)]
+    if not long:
+        return None
+    return ([l for l in g if l not in long], [l for l in r if l not in err])
+
+
+def t12_topic_rows(g, r):
+    """T12 (e) in the rows: GNUWorld's adminlog row of the long TOPIC (the command succeeded) is not written by X2."""
+    extra = [l for l in g if re.search(r"TOPIC '#pr-topic3 x{100,}'", l)]
+    return ([l for l in g if l not in extra], r) if extra else None
+
+
+def f2_idle_messages(g, r):
+    """F2 (a finding): GNUWorld's X is +d (deaf), so a channel message never reaches it and keeps no channel used; X2 is told
+    of the messages of its channels and counts them (`mark_used`). `#pr-idle-d`, kept alive by messages, stays under X2 and is
+    parted by GNUWorld."""
+    ng = [l for l in g if "#pr-idle-d" not in l]
+    nr = [l for l in r if "#pr-idle-d" not in l]
+    return (ng, nr) if (ng != g or nr != r) else None

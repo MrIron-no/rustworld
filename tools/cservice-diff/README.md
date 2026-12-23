@@ -247,7 +247,7 @@ python3 -I tools/cservice-diff/diff.py --presence-only --rw-dir <dir> --only cmd
 mode change would be answered twice (two deops, two auto-ops, two replies' network effects) and neither would be what one
 service does alone. The stage therefore runs a **half** per service: it stops the other (GNUWorld's container with
 `docker stop`, X2's daemon with SIGTERM), starts this one fresh, waits for its burst (`Channel join complete`, then X in
-`#pr-deopx` as a plain client's NAMES shows it, then a message per client port to X2, which ircu3 holds for 2 s per
+`#pr-deopx` as a plain client's LIST shows it (the services are +i: NAMES hides them from a client outside), then a message per client port to X2, which ircu3 holds for 2 s per
 origin, and `login_delay`), plays every scenario with plain clients, and goes on to the other half. Each service reads its
 own database copy, which `reseed.sh` made identical, and every scenario touches the same rows in both. After the last half both services are started again (GNUWorld from
 the run's compose file, X2 on its normal config). Nothing runs in lockstep, so the stage needs no seed with separate

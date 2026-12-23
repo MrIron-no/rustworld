@@ -155,6 +155,8 @@ def event_of(line):
         src = "<server>"  # the server of the port the client is on
     elif cmd not in ("JOIN", "PART", "KICK", "MODE", "TOPIC", "INVITE", "NOTICE", "PRIVMSG"):
         return None
+    if cmd == "NOTICE" and rest.startswith("* "):
+        return None  # a server notice to an operator (its server is whichever the client is on)
     src = src.split("!", 1)[0] if cmd.isdigit() is False else src
     if cmd in ("MODE",) and not rest.split(" ", 1)[0].startswith(("#", "&")):
         return None  # a user mode
@@ -254,7 +256,70 @@ def rule_t13(g, r):
     return (ng, nr) if hit and len(g) == len(r) else None
 
 
-RULES = [("T11", rule_t11), ("T13", rule_t13)]
+def rule_b2_topic(g, r):
+    """B2 (extended): GNUWorld's text to a channel (its topics) ends in a byte X2 does not send (a space as the client shows it)."""
+    pat = re.compile(r"^(\S+: (?:\S+ (?:332|322) .*|\S+ TOPIC .*?))[\x00 ]$")
+    ng = [pat.sub(r"\1", l) for l in g]
+    return (ng, r) if ng != g else None
+
+
+FLOATLIM_CHANNELS = ("#pr-fl", "#rd-main")
+
+
+def rule_p9_floatlim(g, r):
+    """The floating limit (`updateLimits`, `+l <users + offset>`) is phase 9 (ledger Notes): GNUWorld's FLOATLIM channels
+    show `+l <n>` where X2 shows none."""
+    out = []
+    for l in g:
+        m = re.match(r"^(\S+: \S+ 324 \S+ (#\S+) \+)([A-Za-z]*)l([A-Za-z]*) \d+$", l)
+        if m and m.group(2).lower() in FLOATLIM_CHANNELS:
+            l = f"{m.group(1)}{m.group(3)}{m.group(4)}"
+        out.append(l)
+    return (out, r) if out != g else None
+
+
+def rule_f1_topic(g, r):
+    """F1 (a finding, no deviation row): GNUWorld's `BurstChannels` calls `doTheRightThing` with the channel looked up before
+    X's own join, a null for a channel that did not exist, so it does nothing and the auto-topic waits for the first client's
+    join; X2 sets it at its burst. Every topic line (331-333, TOPIC, LIST's text) is left out of both sides."""
+    pat = re.compile(r"^\S+: (?:\S+ (?:331|332|333) |\S+ TOPIC |\S+ 322 \S+ #\S+ \d+ :)")
+    ng = [re.sub(r"(322 \S+ #\S+ \d+ :).*$", r"\1", l) if re.match(r"^\S+: \S+ 322 ", l) else l for l in g if not re.match(r"^\S+: (?:\S+ (?:331|332|333) |\S+ TOPIC )", l)]
+    nr = [re.sub(r"(322 \S+ #\S+ \d+ :).*$", r"\1", l) if re.match(r"^\S+: \S+ 322 ", l) else l for l in r if not re.match(r"^\S+: (?:\S+ (?:331|332|333) |\S+ TOPIC )", l)]
+    return (ng, nr) if (ng != g or nr != r) else None
+
+
+def rule_t11_notices(g, r):
+    """T11 (consequence): X2 handles each member of one MODE alone, so the setter is told once per member where GNUWorld
+    tells once for the whole change: identical consecutive NOTICE lines of X2 are one."""
+    out, seen = [], set()
+    for l in r:
+        if re.search(r" NOTICE \S+ :The (NOOP|STRICTOP) flag is set on ", l):
+            if l in seen:
+                continue
+            seen.add(l)
+        out.append(l)
+    return (g, out) if out != r else None
+
+
+def rule_ord(g, r):
+    """ORD (harness): a service's reply notice and its acts (INVITE, MODE) reach a client over different paths (GNUWorld over
+    the gateway, X2 over its mesh link), so the same lines may arrive in another order: compared as multisets per client."""
+    if g != r and sorted(g) == sorted(r):
+        return (sorted(g), sorted(r))
+    return None
+
+
+def rule_f3_reop_source(g, r):
+    """F3 (a finding): X deopped by an operator. GNUWorld's `xClient::Op(chan, me)` is refused (X has no op), so its reop is
+    the reop pass's, up to `connection_check_frequency` later and from the server (`*.testnet`); X2 ops itself at once with
+    X as the source. The scenario waits for both; the two sources are compared as one."""
+    pat = re.compile(r"^(\S+: )(?:\*\.testnet|X) (MODE #\S+ \+o X)$")
+    ng = [pat.sub(r"\1<X or its server> \2", l) for l in g]
+    nr = [pat.sub(r"\1<X or its server> \2", l) for l in r]
+    return (ng, nr) if (ng != g or nr != r) else None
+
+
+RULES = [("B2", rule_b2_topic), ("T11", rule_t11_notices), ("P9", rule_p9_floatlim), ("T11", rule_t11), ("T13", rule_t13), ("ORD", rule_ord), ("F3", rule_f3_reop_source), ("F1", rule_f1_topic)]
 
 # The scenarios' own tags, from `Scn.expect`-like callbacks, are added where a difference is understood (see run()).
 
@@ -267,8 +332,9 @@ class Pn:
     def __init__(self, name, clients, steps, chans=(), users=None, group="presence", only=None, wait_after=0.0):
         self.name, self.clients, self.steps, self.chans = name, clients, steps, list(chans)
         self.group, self.only, self.wait_after = group, only, wait_after
+        self.merge = False
         self.rules, self.rules_db = [], []  # tagged rules (like RULES) for this scenario's events, and for its database rows
-        self.users = users if users is not None else [(u[0] if isinstance(u, tuple) else u) for u in clients.values() if u]
+        self.users = users if users is not None else [x for x in ((u[0] if isinstance(u, tuple) else u) for u in clients.values()) if x]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -290,6 +356,9 @@ class PSide(diff.Side):
 
     def ident_of(self, label):
         return f"i{self.run}{self.sid:02d}{self.code(label)}"[:10]
+
+    def norm(self, text):
+        return re.sub(r"\bi[0-9a-f]{4}\d{4}\b", "<ident>", super().norm(text))
 
 
 def pw(user):
@@ -331,8 +400,8 @@ class PresenceStage(LoginStage):
         ok = False
         while time.time() < end:
             m = p.mark()
-            p.send("NAMES #pr-deopx")
-            if p.wait(lambda l: " 353 " in l and re.search(r"[@+ :]" + re.escape(svc) + r"(\s|$)", l), 2.0, m):
+            p.send("LIST #pr-deopx")  # the service is +i: NAMES does not show it to a plain client outside
+            if p.wait(lambda l: re.search(r" 322 \S+ #pr-deopx [1-9]", l), 2.0, m):
                 ok = True
                 break
             time.sleep(1)
@@ -463,8 +532,8 @@ class PresenceStage(LoginStage):
         if sc.chans:
             names = ", ".join("'" + c + "'" for c in sc.chans)
             out["channellog"] = [
-                f"{r[0]}: event {r[1]} {side.norm(r[2])!r} user={side.norm(r[4])!r} ts={ts(r[3])}"
-                for r in psql_rows(container, f"SELECT c.name, l.event, l.message, l.ts, COALESCE(l.user_id::text, '') FROM channellog l "
+                f"{r[0]}: event {r[1]} {side.norm(r[2])!r} ts={ts(r[3])}"
+                for r in psql_rows(container, f"SELECT c.name, l.event, l.message, l.ts FROM channellog l "
                                               f"JOIN channels c ON c.id = l.channelid WHERE c.name IN ({names}) AND l.ts >= {since} "
                                               f"ORDER BY l.ts, l.event, l.message;")]
             out["channels"] = [f"{r[0]}: autojoin={'yes' if int(r[1]) & AUTOJOIN else 'no'} flags={int(r[1]):#x} description={r[2]!r}"
@@ -480,12 +549,15 @@ class PresenceStage(LoginStage):
         tags = []
         cg, cr = list(g), list(r)
         for tag, fn in rules:
+            if cg == cr:
+                break
             res = fn(cg, cr)
             if res:
                 cg, cr = res
                 tags.append(tag)
         if cg == cr:
-            return "expected", tags, g, r
+            # a tag of a finding (F<n>) is an explained difference that no deviation row covers: it stays unexpected
+            return ("unexpected" if any(t.startswith("F") for t in tags) else "expected"), tags, g, r
         return "unexpected", tags, g, r
 
     def rec(self, sc, step, kind, g, r, rules):
@@ -505,9 +577,16 @@ class PresenceStage(LoginStage):
         g, r = self.halves[GW].get(sc.name), self.halves[RW].get(sc.name)
         if g is None or r is None:
             return
-        rules = RULES + list(sc.rules)
+        rules = list(sc.rules) + RULES
+        if sc.merge:
+            # the idle half: the services' timers run on their own clocks, so a PART may fall in another step: the whole
+            # scenario's lines are compared, in order, with the snapshots' (which come last) left as they are
+            ev = lambda h: [l for name, e in h["steps"] if ": snap " not in name for l in e if " PART " in l]
+            self.rec(sc, "the idle PARTs of the whole scenario", "events", ev(g), ev(r), rules)
+            snaps = lambda h: [l for name, e in h["steps"] if ": snap " in name for l in e]
+            self.rec(sc, "the snapshots (first and last)", "events", snaps(g), snaps(r), rules)
         for (name, ge), (_, re_) in zip(g["steps"], r["steps"]):
-            if name.endswith(": connects") or ": wait " in name:
+            if sc.merge or name.endswith(": connects") or (": wait " in name and not ge and not re_):
                 continue
             self.rec(sc, name, "events", ge, re_, rules)
         if g["relay"] or r["relay"]:
