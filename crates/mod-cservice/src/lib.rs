@@ -29,6 +29,7 @@ pub mod config;
 pub mod dispatch;
 pub mod flood;
 pub mod store;
+pub mod sync;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(crate) mod testkit;
@@ -71,6 +72,7 @@ pub fn manifest(config: &Config) -> Manifest {
             EventKind::UserQuit,
             EventKind::UserKilled,
             EventKind::Timer,
+            EventKind::DbNotify,
         ]),
         scopes: SCOPE_NOTES.iter().map(|(s, _)| *s).collect(),
         network: NetworkNeeds {
@@ -98,6 +100,10 @@ pub struct Cservice {
     cache: Cache,
     /// The expiry timer, once armed.
     expire_timer: Option<u64>,
+    /// The sync's timers.
+    timers: crate::sync::SyncTimers,
+    /// Whether the notify triggers are in place.
+    triggers: bool,
 }
 
 impl Cservice {
@@ -109,6 +115,8 @@ impl Cservice {
             flood: Flood::default(),
             cache: Cache::new(),
             expire_timer: None,
+            timers: crate::sync::SyncTimers::default(),
+            triggers: true,
         }
     }
 
@@ -192,21 +200,20 @@ impl Module for Cservice {
     fn init<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ModuleError>> {
         Box::pin(async move {
             let pool = ctx.database().ok_or_else(no_database)?;
-            let store = Store::open(pool).await.map_err(|e| {
-                ModuleError::Other(format!("opening GNUWorld's cservice database: {e}"))
-            })?;
-            let (variables, languages, translations, help) = store.texts().counts();
-            tracing::info!(
-                instance = %ctx.instance(),
-                database = %ctx.database_name().unwrap_or_default(),
-                variables,
-                languages,
-                translations,
-                help,
-                db_offset = store.db_offset(),
-                "cservice database ready"
-            );
-            self.store = Some(store);
+            self.start(ctx, pool, ctx.database_name()).await?;
+            if let Some(store) = &self.store {
+                let (variables, languages, translations, help) = store.texts().counts();
+                tracing::info!(
+                    instance = %ctx.instance(),
+                    database = %ctx.database_name().unwrap_or_default(),
+                    variables,
+                    languages,
+                    translations,
+                    help,
+                    db_offset = store.db_offset(),
+                    "cservice database ready"
+                );
+            }
             self.arm_expire(ctx)
         })
     }
@@ -229,6 +236,15 @@ impl Module for Cservice {
                 NetEvent::Timer { id } if self.expire_timer == Some(*id) => {
                     self.on_expire(ctx, Cservice::now());
                 }
+                NetEvent::Timer { id } => {
+                    self.on_sync_timer(ctx, &d.snapshot, *id).await;
+                }
+                NetEvent::DbNotify {
+                    channel, payload, ..
+                } => {
+                    self.on_notify(ctx, &d.snapshot, channel, payload).await;
+                }
+                NetEvent::Resync => self.reconcile(ctx, &d.snapshot).await,
                 _ => {}
             }
             Ok(())

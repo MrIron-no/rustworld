@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use sqlx::postgres::PgListener;
-use sqlx::{Connection, PgConnection, PgPool};
 
 use super::*;
 use crate::store::schema;
-use crate::store::testdb::seeded_database;
+use crate::store::testdb::{pool_as, role, seeded_database};
 
 async fn exec(pool: &PgPool, sql: &str) {
     sqlx::raw_sql(sql).execute(pool).await.unwrap();
@@ -323,58 +323,6 @@ async fn a_failing_notification_never_aborts_the_writer() {
         received(&mut l).await,
         [note("users", "U", json!({"id": 1}))]
     );
-}
-
-/// A role of the test server, dropped (after the databases it may use) when the guard goes.
-struct Role {
-    admin_url: String,
-    name: String,
-}
-
-impl Drop for Role {
-    fn drop(&mut self) {
-        let (admin, name) = (self.admin_url.clone(), self.name.clone());
-        let _ = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            rt.block_on(async {
-                if let Ok(mut conn) = PgConnection::connect(&admin).await {
-                    let _ = sqlx::query(&format!("DROP ROLE IF EXISTS {name}"))
-                        .execute(&mut conn)
-                        .await;
-                }
-            });
-        })
-        .join();
-    }
-}
-
-/// A login role `rw_cs_<tag>_<pid>` with password `pw`.
-async fn role(tag: &str) -> Option<Role> {
-    let url = std::env::var("RUSTWORLD_TEST_PG").ok()?;
-    let name = format!("rw_cs_{tag}_{}", std::process::id());
-    let mut conn = PgConnection::connect(&url).await.unwrap();
-    sqlx::query(&format!("DROP ROLE IF EXISTS {name}"))
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE ROLE {name} LOGIN PASSWORD 'pw'"))
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    Some(Role {
-        admin_url: url,
-        name,
-    })
-}
-
-/// A pool on the database of `db` as `role`.
-fn pool_as(db: &PgPool, role: &Role) -> PgPool {
-    let opts = db.connect_options();
-    let opts = (*opts).clone().username(&role.name).password("pw");
-    PgPool::connect_lazy_with(opts)
 }
 
 /// A user without the privilege to install: `NoPrivilege` naming it, first the database's CREATE, then the tables'

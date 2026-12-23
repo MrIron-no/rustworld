@@ -308,7 +308,7 @@ pub async fn install(pool: &PgPool) -> Result<Install, sqlx::Error> {
         Err(e) => return Err(e),
     }
     for step in steps(Some(&schema), &database) {
-        if let Err(e) = sqlx::raw_sql(&step.sql).execute(&mut *tx).await {
+        if let Err(e) = sqlx::query(&step.sql).execute(&mut *tx).await {
             if denied(&e) {
                 let message = e
                     .as_database_error()

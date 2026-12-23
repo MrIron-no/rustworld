@@ -205,3 +205,56 @@ pub(crate) async fn gnuworld_database_in(test: &str, encoding: Encoding) -> Opti
     conn.close().await.unwrap();
     Some(guard)
 }
+
+/// A role of the test server, dropped (after the databases it may use) when the guard goes.
+pub(crate) struct Role {
+    admin_url: String,
+    /// The role's name.
+    pub(crate) name: String,
+}
+
+impl Drop for Role {
+    fn drop(&mut self) {
+        let (admin, name) = (self.admin_url.clone(), self.name.clone());
+        let _ = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                if let Ok(mut conn) = PgConnection::connect(&admin).await {
+                    let _ = sqlx::query(&format!("DROP ROLE IF EXISTS {name}"))
+                        .execute(&mut conn)
+                        .await;
+                }
+            });
+        })
+        .join();
+    }
+}
+
+/// A login role `rw_cs_<tag>_<pid>` with password `pw`.
+pub(crate) async fn role(tag: &str) -> Option<Role> {
+    let url = std::env::var("RUSTWORLD_TEST_PG").ok()?;
+    let name = format!("rw_cs_{tag}_{}", std::process::id());
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    sqlx::query(&format!("DROP ROLE IF EXISTS {name}"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE ROLE {name} LOGIN PASSWORD 'pw'"))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    Some(Role {
+        admin_url: url,
+        name,
+    })
+}
+
+/// A pool on the database of `db` as `role`.
+pub(crate) fn pool_as(db: &PgPool, role: &Role) -> PgPool {
+    let opts = db.connect_options();
+    let opts = (*opts).clone().username(&role.name).password("pw");
+    PgPool::connect_lazy_with(opts)
+}

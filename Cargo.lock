@@ -2501,6 +2501,7 @@ name = "rustworld-mod-cservice"
 version = "0.1.0"
 dependencies = [
  "rustworld-core",
+ "rustworld-db",
  "rustworld-mesh",
  "rustworld-util",
  "serde",

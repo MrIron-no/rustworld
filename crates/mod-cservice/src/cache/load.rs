@@ -9,7 +9,7 @@
 //! The full load runs in one read-only `REPEATABLE READ` transaction, so its tables agree with each other.
 
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Postgres, Row as _};
+use sqlx::{PgPool, Row as _};
 
 use super::records::{
     Ban, Channel, Fingerprint, Gline, IpRestrict, Level, NoReg, User, Values, Whitelist,
@@ -265,19 +265,9 @@ fn values(row: &PgRow) -> Result<Vec<Vec<u8>>, sqlx::Error> {
         .collect()
 }
 
-/// The rows of `table` that `query` returns.
-async fn fetch<'e, E>(
-    executor: E,
-    table: Table,
-    query: sqlx::query::Query<'_, Postgres, sqlx::postgres::PgArguments>,
-) -> Result<Vec<Row>, sqlx::Error>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
-    query
-        .fetch_all(executor)
-        .await?
-        .iter()
+/// The records of `table` from its result rows.
+fn records(table: Table, rows: &[PgRow]) -> Result<Vec<Row>, sqlx::Error> {
+    rows.iter()
         .map(|r| Ok(Row::from_values(table, &values(r)?)))
         .collect()
 }
@@ -291,8 +281,8 @@ pub async fn load_all(pool: &PgPool) -> Result<Vec<(Table, Vec<Row>)>, sqlx::Err
     let mut out = Vec::with_capacity(Table::ALL.len());
     for table in Table::ALL {
         let sql = table.select_all();
-        let rows = fetch(&mut *tx, table, sqlx::query(&sql)).await?;
-        out.push((table, rows));
+        let rows = sqlx::query(&sql).fetch_all(&mut *tx).await?;
+        out.push((table, records(table, &rows)?));
     }
     tx.commit().await?;
     Ok(out)
@@ -315,7 +305,9 @@ pub async fn load_row(pool: &PgPool, key: &Key) -> Result<Option<Row>, sqlx::Err
         Key::Fingerprint { fingerprint, .. } => query.bind(fingerprint),
         Key::IpRestrict { id, user_id } => query.bind(id).bind(user_id),
     };
-    Ok(fetch(pool, table, query).await?.into_iter().next())
+    Ok(records(table, &query.fetch_all(pool).await?)?
+        .into_iter()
+        .next())
 }
 
 /// The levels and bans of channel `id` (as `updateLevels(channelId)` reads a newly registered channel's levels,
@@ -327,7 +319,8 @@ pub async fn load_channel_rows(pool: &PgPool, id: i32) -> Result<Vec<Row>, sqlx:
         (Table::Bans, " WHERE channel_id = $1 ORDER BY id, banmask"),
     ] {
         let sql = table.select(tail);
-        rows.extend(fetch(pool, table, sqlx::query(&sql).bind(id)).await?);
+        let found = sqlx::query(&sql).bind(id).fetch_all(pool).await?;
+        rows.extend(records(table, &found)?);
     }
     Ok(rows)
 }
