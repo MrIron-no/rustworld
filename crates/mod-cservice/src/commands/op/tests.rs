@@ -96,8 +96,8 @@ async fn op_refusals_in_order() {
     );
 }
 
-/// The levels (100 for OP and DEOP, 25 for VOICE and DEVOICE), DEOP's hard-coded "I'm not opped" in the sender's
-/// language too, and VOICE and DEVOICE without X's op (T12).
+/// The levels (100 for OP and DEOP, 25 for VOICE and DEVOICE), DEOP's "I'm not opped" (171, whose default shows:
+/// English has no row) and VOICE and DEVOICE without X's op (T12).
 #[tokio::test]
 async fn levels_and_x_not_opped() {
     let Some((mut m, ctx, log, net, id, _db)) = started("op_levels", "").await else {
@@ -139,6 +139,37 @@ async fn levels_and_x_not_opped() {
         run(&mut m, &ctx, &log, &unopped, BOB, "VOICE #cs-a").await,
         (true, vec![mode("+v", &["bob"])])
     );
+}
+
+/// T12 (user decision 2026-12-23): OP and DEOP both say "I'm not opped" with response 171 in the sender's language,
+/// where GNUWorld's DEOP has its text hard-coded (DEOPCommand.cc 106).
+#[tokio::test]
+async fn op_and_deop_share_response_171() {
+    let setup = "INSERT INTO translations (language_id, response_id, text, last_updated, deleted) \
+                 VALUES (5, 171, 'pas op sur %s', 0, 0)";
+    let Some((mut m, ctx, log, _net, _id, _db)) = started("op_not_opped_171", setup).await else {
+        return;
+    };
+    let unopped = network(true, false);
+    m.cache
+        .user_mut(user_id(&m, "alice"))
+        .unwrap()
+        .record
+        .language_id = 5;
+    for cmd in ["OP #cs-a", "DEOP #cs-a"] {
+        assert_eq!(
+            run(&mut m, &ctx, &log, &unopped, ALICE, cmd).await,
+            (false, vec![notice(ALICE, "pas op sur #cs-a")]),
+            "{cmd}"
+        );
+    }
+    for cmd in ["OP #cs-a", "DEOP #cs-a"] {
+        assert_eq!(
+            run(&mut m, &ctx, &log, &unopped, BOB, cmd).await,
+            (false, vec![notice(BOB, "I'm not opped in #cs-a")]),
+            "{cmd}"
+        );
+    }
 }
 
 /// OPCommand.cc 173-297: a nick not on the network (5, as typed), not on the channel (6), already opped (11); the

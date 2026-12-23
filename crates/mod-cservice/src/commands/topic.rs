@@ -1,8 +1,9 @@
 //! TOPIC (TOPICCommand.cc 46-104): X sets a registered channel's topic for a user.
 //!
 //! `TOPIC <#channel> <topic>` runs the channel preamble (50, the empty-channel notice with the name as typed), then
-//! refuses a topic over 145 bytes (141) and sets `(<user>) <topic>` as X. The limit is on the topic as typed, its
-//! words joined by a space (`assemble(2)`), not on what is sent (T12).
+//! refuses a topic over 145 bytes (141) and sets `(<user>) <topic>` as X, the topic its words joined by a space
+//! (`assemble(2)`). The limit is on what is sent, `(<user>) <topic>`; GNUWorld's is on the topic as typed (T12, user
+//! decision 2026-12-23).
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, Source, State};
@@ -29,7 +30,7 @@ pub async fn topic(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
     let Some(p) = channel_preamble(m, ctx, net, req, name, LEVEL_TOPIC, EmptyName::Typed) else {
         return false;
     };
-    let topic = req.words[2..].join(" ");
+    let topic = format!("({}) {}", p.user.user_name, req.words[2..].join(" "));
     if topic.len() > MAX_TOPIC_LENGTH {
         let text = m.texts().response(
             Some(p.user.language_id),
@@ -47,7 +48,7 @@ pub async fn topic(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
         Action::Topic {
             source: Source::PseudoAct(me),
             channel: p.net_name,
-            text: format!("({}) {topic}", p.user.user_name),
+            text: topic,
         },
     );
     true

@@ -388,3 +388,33 @@ async fn join_and_part_helpers() {
         ]
     );
 }
+
+/// T12 (user decision 2026-12-23): the one auto-mode rule of a join and a login. AUTOOP first, when the channel has
+/// no NOOP and STRICTOP is met (100 or more); else AUTOVOICE, which NOOP and STRICTOP do not stop; both flags op.
+#[test]
+fn the_auto_mode_rule() {
+    use crate::cache::records::level_flags::{F_AUTOOP, F_AUTOVOICE};
+    use channel_flags::{F_NOOP, F_STRICTOP};
+    let both = F_AUTOOP | F_AUTOVOICE;
+    let cases = [
+        (0, 0, 500, None),
+        (F_AUTOOP, 0, 1, Some(AutoMode::Op)),
+        (F_AUTOVOICE, 0, 1, Some(AutoMode::Voice)),
+        (both, 0, 1, Some(AutoMode::Op)),
+        (F_AUTOOP, F_NOOP, 500, None),
+        (both, F_NOOP, 500, Some(AutoMode::Voice)),
+        (F_AUTOVOICE, F_NOOP, 500, Some(AutoMode::Voice)),
+        (F_AUTOOP, F_STRICTOP, 99, None),
+        (F_AUTOOP, F_STRICTOP, 100, Some(AutoMode::Op)),
+        (both, F_STRICTOP, 99, Some(AutoMode::Voice)),
+        (F_AUTOVOICE, F_STRICTOP, 1, Some(AutoMode::Voice)),
+        (both, F_NOOP | F_STRICTOP, 500, Some(AutoMode::Voice)),
+    ];
+    for (level, chan, access, want) in cases {
+        assert_eq!(
+            auto_mode(level, chan, access),
+            want,
+            "level {level:#x}, channel {chan:#x}, access {access}"
+        );
+    }
+}

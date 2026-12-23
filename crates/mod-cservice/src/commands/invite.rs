@@ -2,13 +2,14 @@
 //!
 //! `INVITE <#channel> [#channel] ..`: after the login check, each channel named is tried in turn, a refusal told and
 //! the next one tried: not registered (7), X not in it (18), an access below 100 (3), a ban on the sender at level 75
-//! or more. A channel that passes gets X's invite of the sender, when it exists on the network. There is no
+//! or more (told in the sender's language, T12). A channel that passes gets X's invite of the sender, when it exists on the network. There is no
 //! empty-channel notice. The command succeeds once the sender is logged in.
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
 
 use crate::Cservice;
+use crate::channel::responses::{CANT_INVITE_BANNED, default_of};
 use crate::channel::{act, net_channel};
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::op::I_AM_NOT_ON_CHAN;
@@ -19,27 +20,25 @@ use crate::store::texts::{Arg, fill};
 pub const LEVEL_INVITE: i32 = 100;
 /// A ban at this level or more keeps the sender out (INVITECommand.cc 96).
 pub const BAN_NO_INVITE_LEVEL: i32 = 75;
-/// How many words of the line, or comma pieces, INVITE reads (INVITECommand.cc 75): the command word is one of the
-/// words, so the space form takes 9 channels and the comma form 10 (T12).
-pub const INVITE_PIECES: usize = 10;
+/// How many channels INVITE reads, in either form (T12, user decision 2026-12-23). GNUWorld reads pieces 0 to 9 of
+/// the line in both (INVITECommand.cc 75), where the command word is piece 0 of the space form: 9 channels there, 10
+/// in the comma form.
+pub const INVITE_CHANNELS: usize = 10;
 
 /// The channel names of `INVITE <words>` (INVITECommand.cc 58-75): with a comma in the second word, the rest of the
-/// line (its words joined by a space) split on commas, pieces 0 to 9; else the line's words 1 to 9. Empty pieces are
-/// dropped, as `StringTokenizer` drops them.
+/// line (its words joined by a space) split on commas; else the line's words from the second. The first
+/// [`INVITE_CHANNELS`] in either form. Empty pieces are dropped, as `StringTokenizer` drops them.
 pub fn invite_channels(words: &[&str]) -> Vec<String> {
-    let (pieces, first): (Vec<String>, usize) = match words.get(1) {
-        Some(w) if w.contains(',') => (
-            words[1..]
-                .join(" ")
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            0,
-        ),
-        _ => (words.iter().map(|w| (*w).to_owned()).collect(), 1),
+    let pieces: Vec<String> = match words.get(1) {
+        Some(w) if w.contains(',') => words[1..]
+            .join(" ")
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        _ => words.iter().skip(1).map(|w| (*w).to_owned()).collect(),
     };
-    pieces.into_iter().take(INVITE_PIECES).skip(first).collect()
+    pieces.into_iter().take(INVITE_CHANNELS).collect()
 }
 
 /// INVITE `<#channel> [#channel] ..`.
@@ -80,8 +79,10 @@ pub async fn invite(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         if m.is_banned_on_chan(net, id, req.from)
             .is_some_and(|b| b.level >= BAN_NO_INVITE_LEVEL)
         {
-            let text = format!("Can't invite you to channel {chan_name}, you are banned");
-            m.notice(ctx, req.from, &text);
+            let text = m
+                .texts()
+                .response(lang, CANT_INVITE_BANNED, default_of(CANT_INVITE_BANNED));
+            m.notice(ctx, req.from, &fill(&text, &[Arg::Str(&chan_name)]));
             continue;
         }
         invite_to(ctx, net, &chan_name, req.from);

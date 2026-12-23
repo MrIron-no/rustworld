@@ -35,8 +35,79 @@ use crate::Cservice;
 /// `level::op` (levels.h 65): the access STRICTOP asks for.
 pub const LEVEL_OP: i32 = 100;
 
+/// RustWorld's own response ids (T12, user decision 2026-12-23): GNUWorld's enforcement notices, hard-coded in
+/// English there, looked up in the recipient's language with GNUWorld's text as the default. The ids are free in
+/// GNUWorld's `responses.h` (which ends at 234, then 9998 and 9999), its `doc/cservice.translations.sql` and the web's
+/// translation migrations; no row is shipped, so the default shows until one is added.
+pub mod responses {
+    /// `The user %s (%s) has been suspended by a CService Administrator.` (OPCommand.cc 205, cservice.cc 4234).
+    pub const USER_SUSPENDED: i32 = 1001;
+    /// `%s isn't allowed to be opped on %s` (OPCommand.cc 248, cservice.cc 4276).
+    pub const ISNT_ALLOWED_OPPED: i32 = 1002;
+    /// `You are not allowed to be opped on %s` (cservice.cc 4271).
+    pub const NOT_ALLOWED_OPPED: i32 = 1003;
+    /// `The NOOP flag is set on %s` (cservice.cc 4307; OP's own is response 84).
+    pub const NOOP_IS_SET: i32 = 1004;
+    /// `The STRICTOP flag is set on %s` (cservice.cc 4312).
+    pub const STRICTOP_IS_SET: i32 = 1005;
+    /// `Can't invite you to channel %s, you are banned` (INVITECommand.cc 107, cservice.cc 8651).
+    pub const CANT_INVITE_BANNED: i32 = 1006;
+
+    /// GNUWorld's English texts of the ids, the defaults.
+    pub const DEFAULTS: [(i32, &str); 6] = [
+        (
+            USER_SUSPENDED,
+            "The user %s (%s) has been suspended by a CService Administrator.",
+        ),
+        (ISNT_ALLOWED_OPPED, "%s isn't allowed to be opped on %s"),
+        (NOT_ALLOWED_OPPED, "You are not allowed to be opped on %s"),
+        (NOOP_IS_SET, "The NOOP flag is set on %s"),
+        (STRICTOP_IS_SET, "The STRICTOP flag is set on %s"),
+        (
+            CANT_INVITE_BANNED,
+            "Can't invite you to channel %s, you are banned",
+        ),
+    ];
+
+    /// The default of `id` (empty for an id not listed).
+    pub fn default_of(id: i32) -> &'static str {
+        DEFAULTS
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map_or("", |(_, t)| *t)
+    }
+}
+
 /// The letters whose argument `stripModes` knows (libgnuworld/misc.cc 632).
 const MODES_WITH_ARGS: &str = "lkAU";
+
+/// What a join or a login gives a member ([`auto_mode`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoMode {
+    /// Opped.
+    Op,
+    /// Voiced.
+    Voice,
+}
+
+/// The auto-mode of a join and a login (T12, user decision 2026-12-23), from the level's flags `level_flags`, the
+/// channel's flags `channel_flags` and the user's effective access `access`: AUTOOP when the channel has no NOOP and
+/// STRICTOP is met (an access of 100 or more); else AUTOVOICE. A user with both is opped; NOOP and STRICTOP do not
+/// stop AUTOVOICE (NOVOICE is never read, T2). GNUWorld's join tries AUTOVOICE first and stops on NOOP or STRICTOP
+/// (cservice.cc 4985-5006); its login tries AUTOOP first, skips the channel under NOOP and has no STRICTOP check
+/// (8645-8684).
+pub fn auto_mode(level_flags: u32, channel_flags: u32, access: i32) -> Option<AutoMode> {
+    use crate::cache::records::channel_flags::{F_NOOP, F_STRICTOP};
+    use crate::cache::records::level_flags::{F_AUTOOP, F_AUTOVOICE};
+    let strict_ok = channel_flags & F_STRICTOP == 0 || access >= LEVEL_OP;
+    if level_flags & F_AUTOOP != 0 && channel_flags & F_NOOP == 0 && strict_ok {
+        Some(AutoMode::Op)
+    } else if level_flags & F_AUTOVOICE != 0 {
+        Some(AutoMode::Voice)
+    } else {
+        None
+    }
+}
 
 /// `stripModes(modes, letters)` (libgnuworld/misc.cc 618-660): `modes` (`<letters> [<args>…]`) without `letters` and
 /// their arguments. Each of `l k A U` takes the next argument in order while there is one; a letter given twice keeps
@@ -99,6 +170,20 @@ pub(crate) fn act(ctx: &Ctx, action: Action) {
 }
 
 impl Cservice {
+    /// Notices `to` response `id` of [`responses`] in `to`'s language (English when it is not logged in), filled with
+    /// `args`.
+    pub(crate) fn notice_response(
+        &mut self,
+        ctx: &Ctx,
+        to: SessionId,
+        id: i32,
+        args: &[crate::store::texts::Arg<'_>],
+    ) {
+        let lang = self.authed_user(to).map(|u| u.language_id);
+        let text = self.texts().response(lang, id, responses::default_of(id));
+        self.notice(ctx, to, &crate::store::texts::fill(&text, args));
+    }
+
     /// `getChannelRecord(name)` (cservice.cc 1552-1582) as the lookup that marks the record used: the id of the held
     /// channel `name` (ASCII case-insensitive), its `last_used` set to database time `now_db` (T5).
     pub fn touch_channel(&mut self, name: &str, now_db: i64) -> Option<i32> {

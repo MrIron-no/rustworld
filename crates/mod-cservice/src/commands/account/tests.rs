@@ -572,8 +572,55 @@ async fn suspendme_counts_wrong_passwords() {
     assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 52);
     assert_eq!(
         m.flood().auth(ALICE).failed_logins,
-        0,
-        "the client's count is LOGIN's alone"
+        2,
+        "the client's count is LOGIN's, raised too (R40)"
+    );
+}
+
+/// R40 (user decision 2026-12-23): SUSPENDME has LOGIN's per-client cap. A client with `MAX_FAILED_LOGINS` (20)
+/// failures, LOGIN's and SUSPENDME's together, is refused before the password is checked: `Self-suspension
+/// failed.`, nothing counted and no alert, even with the right password; another client of the user is not.
+#[tokio::test]
+async fn suspendme_has_logins_client_cap() {
+    let Some((mut m, ctx, log, _net, _db)) = module_started_on(
+        "suspendme_cap",
+        "",
+        &passwords(""),
+        two_sessions(),
+        |_: &Action| Outcome::Confirmed,
+    )
+    .await
+    else {
+        return;
+    };
+    let net = two_sessions();
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(ALICE, alice, 1));
+    assert!(m.cache.bind(BOB, alice, 1));
+    m.flood.auth_mut(ALICE).failed_logins = 19;
+    say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong").await;
+    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 20);
+    let user_count = m.cache().user(alice).unwrap().rt.failed_logins;
+    say(&mut m, &ctx, &net, ALICE, "SUSPENDME alicepass").await;
+    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
+    assert_eq!(m.flood().auth(ALICE).failed_logins, 20, "not counted");
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, user_count);
+    assert!(
+        !m.cache()
+            .user(alice)
+            .unwrap()
+            .record
+            .has(crate::cache::records::user_flags::F_GLOBAL_SUSPEND),
+        "the right password is not even checked"
+    );
+    // The cap is per client.
+    say(&mut m, &ctx, &net, BOB, "SUSPENDME alicepass").await;
+    assert!(
+        sent(&log)
+            .await
+            .contains(&Sent::ToUser(BOB, SUSPENDED.into())),
+        "another client is not capped"
     );
 }
 

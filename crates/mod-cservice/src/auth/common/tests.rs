@@ -159,10 +159,10 @@ async fn each_skip() {
     assert_eq!(m.cache.channel(b).unwrap().rt.last_used, NOW);
 }
 
-/// 8645-8648: NOOP skips a member, for AUTOOP and AUTOVOICE alike; STRICTOP is not checked (8643): bob at 50 is
-/// opped under it.
+/// T12 (user decision 2026-12-23): the join's rule. NOOP stops AUTOOP but not AUTOVOICE; STRICTOP stops AUTOOP
+/// below 100 (GNUWorld's login checks no STRICTOP, 8643); a user with both flags whose AUTOOP is stopped is voiced.
 #[tokio::test]
-async fn noop_and_no_strictop() {
+async fn noop_and_strictop() {
     let Some((mut m, ctx, log, n, id, _db)) =
         on("login_automode_noop", net(true, true, true, false)).await
     else {
@@ -170,11 +170,27 @@ async fn noop_and_no_strictop() {
     };
     m.cache.channel_mut(id).unwrap().record.flags |= channel_flags::F_NOOP;
     assert_eq!(hook(&mut m, &ctx, &log, &n, BOB, "bob").await, []);
-    assert_eq!(hook(&mut m, &ctx, &log, &n, CAROL, "carol").await, []);
+    assert_eq!(
+        hook(&mut m, &ctx, &log, &n, CAROL, "carol").await,
+        [mode("+v", &["carol"])]
+    );
+    let bob = user_id(&m, "bob");
+    m.cache.level_mut(bob, id).unwrap().record.flags =
+        level_flags::F_AUTOOP | level_flags::F_AUTOVOICE;
+    assert_eq!(
+        hook(&mut m, &ctx, &log, &n, BOB, "bob").await,
+        [mode("+v", &["bob"])]
+    );
     m.cache.channel_mut(id).unwrap().record.flags &= !channel_flags::F_NOOP;
     m.cache.channel_mut(id).unwrap().record.flags |= channel_flags::F_STRICTOP;
-    let bob = user_id(&m, "bob");
-    m.cache.level_mut(bob, id).unwrap().record.access = 50;
+    m.cache.level_mut(bob, id).unwrap().record.access = 99;
+    assert_eq!(
+        hook(&mut m, &ctx, &log, &n, BOB, "bob").await,
+        [mode("+v", &["bob"])]
+    );
+    m.cache.level_mut(bob, id).unwrap().record.flags = level_flags::F_AUTOOP;
+    assert_eq!(hook(&mut m, &ctx, &log, &n, BOB, "bob").await, []);
+    m.cache.level_mut(bob, id).unwrap().record.access = 100;
     assert_eq!(
         hook(&mut m, &ctx, &log, &n, BOB, "bob").await,
         [mode("+o", &["bob"])]
