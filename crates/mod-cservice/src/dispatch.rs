@@ -33,7 +33,7 @@ use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionI
 use tracing::Level;
 
 use crate::Cservice;
-use crate::commands::{access, account, force, info, login, verify};
+use crate::commands::{access, account, chaninfo, force, info, login, status, verify};
 use crate::flood::{Limits, Sender, Trip};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
@@ -144,7 +144,13 @@ pub static COMMANDS: &[CommandInfo] = &[
         4,
         async_handler!(access::access),
     ),
-    c("CHANINFO", "<#channel>", 3, 4),
+    landed(
+        "CHANINFO",
+        "<#channel>",
+        3,
+        4,
+        async_handler!(chaninfo::chaninfo),
+    ),
     landed("ISREG", "<#channel>", 4, 4, async_handler!(verify::isreg)),
     landed("VERIFY", "<nick>", 3, 4, async_handler!(verify::verify)),
     landed("HELP", "[command]", 4, 1, async_handler!(info::help)),
@@ -172,10 +178,16 @@ pub static COMMANDS: &[CommandInfo] = &[
     ),
     c("INVITE", "<#channel> <#channel> <#channel> ... ", 2, 5),
     c("TOPIC", "<#channel> <topic>", 4, 5),
-    c("INFO", "<username>", 3, 4),
+    landed(
+        "INFO",
+        "<username>",
+        3,
+        4,
+        async_handler!(chaninfo::chaninfo),
+    ),
     c("BANLIST", "<#channel>", 3, 8),
     c("KICK", "<#channel> <nicks | *!*@*.host> [reason]", 4, 5),
-    c("STATUS", "<#channel>", 4, 4),
+    landed("STATUS", "<#channel>", 4, 4, async_handler!(status::status)),
     c(
         "SUSPEND",
         "<#channel> <username> <duration> [level] [reason]",

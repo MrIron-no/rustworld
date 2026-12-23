@@ -3,10 +3,12 @@
 
 pub mod access;
 pub mod account;
+pub mod chaninfo;
 pub mod common;
 pub mod force;
 pub mod info;
 pub mod login;
+pub mod status;
 pub mod verify;
 
 #[cfg(test)]

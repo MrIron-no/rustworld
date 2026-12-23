@@ -184,6 +184,20 @@ impl Texts {
         self.variable(name).map_or(0, atoi)
     }
 
+    /// The code of the first language (in code order) whose id is `id`, as INFO looks it up (CHANINFOCommand.cc
+    /// 120-126).
+    pub fn language_code(&self, id: i32) -> Option<&str> {
+        self.languages
+            .iter()
+            .find(|(_, l)| l.id == id)
+            .map(|(code, _)| code.as_str())
+    }
+
+    /// Every variable and its value, by name (upper case), as `STATUS *` lists them (cservice.cc 6885-6892, S7).
+    pub fn variables(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.variables.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     /// The language with `code`, as stored (GNUWorld's `languageTable` is case-sensitive).
     pub fn language(&self, code: &str) -> Option<&Language> {
         self.languages.get(code)

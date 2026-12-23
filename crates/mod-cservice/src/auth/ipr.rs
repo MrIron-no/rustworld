@@ -78,6 +78,11 @@ impl Cservice {
             .collect()
     }
 
+    /// `hasIPR(theUser)` (cservice.cc 1667-1686): whether user `user_id` has an allow (type 1) row.
+    pub(crate) fn has_ipr(&self, user_id: i32) -> bool {
+        !self.allow_rows(user_id).is_empty()
+    }
+
     /// `needIPRcheck` (cservice.cc 1833-1863): whether `user`'s logins and commands are checked against its IP
     /// restrictions. Not for an alumnus (1835-1836); not for a TOTP user without TOTP_REQ_IPR (1849-1850); for one with
     /// a level above 0 on `*` (1844-1848, 1851-1852; suspension and NOADMIN not looked at), with TOTP_REQ_IPR
