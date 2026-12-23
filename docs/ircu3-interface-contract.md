@@ -153,9 +153,10 @@ window runs on the sender's server, so a core stall longer than that turns every
 | `MsgTarget::Channel(name)` | **One** `InboundMessage`, `InboundTarget::Channel(name)`, however many of our pseudo-users are in the channel | `false` |
 | `MsgTarget::Broadcast` (`WALLOPS`, `$*` notices) | Dropped, logged at DEBUG on `rustworld::mesh` | |
 
-- `Privmsg` and `Notice` map one to one. `Tagmsg`, `Wallchops`, `Wallvoices`, `Wallops` and `Wallusers` have no
-  RustWorld `MsgKind` and are dropped at DEBUG. A `TAGMSG` to `name@member` is therefore never answered, and its
-  sender's server times the query out.
+- `Privmsg` and `Notice` map one to one. `Tagmsg`, `Wallchops`, `Wallvoices`, `Wallops` and `Wallusers` are dropped
+  at DEBUG: RustWorld has no inbound `MsgKind` for them. `MsgKind::Wallchops` exists for outbound messages only
+  (see the mapping below), and an inbound `WALLCHOPS` is dropped like the rest. A `TAGMSG` to `name@member` is
+  therefore never answered, and its sender's server times the query out.
 - `from_nick` and `from_account` are read from live state (see the limitations table). If the sender is gone, the
   message is dropped at DEBUG.
 
@@ -173,6 +174,7 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `Quit` | `quit(now, session, reason)` | none | `RequestId` |
 | `Message` from a pseudo-user to a user | `send(now, s, MsgTarget::User(u), kind, text)` | none | at once |
 | `Message` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), ..)` | none (ordinary `+n` and `+m` rules) | at once |
+| `Message` of `MsgKind::Wallchops` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), MsgKind::Wallchops, text)`. Every server delivers `:<pseudo-user> NOTICE @<chan> :@ <text>` to its own channel operators that are not `+d` (`irc/src/server/delivery.rs`). At pin `5f40bb69` ircu3 asks neither membership nor op of the sender (`irc/src/server/service.rs` `ServiceInput::Send` checks ownership, scope and `msg_shape_ok` only) | none (`msg_shape_ok`: a `Channel` target only, `node/src/io.rs`) | at once |
 | `Message` from a pseudo-user, broadcast notice | `send(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
 | `Message` from the server to a user | `send_as_server(.., MsgTarget::User(u), ..)` | `server.notice` | at once |
 | `Message` from the server, broadcast | `send_as_server(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
@@ -302,6 +304,7 @@ once more on apply. RustWorld's local check is deliberately coarser where ircu3'
 | `Topic` | `pseudo` | `channel.topic` when the actor is not op or member |
 | `Mode` from a pseudo-user | `pseudo` | `channel.mode` when the actor is not op; `+R` needs `channel.register` too |
 | `Message` from a pseudo-user, broadcast | `pseudo` | `broadcast` |
+| `Message` of `MsgKind::Wallchops` | `pseudo`; refused (`ScopeError::WallchopsShape`) from the server or to a user or a broadcast | a `Channel` target only (`msg_shape_ok`); a server's is refused (`server_send_scope`) |
 | `Mode`, `OpMode`, `ClearMode` from the server | the named scope (plus `channel.register` on `R`) | same |
 | `Message` from the server | `server.notice` (to a user or a channel) or `broadcast` | same |
 | `Wallops` | `wallops` | same |

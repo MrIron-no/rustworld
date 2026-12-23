@@ -743,3 +743,52 @@ fn a_server_invite_is_refused_with_every_scope() {
         Ok(())
     );
 }
+
+fn wallchops(source: Source, target: MsgTarget) -> Action {
+    Action::Message {
+        source,
+        target,
+        kind: MsgKind::Wallchops,
+        text: "hi".into(),
+    }
+}
+
+#[test]
+fn a_wallchops_goes_from_a_pseudo_user_to_a_channel_only() {
+    let everything: BTreeSet<Scope> = Scope::ALL.iter().copied().collect();
+    let chan = || MsgTarget::Channel("#c".into());
+    for (source, target) in [
+        (p(), MsgTarget::User(OTHER)),
+        (p(), MsgTarget::Broadcast),
+        (Source::PseudoAct(OWN), MsgTarget::User(OTHER)),
+        (Source::Server, chan()),
+    ] {
+        assert_eq!(
+            check("m", &everything, &own(), &wallchops(source, target)),
+            Err(ScopeError::WallchopsShape)
+        );
+    }
+    // To a channel it needs `pseudo`, as any message from a pseudo-user.
+    for source in [p(), Source::PseudoAct(OWN)] {
+        assert_eq!(
+            check(
+                "m",
+                &grant(&[Scope::Pseudo]),
+                &own(),
+                &wallchops(source.clone(), chan())
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check("m", &grant(&[]), &own(), &wallchops(source, chan())),
+            Err(ScopeError::NotGranted {
+                scope: Scope::Pseudo,
+                instance: "m".into()
+            })
+        );
+    }
+    assert_eq!(
+        ScopeError::WallchopsShape.to_string(),
+        "message: a WALLCHOPS goes from a pseudo-user to a channel"
+    );
+}

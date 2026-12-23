@@ -245,7 +245,9 @@ impl Dronescan {
                 let (bit, text) = match (&msg.kind, ctcp) {
                     (MsgKind::Privmsg, true) => (target::CTCP_CHAN, ctcp_text(&msg.text)),
                     (MsgKind::Privmsg, false) => (target::CHAN_PRIV, Some(msg.text.as_str())),
-                    (MsgKind::Notice, _) => (target::CHAN_NOT, Some(msg.text.as_str())),
+                    (MsgKind::Notice | MsgKind::Wallchops, _) => {
+                        (target::CHAN_NOT, Some(msg.text.as_str()))
+                    }
                 };
                 let Some(text) = text else {
                     return;
@@ -265,7 +267,9 @@ impl Dronescan {
                 let (bit, text) = match (&msg.kind, ctcp) {
                     (MsgKind::Privmsg, true) => (target::CTCP_PRIV, ctcp_text(&msg.text)),
                     (MsgKind::Privmsg, false) => (target::PRIVMSG, Some(msg.text.as_str())),
-                    (MsgKind::Notice, _) => (target::NOTICE, Some(msg.text.as_str())),
+                    (MsgKind::Notice | MsgKind::Wallchops, _) => {
+                        (target::NOTICE, Some(msg.text.as_str()))
+                    }
                 };
                 if let Some(text) = text {
                     self.spam_check(ctx, net, msg.from, text, bit, None, Some(*spy));
@@ -278,7 +282,9 @@ impl Dronescan {
                         let oper = net.users.get(&msg.from).is_some_and(|u| u.oper.is_some());
                         (target::PRIVMSG, (!oper).then_some(msg.text.as_str()))
                     }
-                    (MsgKind::Notice, _) => (target::NOTICE, Some(msg.text.as_str())),
+                    (MsgKind::Notice | MsgKind::Wallchops, _) => {
+                        (target::NOTICE, Some(msg.text.as_str()))
+                    }
                 };
                 if let Some(text) = text {
                     self.spam_check(ctx, net, msg.from, text, bit, None, None);

@@ -490,7 +490,7 @@ mesh, and then every ircu3 server checks it again against the signed network con
 
 | Scope | Allows |
 |---|---|
-| `pseudo` | Everything a pseudo-user does as itself: `Join`, `Part`, `Quit`, and `Message`, `Mode`, `Kick`, `Topic`, `Invite` with `Source::Pseudo`; also introducing and acting as [pool users](#user-pools) |
+| `pseudo` | Everything a pseudo-user does as itself: `Join`, `Part`, `Quit`, and `Message`, `Mode`, `Kick`, `Topic`, `Invite` with `Source::Pseudo`; a `Message` (`MsgKind::Wallchops` included) with `Source::PseudoAct`; also introducing and acting as [pool users](#user-pools) |
 | `channel.mode` | `Mode` with `Source::Server` or `Source::PseudoAct` |
 | `channel.opmode` | `OpMode` |
 | `channel.clearmode` | `ClearMode` |
@@ -544,6 +544,12 @@ an invite comes from a user (ircu2 refuses one from a server, and so does ircu3 
 refuses `Invite` with `Source::Server` (`ScopeError::ServerInvite`); use `PseudoAct` or `Pseudo`. `Pseudo` is a user acting for itself, as a
 clone of mod.cloner does: it may kick only where it holds ops. For `Message` and `Wallops`, which carry no authority,
 `PseudoAct` is the same as `Pseudo`. `UserOpMode` comes from the server only.
+
+A `Message` of `MsgKind::Wallchops` is GNUWorld's `WALLCHOPS` (mod.cservice's OPLOG): a notice to a channel's
+operators, which clients see as `NOTICE @#chan :@ <text>` from your pseudo-user. It goes from a pseudo-user (`Pseudo`
+or `PseudoAct`, scope `pseudo`) to a `MsgTarget::Channel` only; the pseudo-user need not be in the channel or opped.
+RustWorld refuses it from the server or to a user or a broadcast (`ScopeError::WallchopsShape`), as ircu3 does. It is
+outbound only: an inbound message never has this kind.
 
 A `PseudoAct` needs the pseudo-user on the network: while `ctx.my_pseudo()` is `None` (before it is introduced, after
 a nick collision took it off), use `Source::Server` instead, as mod.ccontrol does (except for an `Invite`, which has

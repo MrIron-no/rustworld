@@ -36,7 +36,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use rustworld_mesh::{Action, PseudoSpec, SessionId, Source};
+use rustworld_mesh::{Action, MsgKind, MsgTarget, PseudoSpec, SessionId, Source};
 
 /// A scope, named exactly as in ircu3 (`ircu3_core::service::Scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -212,6 +212,10 @@ pub enum ScopeError {
     /// service member's), so a module invites as its pseudo-user (`Source::PseudoAct` or `Source::Pseudo`).
     #[error("source: an invite needs a pseudo-user, not the server")]
     ServerInvite,
+    /// A `Message` of `MsgKind::Wallchops` from the server or to a target that is not a channel: a `WALLCHOPS` goes
+    /// to a channel's operators, and ircu3 sends it from a pseudo-user only (it refuses a server's).
+    #[error("message: a WALLCHOPS goes from a pseudo-user to a channel")]
+    WallchopsShape,
     /// The action requires a scope this build does not know (a bug); refused, fail closed.
     #[error("scope: action requires unknown scope `{0}`")]
     UnknownScope(String),
@@ -285,6 +289,14 @@ pub fn check(
             source: Source::Server,
             ..
         } => return Err(ScopeError::ServerInvite),
+        Action::Message {
+            source,
+            target,
+            kind: MsgKind::Wallchops,
+            ..
+        } if *source == Source::Server || !matches!(target, MsgTarget::Channel(_)) => {
+            return Err(ScopeError::WallchopsShape);
+        }
         _ => {}
     }
     if let Some(session) = actor(action)

@@ -11,6 +11,7 @@ pub(crate) fn irc_kind(kind: &MsgKind) -> ircu3_service::types::MsgKind {
     match kind {
         MsgKind::Privmsg => ircu3_service::types::MsgKind::Privmsg,
         MsgKind::Notice => ircu3_service::types::MsgKind::Notice,
+        MsgKind::Wallchops => ircu3_service::types::MsgKind::Wallchops,
     }
 }
 
@@ -323,5 +324,11 @@ mod tests {
             irc_kind(&MsgKind::Privmsg),
             ircu3_service::types::MsgKind::Privmsg
         );
+        assert_eq!(
+            irc_kind(&MsgKind::Wallchops),
+            ircu3_service::types::MsgKind::Wallchops
+        );
+        // Inbound, a WALLCHOPS stays dropped.
+        assert_eq!(inbound_kind(ircu3_service::types::MsgKind::Wallchops), None);
     }
 }

@@ -64,6 +64,10 @@ pub enum MsgKind {
     Privmsg,
     /// `NOTICE`.
     Notice,
+    /// `WALLCHOPS`: a notice to a channel's operators, outbound only. Valid from a pseudo-user to a
+    /// [`MsgTarget::Channel`] alone; the core refuses any other source or target at submit. Clients see
+    /// `NOTICE @#chan :@ <text>` from the pseudo-user, which need not be a member of the channel, nor an op.
+    Wallchops,
 }
 
 /// Target of an outgoing message.
