@@ -35,7 +35,7 @@ behaviour kept for now). Kept current at the end of every phase; the parity ledg
 | # | GNUWorld | RustWorld | Status |
 |---|---|---|---|
 | B1 | `checkReviews` (cservice.cc ~3999): its `NOT EXISTS` objection subquery is not correlated to the channel, so an objection to any application blocks every review | Correlated to the channel being reviewed (phase 12) | fixed, awaiting the user |
-| B2 | The relay-channel flood warning (`logAdminMessage`, cservice.cc 636, 3181-3182) reaches the wire with a trailing NUL byte (seen in the phase 1 differential run, `specs/cservice-diff-phase-1.md` U1; neither `logAdminMessage` nor `xServer::sendText`, src/server.cc 2281, adds it, so its source is not yet found) | Sent without the NUL | fixed, awaiting the user |
+| B2 | Relay-channel lines (`logAdminMessage`/`logPrivAdminMessage`, cservice.cc 636, 3181-3182; first seen on the flood warning, then on every relay line in the phase 3 run, `specs/cservice-diff-phase-3.md`) reach the wire with a trailing NUL byte (phase 1 differential run, `specs/cservice-diff-phase-1.md` U1; neither `logAdminMessage` nor `xServer::sendText`, src/server.cc 2281, adds it, so its source is not yet found) | Sent without the NUL | fixed, awaiting the user |
 
 ## Phase deviations
 
