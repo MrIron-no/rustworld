@@ -305,8 +305,8 @@ without a key, or with one that is not base32, gets the internal error text.
 on `*`), has TOTP_REQ_IPR, or has such a row; with `enable_totp` on, a TOTP user without TOTP_REQ_IPR is not
 checked. The rows that have
 not expired are tried, then the permanent ones (`expiry` 0); a value is an address or a CIDR block, IPv4 also matching
-the IPv4-mapped address. An admin with no row at all is refused (GNUWorld's `IPR_DEFAULT_REJECT`); a user whose only
-rows have expired passes, as GNUWorld. A match sets `last_used` on the user's rows of that value. A logged-in client
+the IPv4-mapped address. An admin with no row in force is refused (GNUWorld's `IPR_DEFAULT_REJECT`), also one whose rows
+have all expired (GNUWorld lets it in; the user's decision); anyone else with only expired rows passes. A match sets `last_used` on the user's rows of that value. A logged-in client
 that has not passed a check is checked before each command but LOGIN, and refused `Insufficient access for this
 command. (IPR)`; a pass counts for the user it was earned for. The rows are the cache's, so a web change takes
 effect within about a second (at the latest at the 10-minute reconcile).
@@ -385,7 +385,7 @@ fingerprint for LOGIN; LOGIN refused for a session that has an account or a name
 relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
 stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; AUTOHIDE's
 `+x` at login not done yet; with TOTP off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction
-pass kept per user. Kept as GNUWorld, to ask: expired-only IP restrictions pass; SUSPENDME's single text and
+pass kept per user. Kept as GNUWorld, to ask: SUSPENDME's single text and
 two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
 failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; NEWPASS
 without the old password; SUSPENDME's uncounted password check; failure texts that name a suspension, IPR or
@@ -401,3 +401,6 @@ none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-delet
 users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
 third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
 keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
+
+**User decisions (2026-12-24)** on phase 3's "to ask" rows, each recorded as fixed in the deviations file:
+- R22: an admin whose IP restriction rows have all expired is refused, as an admin with none.

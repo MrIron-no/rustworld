@@ -191,9 +191,10 @@ async fn expiring_and_mixed_rows() {
     );
 }
 
-/// Kept as GNUWorld (and cservice-api): a user whose only rows have expired passes, `ipr_ts` the last one's `added`
-/// (exp_match set, ipr_res left true, 1745-1798). A user with no row at all passes with `ipr_ts` 0 unless it is an
-/// admin (`getAdminAccessLevel(theUser, true) > 0`, 1777-1784: IPR_DEFAULT_REJECT).
+/// R22 (user decision 2026-12-24): only rows in force count for IPR_DEFAULT_REJECT (GNUWorld counts expired ones too,
+/// 1745-1798). A non-admin whose only rows have expired passes, `ipr_ts` the last one's `added`; one with no row passes
+/// with 0. An admin (`getAdminAccessLevel(theUser, true) > 0`, 1777-1784) with no row is refused, an alumnus admin too
+/// (`verify`), and so is an admin whose rows have all expired.
 #[tokio::test]
 async fn expired_only_rows_and_no_rows() {
     let expired = [(1, "198.51.100.1", 40, 900), (1, "198.51.100.2", 45, 999)];
@@ -216,7 +217,6 @@ async fn expired_only_rows_and_no_rows() {
             ipr_ts: 0
         }
     );
-    // Admin (level 1000 on `*`, cservice.addme.sql) with no row is refused; an alumnus admin too (`verify`).
     let Some((m, ctx, _log, _net, _db)) = module_started(
         "ipr_admin_none",
         "",
@@ -233,6 +233,25 @@ async fn expired_only_rows_and_no_rows() {
             passed: false,
             ipr_ts: 0
         }
+    );
+    let Some((m, ctx, _log, _net, _db)) = module_started(
+        "ipr_admin_expired",
+        "",
+        "INSERT INTO ip_restrict (user_id, added, added_by, type, value, last_updated, last_used, expiry, description) \
+         VALUES (1, 40, 1, 1, '192.0.2.1', 1, 0, 900, 'expired'), (1, 45, 1, 1, '198.51.100.2', 1, 0, 999, 'expired');",
+    )
+    .await
+    else {
+        return;
+    };
+    let admin = m.cache().user_by_name("Admin").unwrap().record.clone();
+    assert_eq!(
+        m.check_ipr(&ctx, "192.0.2.1", &admin, 1000).await,
+        IprCheck {
+            passed: false,
+            ipr_ts: 45
+        },
+        "an admin whose rows have all expired is refused, even from an expired row's address"
     );
 }
 

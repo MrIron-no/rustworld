@@ -127,7 +127,7 @@ building. `cs` is cservice.cc.
 
 | # | GNUWorld | Status |
 |---|---|---|
-| R22 | A user whose `ip_restrict` rows have all expired passes the check, even an admin (cs:1745-1798: `exp_match` skips `IPR_DEFAULT_REJECT`, `ipr_res` stays true); cservice-api does the same | as GNUWorld, to ask |
+| R22 | A user whose `ip_restrict` rows have all expired passes the check, even an admin (cs:1745-1798: `exp_match` skips `IPR_DEFAULT_REJECT`, `ipr_res` stays true); cservice-api does the same. RustWorld: only rows in force count for IPR_DEFAULT_REJECT, so such an admin is refused as one with no row; a non-admin with only expired rows passes, as one with none | fixed (user decision 2026-12-24) |
 | R23 | SUSPENDME answers the same `Self-suspension failed.` to a wrong password, a single session and an account already suspended, and needs two sessions (SUSPENDMECommand.cc 51-64) | as GNUWorld, to ask |
 | R24 | `F_FRAUD` does not stop a login (only its account flag 0x008 is sent) | as GNUWorld, to ask |
 | R25 | The SCRAM record is written only when empty (cs:7141-7158): after a password change on the web, the old record stays until NEWPASS (stale for SASL SCRAM, phase 11) | as GNUWorld, to ask (refresh it on a successful password login?) |

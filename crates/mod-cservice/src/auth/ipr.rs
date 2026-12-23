@@ -7,8 +7,9 @@
 //! block, an IPv4 address compared as IPv4-mapped IPv6. The client's address is its full numeric IP (no /64 fold).
 //! A match sets `last_used` on every row of the user with that value (`updateIPRlast_used`, 1653-1663).
 //!
-//! As GNUWorld (and cservice-api), a user whose only rows have expired passes: the expired rows count as "rows"
-//! for the default-reject rule but do not refuse (specs/cservice-deviations.md, "kept as GNUWorld, to ask").
+//! Only the rows in force count for the default-reject rule (R22, the user's decision 2026-12-24): an admin whose
+//! rows have all expired is refused as one with none, where GNUWorld (and cservice-api) let it pass; anyone else with
+//! only expired rows passes, as one with none.
 //!
 //! The rows are the cache's, fed by NOTIFY and the reconcile: a row the web adds or removes takes effect within about
 //! a second, or at the latest at the 10-minute reconcile when the triggers are missing.
@@ -114,12 +115,16 @@ impl Cservice {
             rows.iter().partition(|r| r.expiry != 0);
         let mut ipr_ts = 0u32;
         let mut refuse = false;
+        // R22 (user decision 2026-12-24): only the rows in force count as rows for IPR_DEFAULT_REJECT, so an admin
+        // whose rows have all expired is refused as one with none; GNUWorld counts the expired rows too (1745-1785).
+        let mut in_force = !permanent.is_empty();
         // 1735-1764: the rows that expire. GNUWorld reads `expiry` and `added` as unsigned (atoi into `unsigned int`).
         for row in &expiring {
             ipr_ts = row.added as u32;
             if (row.expiry as u32) < (now_db as u32) {
                 continue;
             }
+            in_force = true;
             refuse = true;
             if ip_mask_matches(&row.value, ip) {
                 self.ipr_used(ctx, user.id, &row.value).await;
@@ -129,11 +134,8 @@ impl Cservice {
                 };
             }
         }
-        // 1775-1785: no row at all; an admin (`verify`) is refused (IPR_DEFAULT_REJECT), anyone else passes.
-        if permanent.is_empty()
-            && expiring.is_empty()
-            && self.admin_access_level(Some(ctx), user, true, now_db) > 0
-        {
+        // 1775-1785: no row in force (R22); an admin (`verify`) is refused (IPR_DEFAULT_REJECT), anyone else passes.
+        if !in_force && self.admin_access_level(Some(ctx), user, true, now_db) > 0 {
             return IprCheck {
                 passed: false,
                 ipr_ts,

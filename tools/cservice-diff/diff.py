@@ -1145,7 +1145,9 @@ def login_scenarios():
     A(Scn("ipr-allow-admin-level-1", ["lg_a1"], [L("c1", "lg_a1", mesh=True)]))
     A(Scn("ipr-deny-admin", ["lg_ipdeny"], [L("c1", "lg_ipdeny", mesh=True), L("c2", "lg_ipdeny")]))
     A(Scn("ipr-admin-without-rows", ["lg_ipnone"], [L("c1", "lg_ipnone", mesh=True)]))
-    A(Scn("ipr-only-expired-rows (R22)", ["lg_ipexp"], [L("c1", "lg_ipexp", mesh=True)]))
+    # R22 (user decision 2026-12-24): an admin whose rows have all expired is refused (IPR) by X2, let in by X
+    A(Scn("ipr-only-expired-rows (R22)", ["lg_ipexp"], [L("c1", "lg_ipexp", mesh=True)],
+          expect={"all": lambda kind, g, r: "R22"}))
     A(Scn("ipr-live-expiring-row-matches", ["lg_ipexpok"], [L("c1", "lg_ipexpok", mesh=True)]))
     A(Scn("ipr-level-0-user-with-rows-denied", ["lg_ipuser"], [L("c1", "lg_ipuser", mesh=True)]))
     A(Scn("ipr-level-0-user-with-rows-allowed", ["lg_ipuserok"], [L("c1", "lg_ipuserok", mesh=True)]))
