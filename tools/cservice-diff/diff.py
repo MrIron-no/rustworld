@@ -714,7 +714,7 @@ class SyncStage:
         self.step("channel update (description)", f"UPDATE channels SET description='sync stage 2', last_updated={t} WHERE id={cid};",
                   [rf"Notify ChannelChanged \{{ id: {cid}(,| \}})"])  # phase 5 adds the `*_before` fields
         self.step("channel purge (registered_ts = 0)", f"UPDATE channels SET registered_ts=0, last_updated={t} WHERE id={cid};",
-                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\" \}}"],
+                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\", in_chan: (?:true|false) \}}"],
                   note="its level and ban go out of the cache with it: no separate lines are expected")
         self.step("channel register again (registered_ts set); its level and ban come back",
                   f"UPDATE channels SET registered_ts={t}, last_updated={t} WHERE id={cid};",
@@ -723,7 +723,7 @@ class SyncStage:
         self.step("channel row deleted (its level and ban first, as the foreign keys need)",
                   f"DELETE FROM bans WHERE channel_id={cid}; DELETE FROM levels WHERE channel_id={cid}; "
                   f"DELETE FROM channels WHERE id={cid};",
-                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\" \}}"])
+                  [rf"Notify ChannelPurged \{{ id: {cid}, name: \"{cn}\", in_chan: (?:true|false) \}}"])
 
         # the other tables
         self.step("fingerprint insert and delete",

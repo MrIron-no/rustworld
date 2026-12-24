@@ -151,7 +151,9 @@ def scenarios():
              IRC("o", "OPMODE #pr-flipx -o <<svc>>"), WAIT(12), SNAP("w", "#pr-flipx"),
              IRC("o", "OPMODE #pr-flips -o <<svc>>"), WAIT(12), SNAP("w", "#pr-flips"),
              IRC("o", "OPMODE #pr-deopx -o <<own>>"), WAIT(3), SNAP("w", "#pr-deopx")]
-    S.append(Pn("xdeopped", cl, steps, chans=["#pr-deopx", "#pr-flipx", "#pr-flips"], users=["pr_own", "pr_lo"]))
+    sc = Pn("xdeopped", cl, steps, chans=["#pr-deopx", "#pr-flipx", "#pr-flips"], users=["pr_own", "pr_lo"])
+    sc.segments = True
+    S.append(sc)
 
     # 8. The auto-topic: on a join, when the description changes (T4), when only another column does (T4)
     cl = {"w": None, "c1": None, "own": "pr_own"}
@@ -163,7 +165,9 @@ def scenarios():
              SQL("UPDATE channels SET comment = 'a comment only', last_updated = EXTRACT(EPOCH FROM NOW())::int WHERE name = '#pr-topic2';"), WAIT(9),
              SQL("UPDATE channels SET flags = flags | 524288, description = 'Autotopic turned on', last_updated = EXTRACT(EPOCH FROM NOW())::int WHERE name = '#pr-aj';"), WAIT(9),
              SNAP("w", "#pr-topic2 #pr-aj")]
-    S.append(Pn("autotopic", cl, steps, chans=["#pr-topic", "#pr-topic2", "#pr-aj"], users=[]))
+    sc = Pn("autotopic", cl, steps, chans=["#pr-topic", "#pr-topic2", "#pr-aj"], users=[])
+    sc.segments = True  # GNUWorld's poll (5 s) lands a topic change in the wait step, X2's notification in the sql step
+    S.append(sc)
 
     # 9. The commands ------------------------------------------------------------------------------------------------
     S += command_scenarios()

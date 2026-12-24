@@ -333,6 +333,7 @@ class Pn:
         self.name, self.clients, self.steps, self.chans = name, clients, steps, list(chans)
         self.group, self.only, self.wait_after = group, only, wait_after
         self.merge = False
+        self.segments = False
         self.rules, self.rules_db = [], []  # tagged rules (like RULES) for this scenario's events, and for its database rows
         self.users = users if users is not None else [x for x in ((u[0] if isinstance(u, tuple) else u) for u in clients.values()) if x]
 
@@ -496,7 +497,7 @@ class PresenceStage(LoginStage):
             shown = "quits"
         else:
             raise ValueError(kind)
-        self.settle(side, marks, t0, quiet=(self.args.quiet + 0.6) if kind in ("login", "sql") else None)
+        self.settle(side, marks, t0, quiet=(self.args.quiet + 1.6) if kind == "login" else ((self.args.quiet + 0.6) if kind == "sql" else None))
         name = f"{n}. {label}: {shown}"
         return name, self.events(side, marks, ts)
 
@@ -585,7 +586,22 @@ class PresenceStage(LoginStage):
             self.rec(sc, "the idle PARTs of the whole scenario", "events", ev(g), ev(r), rules)
             snaps = lambda h: [l for name, e in h["steps"] if ": snap " in name for l in e]
             self.rec(sc, "the snapshots (first and last)", "events", snaps(g), snaps(r), rules)
-        for (name, ge), (_, re_) in zip(g["steps"], r["steps"]):
+        if sc.segments:
+            # steps whose effects land in a later step on one service (GNUWorld's reop pass runs seconds later): compared per
+            # segment, from after one snapshot through the next, the lines of a client in order
+            seg_g, seg_r, first = [], [], None
+            for (name, ge), (_, re_) in zip(g["steps"], r["steps"]):
+                first = first or name
+                seg_g += ge
+                seg_r += re_
+                if ": snap " in name:
+                    key = lambda ls: sorted(ls, key=lambda l: l.split(":", 1)[0])
+                    self.rec(sc, f"segment {first} ... {name}", "events", key(seg_g), key(seg_r), rules)
+                    seg_g, seg_r, first = [], [], None
+            continue_after = True
+        else:
+            continue_after = False
+        for (name, ge), (_, re_) in ([] if sc.segments else zip(g["steps"], r["steps"])):
             if sc.merge or name.endswith(": connects") or (": wait " in name and not ge and not re_):
                 continue
             self.rec(sc, name, "events", ge, re_, rules)
