@@ -265,7 +265,7 @@ channels per service: the same `#pr-*` channels serve both halves.
 - `--gw-cfg-dir` (default `~/.cache/cs5diff-gw`): `etc-main/` and `etc-idle/`, copies of the run's `gnuworld-etc/` with
   `cservice.conf` changed (`etc-main`: `update_interval = 5`, so a flag changed in the database reaches GNUWorld in seconds
   where its default poll is 180 s; `etc-idle`: also `cache_interval = 20` and `part_idle_chan = 45`), and an `override.yml`
-  for `docker compose` that mounts `etc-$GWCFG` over `/gnuworld/etc-template`:
+  for `docker compose` that mounts `etc-$GWCFG` over `/gnuworld/etc-template` (`gw-cfg-setup.sh` writes all three):
 
   ```
   services:
@@ -277,7 +277,10 @@ channels per service: the same `#pr-*` channels serve both halves.
 
   The run's own config and scripts are untouched: the stage starts GNUWorld as `docker compose -p ircu3-csdiff -f compose.yml
   -f override.yml up -d --no-deps --force-recreate gnuworld` and, at the end, once more without the override.
-- The mesh's `/state` token is not needed.
+- The mesh's `opmode` feature on (`[features] opmode = true` in the next signed network config): the `xdeopped` scenario deops X
+  with an operator's `OPMODE`, since a channel service (`+k`) cannot be deopped otherwise. The stage's operator is irc-up's `admin`.
+- The idle half empties the AUTOJOIN flags of the channels it parts in **both** copies and the other half's channels stay in
+  whichever state they were: reseed (and restart X2) before every presence run, and before any other stage afterwards.
 
 **What is compared**, per scenario (`presence_scenarios.py`; every client of a scenario, each step):
 
