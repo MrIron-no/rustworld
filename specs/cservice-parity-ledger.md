@@ -470,7 +470,7 @@ Spec: specs/2026-12-23-mod-cservice-phase-5.md. Deviations T1-T29 are in the dev
 | # | GNUWorld | Behaviour | RustWorld | Test | Status |
 |---|---|---|---|---|---|
 | W1 | cs:1552-1600; 3454-3464, 6391, 6421, 6463 (loads); 2742, 2803 (`updateLevels`) | `getChannelRecord` marks the channel used: every ported lookup (phase 4's read commands included), a load, a registration, a level added or changed; a row reload keeps it | R channel/mod.rs `touch_channel`; sync.rs `mark_used` | C::last_used_follows_gnuworld | same (T5) |
-| W2 | cs:914, 1069, 1159 | A channel message, notice or CTCP looks the channel up, so marks it used | R lib.rs `handle` (`NetEvent::Message`) | P::a_channel_message_marks_the_channel_used | same (T5) |
+| W2 | cs:914, 1069, 1159 | A channel message, notice or CTCP looks the channel up, so marks it used; a deaf (`+d`, the default) X receives none | R lib.rs `handle` (`NetEvent::Message`) | P::a_channel_message_marks_the_channel_used, P::a_channel_message_marks_nothing_for_a_deaf_x | same (T5) |
 | W3 | libgnuworld/misc.cc 618-660 | `stripModes`: the letters `lkAU` take their arguments in order | R channel/mod.rs `strip_modes` | C::strip_modes_is_gnuworlds, C::split_modes_takes_the_first_word | same |
 | W4 | banMatcher.cc 40-55; libgnuworld/match.cc 59-75 | `banMatch`: no `@` matches nothing; `match` against nick, ident and the real host, shown host or IP; the hidden form for an account without `+x` | R channel/bans.rs `ban_match`; text.rs `match_client` | C::ban_match_is_gnuworlds, text::tests::the_client_match_is_gnuworlds | same (T3) |
 | W5 | cs:5023-5041 | `isBannedOnChan`: the first ban by id that matches; expiry not tested | R channel/bans.rs `is_banned_on_chan` | C::is_banned_on_chan_takes_the_first_ban | same (T3) |
@@ -551,8 +551,9 @@ Spec: specs/2026-12-23-mod-cservice-phase-5.md. Deviations T1-T29 are in the dev
 
 - Phase 5 closes L50 (W38), Y3 (W20) and A11's idle part (W19); G1's channels are X's own joins (W12).
 - GNUWorld's channel message, notice and CTCP handlers (cs:914, 1069, 1159) look the channel up first, so a message
-  in a registered channel marks it used (W2): parity, no deviation row. X receives the messages of the channels it is
-  in, as GNUWorld's registered channel events.
+  in a registered channel marks it used (W2). X is deaf (`+idk`) by default, so its server sends it none and the mark
+  never happens; RustWorld's core delivers them, so X2 marks a channel only when configured without `+d` (the
+  differential's F2, where X2 kept an idle channel GNUWorld parted).
 - A web purge (`registered_ts` set to 0, phase 2's `ChannelPurged`, Q4) is left as PURGE leaves it (W42, T30): the
   helper is the one phase 10's PURGE is to call. Q4's network side is met for the purge.
 - Not ported because nothing uses it yet: `OnChannelModeO`'s `deopCounter` (MASSDEOPPRO, phase 9), the judge's branch

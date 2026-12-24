@@ -706,19 +706,35 @@ async fn the_web_sets_the_auto_topic() {
     assert_eq!(acts(&log).await, []);
 }
 
-/// T5: a message in a channel marks it used.
-#[tokio::test]
-async fn a_channel_message_marks_the_channel_used() {
-    let net = users().member("#cs-a", 1000, true, false).build();
-    let Some((mut m, ctx, _log, net, _db)) = started("chan_message", "", net).await else {
-        return;
-    };
+/// The `last_used` of `#cs-a` after a message in it, for an X configured with `cfg`.
+async fn last_used_after_a_channel_message(test: &str, cfg: &str) -> Option<i64> {
+    let net = Arc::new(users().member("#cs-a", 1000, true, false).build());
+    let (mut m, ctx, _log, net, _db) =
+        module_started_on(test, cfg, "", net, |_: &Action| Outcome::Confirmed).await?;
     let id = chan(&m, "#cs-a");
     m.cache.channel_mut(id).unwrap().rt.last_used = 5;
     let mut msg = crate::testkit::privmsg(ALICE, "hello", false);
     msg.target = rustworld_mesh::InboundTarget::Channel("#CS-A".into());
     deliver(&mut m, &ctx, &net, NetEvent::Message(msg), 1).await;
-    assert!(m.cache.channel(id).unwrap().rt.last_used > 5);
+    Some(m.cache.channel(id).unwrap().rt.last_used)
+}
+
+/// T5: a message in a channel marks it used, for an X that is not deaf.
+#[tokio::test]
+async fn a_channel_message_marks_the_channel_used() {
+    if let Some(used) =
+        last_used_after_a_channel_message("chan_message", "umodes = \"+ik\"\n").await
+    {
+        assert!(used > 5);
+    }
+}
+
+/// A deaf X (the default `+idk`) never receives a channel message in GNUWorld, so none marks the channel used.
+#[tokio::test]
+async fn a_channel_message_marks_nothing_for_a_deaf_x() {
+    if let Some(used) = last_used_after_a_channel_message("chan_message_deaf", "").await {
+        assert_eq!(used, 5);
+    }
 }
 
 mod fixes;

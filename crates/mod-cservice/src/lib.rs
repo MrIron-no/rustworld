@@ -396,8 +396,11 @@ impl Module for Cservice {
                     let now_db = self.current_time(now);
                     if let InboundTarget::Channel(channel) = &msg.target {
                         // `OnChannelMessage`, `OnChannelNotice` and `OnChannelCTCP` look the channel up first
-                        // (cservice.cc 914, 1069, 1159): a message in it marks it used (T5).
-                        self.touch_channel(channel, now_db);
+                        // (cservice.cc 914, 1069, 1159): a message in it marks it used (T5). A deaf (`+d`) X never
+                        // receives one from its server, so for it a message marks nothing; the core delivers them.
+                        if !self.config.umodes.contains('d') {
+                            self.touch_channel(channel, now_db);
+                        }
                     }
                     self.on_message(ctx, &d.snapshot, msg, now, now_db).await;
                 }
