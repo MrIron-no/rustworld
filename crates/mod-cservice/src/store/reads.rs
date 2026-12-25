@@ -2,9 +2,8 @@
 //! (ACCESSCommand.cc 51-59, 214-227), CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695), STATUS' list of levels
 //! (STATUSCommand.cc 269-275) and `STATUS *`'s counts (cservice.cc 6712-6766).
 //!
-//! Equal access levels come back ordered by user name (S11; GNUWorld's queries leave them unordered). A soft-deleted
-//! level (`levels.deleted` 1) is left out of each, as the cache leaves it out (S1, the user's decision of 2026-12-23;
-//! GNUWorld reads the column only in INFO's auto-invite query).
+//! Equal access levels come back ordered by user name (S11; GNUWorld's queries leave them unordered). The `deleted`
+//! columns are not read (S1).
 
 use sqlx::PgPool;
 
@@ -63,8 +62,8 @@ type AccessColumns = (
 );
 
 /// ACCESS's query (ACCESSCommand.cc 51-59, 214-227): the levels of channel `channel_id` whose user has a
-/// `users_lastseen` row (an inner join: a user without one is left out, S10(c)) and that is not soft-deleted (S1),
-/// `min` and `max` applied when not 0, highest first.
+/// `users_lastseen` row (an inner join: a user without one is left out, S10(c)), `min` and `max` applied when not 0,
+/// highest first.
 pub async fn access_rows(
     pool: &PgPool,
     channel_id: i32,
@@ -75,8 +74,7 @@ pub async fn access_rows(
         "SELECT {}, {}, levels.access, levels.flags::int4, users_lastseen.last_seen, levels.suspend_expires, \
          levels.last_modif, {}, levels.suspend_level, {} \
          FROM levels, channels, users, users_lastseen \
-         WHERE levels.channel_id = channels.id AND levels.user_id = users.id AND users.id = users_lastseen.user_id \
-         AND levels.deleted IS DISTINCT FROM 1 ",
+         WHERE levels.channel_id = channels.id AND levels.user_id = users.id AND users.id = users_lastseen.user_id ",
         raw!("channels.name"),
         raw!("users.user_name"),
         raw!("levels.last_modif_by"),
@@ -112,15 +110,14 @@ pub async fn access_rows(
 }
 
 /// CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695): the users with access 500 on channel `channel_id` and a
-/// `users_lastseen` row, not soft-deleted (S1), with their `last_seen`, by user name (S11).
+/// `users_lastseen` row, with their `last_seen`, by user name (S11).
 pub async fn owners(pool: &PgPool, channel_id: i32) -> Result<Vec<(String, i64)>, sqlx::Error> {
     let rows: Vec<(Option<Vec<u8>>, Option<i32>)> = sqlx::query_as(concat!(
         "SELECT ",
         raw!("users.user_name"),
         ", users_lastseen.last_seen FROM levels, channels, users, users_lastseen \
          WHERE levels.channel_id = channels.id AND users.id = users_lastseen.user_id AND levels.access = 500 \
-         AND levels.user_id = users.id AND levels.channel_id = $1 AND levels.deleted IS DISTINCT FROM 1 \
-         ORDER BY users.user_name"
+         AND levels.user_id = users.id AND levels.channel_id = $1 ORDER BY users.user_name"
     ))
     .bind(channel_id)
     .fetch_all(pool)
@@ -131,8 +128,8 @@ pub async fn owners(pool: &PgPool, channel_id: i32) -> Result<Vec<(String, i64)>
         .collect())
 }
 
-/// STATUS' list (STATUSCommand.cc 269-275): every user with a level on channel `channel_id`, not soft-deleted (S1),
-/// and the access, highest first, equal ones by user name (S11).
+/// STATUS' list (STATUSCommand.cc 269-275): every user with a level on channel `channel_id` and the access, highest
+/// first, equal ones by user name (S11).
 pub async fn levels_by_access(
     pool: &PgPool,
     channel_id: i32,
@@ -141,7 +138,7 @@ pub async fn levels_by_access(
         "SELECT ",
         raw!("users.user_name"),
         ", levels.access FROM users, levels WHERE users.id = levels.user_id AND levels.channel_id = $1 \
-         AND levels.deleted IS DISTINCT FROM 1 ORDER BY levels.access DESC, users.user_name"
+         ORDER BY levels.access DESC, users.user_name"
     ))
     .bind(channel_id)
     .fetch_all(pool)
@@ -170,7 +167,7 @@ pub async fn coder_counts(pool: &PgPool) -> Result<[i64; 5], sqlx::Error> {
 }
 
 /// INFO's auto-invite query (CHANINFOCommand.cc 191-199): whether user `user_id` has a level with AUTOINVITE that is
-/// not soft-deleted (GNUWorld's one read of `levels.deleted`; its `deleted = 0`, so a NULL counts as deleted here).
+/// not soft-deleted (the one read of `levels.deleted`, S1).
 pub async fn has_auto_invite(pool: &PgPool, user_id: i32) -> Result<bool, sqlx::Error> {
     let found: Option<i32> = sqlx::query_scalar(
         "SELECT channel_id FROM levels WHERE user_id = $1 AND flags & $2 > 0 AND deleted = 0 LIMIT 1",

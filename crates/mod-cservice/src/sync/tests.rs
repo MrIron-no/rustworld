@@ -641,39 +641,3 @@ async fn webnotices_wait_for_the_network() {
         [Sent::ToChannel("#coder-com".into(), "[X] early".into())]
     );
 }
-
-/// Q2 and S1 (the user's decision of 2026-12-23): the web's soft delete of a channel member (cservice-api
-/// `RemoveChannelMember`, `UPDATE levels SET deleted = 1`) takes the level out of the cache, by NOTIFY or by the
-/// reconcile, so it gives no access; `deleted` back to 0 brings it back.
-#[tokio::test]
-async fn a_soft_deleted_level_leaves_the_cache() {
-    let Some((mut m, ctx, _log, net, db, mut l)) = started("sync_soft_delete").await else {
-        return;
-    };
-    let p = &db.pool;
-    let chan = id(p, "SELECT id FROM channels WHERE name = '#cs-a'").await;
-    let alice = id(p, "SELECT id FROM users WHERE user_name = 'alice'").await;
-    let set = |deleted: i32| {
-        format!(
-            "UPDATE levels SET deleted = {deleted}, last_modif = 5, last_modif_by = 'web' \
-             WHERE channel_id = {chan} AND user_id = {alice}"
-        )
-    };
-    assert_eq!(m.cache().level(alice, chan).unwrap().record.access, 500);
-    write(&mut m, &ctx, &net, p, &mut l, &set(1)).await;
-    assert!(m.cache().level(alice, chan).is_none(), "by NOTIFY");
-    assert!(
-        m.cache()
-            .user_levels(alice)
-            .all(|l| l.record.channel_id != chan)
-    );
-    write(&mut m, &ctx, &net, p, &mut l, &set(0)).await;
-    assert_eq!(m.cache().level(alice, chan).unwrap().record.access, 500);
-    // Without a notification (another writer, triggers missing): the reconcile.
-    sqlx::raw_sql(&set(1)).execute(p).await.unwrap();
-    deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
-    assert!(m.cache().level(alice, chan).is_none(), "by the reconcile");
-    sqlx::raw_sql(&set(0)).execute(p).await.unwrap();
-    deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
-    assert!(m.cache().level(alice, chan).is_some());
-}

@@ -19,8 +19,6 @@ pub const NEEDED: &[(&str, &[&str])] = &[
     ("users", crate::cache::records::User::COLUMNS),
     ("channels", crate::cache::records::Channel::COLUMNS),
     ("levels", crate::cache::records::Level::COLUMNS),
-    // Q2 and S1: a soft-deleted level is not read (`crate::cache::load::LIVE_LEVEL`).
-    ("levels", &["deleted"]),
     ("bans", crate::cache::records::Ban::COLUMNS),
     (
         "users_fingerprints",

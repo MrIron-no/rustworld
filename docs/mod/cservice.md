@@ -187,10 +187,7 @@ session logged in to the user: `Your account has been suspended.`, `The channel 
 cservice administrator.`, `Your access on <channel> has been suspended.` The admin level is the access on `*` (0 for a
 suspended level there, NOADMIN, ALUMNI except for VERIFY, or a global suspension); the coder level is the access on
 `coder_channel`. Without `*` or the coder channel X logs one error and treats everyone as level 0 (GNUWorld stops).
-A soft-deleted level (`levels.deleted` 1, cservice-api's removal of a channel member) counts nowhere: not in the
-effective level, ACCESS, STATUS, the channel lists or the auto-modes at login, as if the row were gone (GNUWorld keeps
-it in force); a web change of `deleted` takes effect as the row's other changes do, and a level whose `deleted` goes
-back to 0 counts again.
+Soft-deleted levels (`levels.deleted`) count, as in GNUWorld.
 
 INFO shows another user's flags, sessions, last seen time and, to IRC operators, the channels the user owns; to the
 user itself also its private flags, last mask and channels; to admins also the admin flags, comments, suspension
@@ -597,8 +594,8 @@ fallback for a client whose language lacks a topic; the texts sent as UTF-8; the
 every config key has a default; `chanfix_servername` unset by default.
 
 Phase 2's are listed in the deviations file's phase 2 section: deletions, purges and web bans are now seen; the
-runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` levels (cservice-api's soft
-removal) count nowhere (Q2, user decision); the triggers and the privilege they need;
+runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` rows (cservice-api's soft
+removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers and the privilege they need;
 notifications reloaded in 200 ms batches; web notices relayed on insert rather than every 10 s, deleted by id; the
 fingerprints always reloaded; `cache_interval` with a narrower meaning; account flags also sent when an account is set
 after connecting; clients bound at load and resync, and bound again when their user appears or is renamed.
@@ -616,8 +613,7 @@ uptime and command rate from the load, 0.00% for an empty total, the variables b
 logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and the
 welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
 `Never` without a userlog row; equal levels ordered by user name; the mode line without `+A` and `+U` (the mesh has
-none); an unknown language shown as its id; soft-deleted levels counting nowhere (S1, user decision). Kept as
-GNUWorld, to ask: FORCE memory only;
+none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-deleted levels count; FORCE memory only;
 users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
 third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
 keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
@@ -646,7 +642,6 @@ channel used; the idle part's AUTOJOIN cleared in the row; the join count not do
 parting the channels a restart would not join. SUSPENDME has LOGIN's per-client cap (R40).
 
 **User decisions (2026-12-23)** on phase 2's, 3's and 4's "to ask" rows, each recorded as fixed in the deviations file:
-- Q2 and S1: a soft-deleted level (`levels.deleted` 1) counts nowhere, as if the row were gone.
 - R21: AUTOHIDE's `+x` at login, which needs `user.opmode` in the grant.
 - R25: a successful password login refreshes a missing or stale SCRAM record.
 - R26: the failed-login alert fires on the failure that takes the count above `FAILED_LOGINS` (the 51st with 50),
@@ -656,6 +651,10 @@ parting the channels a restart would not join. SUSPENDME has LOGIN's per-client 
   "privileged".
 - R30 and R38: the IPR alert's `FAILED_LOGINS_RATE` defaults to 900 when 0, as the wrong-password alert's, and the
   `failed IPR check` relay line is sent at most once per `FAILED_LOGINS_RATE` for a user.
+
+**Soft-deleted levels (Q2, S1; the user's decision of 2026-12-25)** are read as GNUWorld reads them: `levels.deleted`
+is not read, so such a row counts. cservice-api removes a channel member by deleting the row (as REMUSER does), and a
+migration deletes the rows it soft-deleted before; a deleted row reaches the cache by NOTIFY (`LevelRemoved`).
 
 **User decisions (2026-12-24)** on phase 3's "to ask" rows, each recorded as fixed in the deviations file:
 - R22: an admin whose IP restriction rows have all expired is refused, as an admin with none.
