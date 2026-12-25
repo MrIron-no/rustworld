@@ -75,7 +75,7 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
 | F18 | cs:618, 647, 742 (`Silence`), 2242 (`UnSilence`) | The mask silenced on the network; ircu matches an IPv6 /64 mask as a block | R flood.rs `is_ignored`, `mask_matches` (X drops a matching client's messages) | flood::tests::a_client_over_input_flood_is_ignored_with_gnuworlds_notice, flood::tests::ignore_masks_match_ipv6_blocks | deviation (P3) |
 | F19 | cs:2236-2263, 2944-2953 | `expireSilence` on the expiry timer, every `expire_interval`, lifting ignores that ended | R flood.rs `expire`, lib.rs `on_expire` | flood::tests::the_ignore_is_lifted_by_the_expiry_after_an_hour, dispatch::tests::a_flooding_client_is_ignored_then_let_through | same |
 | F20 | cs:634-638, 666-670, 751-753, 3164-3184 | `logAdminMessage` of the flood to `relay_channel` when FLOOD_MESSAGES is 1, with the first two words of the line | R dispatch.rs `tripped`, `log_admin_message`; flood.rs `comment` | dispatch::tests::a_flood_is_relayed_when_flood_messages_is_one, dispatch::tests::an_unlanded_commands_relay_comment_is_its_first_two_words | same |
-| F21 | cs:883-904 | The command log record when `log_commands` | R dispatch.rs `on_message` (`COMMAND_TARGET`) | dispatch::tests::log_commands_records_each_command_run | deviation (P7) |
+| F21 | cs:883-904 | The command log record when `log_commands`: the command, its arguments (not for LOGIN, NEWPASS, SUSPENDME), the client, the account's name and id | R dispatch.rs `on_message` (`COMMAND_TARGET`), `command_log_text` | dispatch::tests::log_commands_records_each_command_run, dispatch::tests::the_command_log_text | fixed (P7, the user's decision of 2026-12-25; a text, not fields) |
 | F22 | cs:846-861 (IPR), 866-880 (adminlog) | IP restriction of admins; the admin log row | R dispatch.rs `passes_ipr` (phase 3, L19), `admin_log` (phase 4, V17) | auth::ipr::tests::commands_are_checked_until_the_client_passes, commands::force::tests::adminlog_rows | same (closed in phase 4; the 255-byte cut: fixed, S6) |
 | F23 | cs:1248-1302, src/client.cc 268-286, libircu/msg_P.cc 229-292 | CTCP: ignored clients nothing; flood check; 5 points; GNUWorld's answers, not counted as output | R dispatch.rs `on_ctcp`, `ctcp_reply` | dispatch::tests::ctcps_get_gnuworlds_answers, dispatch::tests::ctcp_replies | same (VERSION: P4) |
 | F24 | src/server.cc 2280-2318 | A text sent a line at a time, a long line broken at a space | R dispatch.rs `notice_lines` | dispatch::tests::texts_are_cut_as_send_text | same |
@@ -121,9 +121,10 @@ unknown command until then), new (RustWorld's own, no GNUWorld counterpart).
   window only.
 
 Status tally (C1-C11, T1-T14, F1-F31, H1-H9, G1-G3; 68 rows): same 41 (C2, C3, C8, T2-T7, T9, T10, T13, F1, F4-F9,
-F11-F15, F17, F19, F20, F23-F27, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 13 (C1,
-C4-C7, C10, C11, T14, F3, F18, F21, F28, H9; C10 and C11 complete in later phases), fixed 1 (T8), gone 3 (T11, F2, H4),
-later 4 (F10, F16, F22, H6; T10 became same in phase 2; F16, F22 and H6 became same in phase 4). Untested: none.
+F11-F15, F17, F19, F20, F23-F27, F30, H1-H3, H5, H7, H8, G1, G3), new 6 (C9, T1, T12, F29, F31, G2), deviation 12 (C1,
+C4-C7, C10, C11, T14, F3, F18, F28, H9; C10 and C11 complete in later phases), fixed 2 (T8, F21), gone 3 (T11, F2, H4),
+later 4 (F10, F16, F22, H6; T10 became same in phase 2; F16, F22 and H6 became same in phase 4). Untested: none. F21
+fixed by the user's decision of 2026-12-25 (P7).
 
 ## Phase 2: cache, notify sync and accounts (2026-12-24)
 

@@ -316,13 +316,14 @@ async fn a_hidden_client_is_known_by_its_hidden_host() {
     assert!(lines.iter().all(|l| !l.contains("real.example")));
 }
 
-/// The command log record (cservice.cc 883-904): `<COMMAND> by <nick!ident@host>` under `module::cservice::commands`
-/// for a command run, with the hidden host; nothing for an unknown command, nothing with `log_commands = false`.
+/// The command log record (cservice.cc 883-904, P7): `<COMMAND> [<arguments>] by <nick!ident@host>`, then
+/// ` (user <account>, ID <id>)` for a client with an account, under `module::cservice::commands` for a command run,
+/// with the hidden host; nothing for an unknown command, nothing with `log_commands = false`.
 #[tokio::test]
 async fn log_commands_records_each_command_run() {
     let (mut m, ctx, log, net) = module("");
     let _ = logged();
-    send(&mut m, &ctx, &net, ALICE, "help me", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "help  me", 100).await;
     send(&mut m, &ctx, &net, CAROL, "SHOWIGNORE", 100).await;
     send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
     let _ = sent(&log).await;
@@ -331,17 +332,41 @@ async fn log_commands_records_each_command_run() {
         [
             (
                 "module::cservice::commands".to_owned(),
-                "HELP by alice!~al@host.example".to_owned()
+                "HELP me by alice!~al@host.example".to_owned()
             ),
             (
                 "module::cservice::commands".to_owned(),
-                format!("SHOWIGNORE by carol!ca@{CAROL_HIDDEN}")
+                format!("SHOWIGNORE by carol!ca@{CAROL_HIDDEN} (user carolacct, ID 33)")
             ),
         ]
     );
     let (mut m, ctx, _log, net) = module("log_commands = false");
     send(&mut m, &ctx, &net, ALICE, "HELP", 100).await;
     assert!(logged().is_empty());
+}
+
+/// The record's text (cservice.cc 883-904): the arguments joined by one space (`assemble(1)`), left out for LOGIN,
+/// NEWPASS and SUSPENDME, so a password is never logged; the account's name and id when the client has one.
+#[test]
+fn the_command_log_text() {
+    let mask = "nick!id@host";
+    assert_eq!(
+        command_log_text("HELP", &["help", "set", "lang"], mask, None),
+        "HELP set lang by nick!id@host"
+    );
+    assert_eq!(
+        command_log_text("STATUS", &["status"], mask, Some(("acct", 7))),
+        "STATUS by nick!id@host (user acct, ID 7)"
+    );
+    for (name, line) in [
+        ("LOGIN", ["login", "user", "secret"]),
+        ("NEWPASS", ["newpass", "secret", "secret"]),
+        ("SUSPENDME", ["suspendme", "secret", "x"]),
+    ] {
+        let text = command_log_text(name, &line, mask, Some(("acct", 0)));
+        assert_eq!(text, format!("{name} by nick!id@host (user acct, ID 0)"));
+        assert!(!text.contains("secret"));
+    }
 }
 
 /// StringTokenizer splits on spaces only (libgnuworld/StringTokenizer.cc 71-170): a line of a tab or a CR is a word,

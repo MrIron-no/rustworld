@@ -397,6 +397,33 @@ pub fn words(line: &str) -> Vec<&str> {
     line.split(' ').filter(|w| !w.is_empty()).collect()
 }
 
+/// The command log record's text (cservice.cc 883-904) of command `name` run with the line's `words` by the client
+/// shown as `nick_user_host`, whose network account is `account` (its name and id), if any:
+/// `<COMMAND> [<arguments>] by <nick!ident@host>[ (user <account>, ID <id>)]`. The arguments are the words after the
+/// command joined by one space (`assemble(1)`), left out for LOGIN, NEWPASS and SUSPENDME ([`SECURE_ONLY`]), whose
+/// lines hold a password. GNUWorld's record carries them as fields (`command_line`, `user_id`, `user_name`, `client`);
+/// the core's module log takes a text (P7).
+pub fn command_log_text(
+    name: &str,
+    words: &[&str],
+    nick_user_host: &str,
+    account: Option<(&str, u64)>,
+) -> String {
+    let mut text = name.to_owned();
+    if !SECURE_ONLY.contains(&name) {
+        for word in words.iter().skip(1) {
+            text.push(' ');
+            text.push_str(word);
+        }
+    }
+    text.push_str(" by ");
+    text.push_str(nick_user_host);
+    if let Some((account, id)) = account {
+        text.push_str(&format!(" (user {account}, ID {id})"));
+    }
+    text
+}
+
 /// The sender of `msg`: its `nick!ident@host` as ircu shows it (GNUWorld's `getNickUserHost()`, iClient.h 186-188,
 /// 221), its IP and whether it is an IRC operator; the message's nick and no IP when the state lacks it.
 fn sender_of(net: &State, msg: &InboundMessage) -> (String, Option<String>, bool) {
@@ -610,7 +637,13 @@ impl Cservice {
             self.admin_log(ctx, net, user_id, &request).await;
         }
         if self.config.log_commands {
-            let text = format!("{} by {nick_user_host}", info.name);
+            // The client's account after the command ran (`isModeR`, cservice.cc 898-900): a LOGIN's own.
+            let live = ctx.snapshot();
+            let account = live
+                .users
+                .get(&msg.from)
+                .and_then(|u| u.account.as_deref().map(|a| (a, u.account_meta.id)));
+            let text = command_log_text(info.name, &request.words, &nick_user_host, account);
             ctx.log_event(Level::INFO, Some(COMMAND_TARGET), &text);
         }
     }

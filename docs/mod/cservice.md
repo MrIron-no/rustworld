@@ -74,7 +74,7 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 |---|---|---|---|
 | `nick`, `ident`, `host`, `realname` | `nickname`, `username`, `hostname`, `userdescription` | `X`, `cservice`, `undernet.org`, `For help type: /msg X help` | The pseudo-user |
 | `umodes` | `mode` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
-| `log_commands` | `log_commands` | true | Log each command run: `HELP by nick!ident@host` under `module::<instance>::commands` (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
+| `log_commands` | `log_commands` | true | Log each command run: `<COMMAND> <arguments> by nick!ident@host (user <account>, ID <id>)` under `module::<instance>::commands`, the account part for a client with a network account, the arguments left out for LOGIN, NEWPASS and SUSPENDME, so no password is logged (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
 | `relay_channel` | `relay_channel` | `#coder-com` | Flood warnings, as server notices `[X] …`, when the `variables` row `FLOOD_MESSAGES` is 1; the web notices |
 | `priv_relay_channel`, `debug_channel` | the same | `#coder-com` | The privileged and debug relay channels (later phases) |
 | `coder_channel` | `coder_channel` | `#coder-com` | Its access levels give the coder access (phase 4) |
