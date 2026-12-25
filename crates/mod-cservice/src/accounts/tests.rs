@@ -20,31 +20,54 @@ const DAVE: SessionId = SessionId(4);
 const EVE: SessionId = SessionId(5);
 const FRANK: SessionId = SessionId(6);
 
+/// The seeded users' ids (the seed's insert does not fix their order).
+#[derive(Debug, Clone, Copy)]
+struct Ids {
+    alice: u64,
+    bob: u64,
+    carol: u64,
+}
+
 /// The network: alice (account `alice`), bob (account `BOB`: the case differs), carol (account `carol`, flags
-/// 0x005 already), dave (no account), eve (account `nosuchuser`), and `modify`'s changes.
-fn network(modify: impl FnOnce(StateBuilder) -> StateBuilder) -> Arc<State> {
+/// 0x005 already), each with its user's id from `ids`; dave (no account), eve (account `nosuchuser`, id 99: no such
+/// user), and `modify`'s changes.
+fn network(ids: Ids, modify: impl FnOnce(StateBuilder) -> StateBuilder) -> Arc<State> {
     let b = StateBuilder::new()
         .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
         .user(1, "alice", "a", "a.example", "192.0.2.1")
-        .account(1, "alice", 2, 0)
+        .account(1, "alice", ids.alice, 0)
         .user(2, "bob", "b", "b.example", "192.0.2.2")
-        .account(2, "BOB", 3, 0)
+        .account(2, "BOB", ids.bob, 0)
         .user(3, "carol", "c", "c.example", "192.0.2.3")
-        .account(3, "carol", 4, 0x005)
+        .account(3, "carol", ids.carol, 0x005)
         .user(4, "dave", "d", "d.example", "192.0.2.4")
         .user(5, "eve", "e", "e.example", "192.0.2.5")
-        .account(5, "nosuchuser", 9, 0);
+        .account(5, "nosuchuser", 99, 0);
     Arc::new(modify(b).build())
 }
 
-/// The module started on a seeded database with `net` as its network; bindings made as at load.
-async fn started(test: &str, net: Arc<State>) -> Option<(Cservice, Ctx, HostLog, TestDb)> {
+/// A seeded database for `test` and its users' ids; carol is suspended globally and has TOTP (account flags 0x004 |
+/// 0x001).
+async fn seeded(test: &str) -> Option<(TestDb, Ids)> {
     let db = seeded_database(test).await?;
-    // carol is suspended globally and has TOTP: account flags 0x004 | 0x001.
     sqlx::raw_sql("UPDATE users SET flags = 1025 WHERE user_name = 'carol'")
         .execute(&db.pool)
         .await
         .unwrap();
+    let id = |name: &'static str| {
+        let pool = db.pool.clone();
+        async move { u64::try_from(uid(&pool, name).await).unwrap() }
+    };
+    let ids = Ids {
+        alice: id("alice").await,
+        bob: id("bob").await,
+        carol: id("carol").await,
+    };
+    Some((db, ids))
+}
+
+/// The module started on `db` with `net` as its network; bindings made as at load.
+async fn started(db: &TestDb, net: Arc<State>) -> (Cservice, Ctx, HostLog) {
     let mut m = Cservice::new(Config::parse(&toml::Table::new()).unwrap());
     let (ctx, log) = Ctx::new_for_test_answering(
         "cservice",
@@ -55,7 +78,7 @@ async fn started(test: &str, net: Arc<State>) -> Option<(Cservice, Ctx, HostLog,
     );
     m.start(&ctx, db.pool.clone(), None).await.unwrap();
     m.bind_all(&ctx, &net, 1000);
-    Some((m, ctx, log, db))
+    (m, ctx, log)
 }
 
 async fn uid(p: &PgPool, name: &str) -> i32 {
@@ -124,15 +147,16 @@ fn account_flags_map_as_gnuworld() {
     assert_eq!(account_flags(u32::MAX), 0x07f);
 }
 
-/// At load every session with an account is bound to the user of that name (ASCII case-insensitive); none for a
-/// session without an account or with an unknown one. Flags are sent only where they differ: alice and bob have
-/// none and show none; carol shows 0x005 already.
+/// At load every session with an account is bound to the user of its account id; none for a session without an
+/// account or with an unknown id. Flags are sent only where they differ: alice and bob have none and show none; carol
+/// shows 0x005 already.
 #[tokio::test]
 async fn sessions_are_bound_at_load_and_flags_sent_only_when_different() {
-    let net = network(|b| b);
-    let Some((m, _ctx, log, db)) = started("accounts_load", Arc::clone(&net)).await else {
+    let Some((db, ids)) = seeded("accounts_load").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (m, _ctx, log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     let c = m.cache();
     assert_eq!(c.bound_user(ALICE), Some(uid(p, "alice").await));
@@ -141,32 +165,34 @@ async fn sessions_are_bound_at_load_and_flags_sent_only_when_different() {
     assert_eq!(c.bound_user(DAVE), None);
     assert_eq!(c.bound_user(EVE), None);
     assert!(account_sets(&log).await.is_empty());
-    // With carol showing other flags, they are sent with her user's id.
-    // carol's session shows the account id 77, not her user's id: the session's id goes out (src/server.cc 3077-3078).
-    let net = network(|b| b.account(3, "carol", 77, 0x100));
-    let Some((_m, _ctx, log, db)) = started("accounts_load_flags", net).await else {
+    // With carol showing other flags, they are sent. Her session has no account id (an ircu2 server's account): it is
+    // bound by name, and the session's id, 0, goes out (src/server.cc 3077-3078).
+    let Some((db, ids)) = seeded("accounts_load_flags").await else {
         return;
     };
-    assert_ne!(uid(&db.pool, "carol").await, 77);
+    let net = network(ids, |b| b.account(3, "carol", 0, 0x100));
+    let (_m, _ctx, log) = started(&db, Arc::clone(&net)).await;
     assert_eq!(
         account_sets(&log).await,
-        [(CAROL, "carol".into(), 77, 0x005)]
+        [(CAROL, "carol".into(), 0, 0x005)]
     );
 }
 
 /// A connect with an account binds and sends the flags once (`OnNick`); the `AccountChange` that follows it changes
-/// nothing; a later account change binds (`OnAccount`); `=nick` finds the user through the binding.
+/// nothing; a later account change binds (`OnAccount`); `=nick` finds the user through the binding. frank's account
+/// has no id (bound by name); dave's has bob's.
 #[tokio::test]
 async fn connect_and_account_change_bind() {
-    let net = network(|b| b);
-    let Some((mut m, ctx, log, db)) = started("accounts_connect", Arc::clone(&net)).await else {
+    let Some((db, ids)) = seeded("accounts_connect").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (mut m, ctx, log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     let carol = uid(p, "carol").await;
-    let net = network(|b| {
+    let net = network(ids, |b| {
         b.user(6, "frank", "f", "f.example", "192.0.2.6")
-            .account(6, "Carol", 41, 0)
+            .account(6, "Carol", 0, 0)
     });
     deliver(
         &mut m,
@@ -192,7 +218,7 @@ async fn connect_and_account_change_bind() {
     assert_eq!(m.cache().bound_user(FRANK), Some(carol));
     assert_eq!(
         account_sets(&log).await,
-        [(FRANK, "Carol".into(), 41, 0x005)]
+        [(FRANK, "Carol".into(), 0, 0x005)]
     );
     assert_eq!(
         m.cache().user_record("=FRANK", &net).unwrap().record.id,
@@ -200,7 +226,7 @@ async fn connect_and_account_change_bind() {
     );
     assert!(m.cache().user_record("=dave", &net).is_none());
     // dave logs in to bob.
-    let net = network(|b| b.account(4, "bob", 3, 0));
+    let net = network(ids, |b| b.account(4, "bob", ids.bob, 0));
     deliver(
         &mut m,
         &ctx,
@@ -218,10 +244,11 @@ async fn connect_and_account_change_bind() {
 /// Unbound on quit, on kill and when the user row is removed.
 #[tokio::test]
 async fn sessions_are_unbound_on_quit_kill_and_removal() {
-    let net = network(|b| b);
-    let Some((mut m, ctx, _log, db)) = started("accounts_unbind", Arc::clone(&net)).await else {
+    let Some((db, ids)) = seeded("accounts_unbind").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
     deliver(
         &mut m,
         &ctx,
@@ -269,13 +296,14 @@ async fn sessions_are_unbound_on_quit_kill_and_removal() {
 /// cservice.cc 2884-2887).
 #[tokio::test]
 async fn a_web_flag_change_reaches_every_bound_session() {
-    let net = network(|b| {
-        b.user(6, "frank", "f", "f.example", "192.0.2.6")
-            .account(6, "alice", 55, 0)
-    });
-    let Some((mut m, ctx, log, db)) = started("accounts_web_flags", Arc::clone(&net)).await else {
+    let Some((db, ids)) = seeded("accounts_web_flags").await else {
         return;
     };
+    let net = network(ids, |b| {
+        b.user(6, "frank", "f", "f.example", "192.0.2.6")
+            .account(6, "alice", ids.alice, 0)
+    });
+    let (mut m, ctx, log) = started(&db, Arc::clone(&net)).await;
     let alice = uid(&db.pool, "alice").await;
     assert_eq!(m.cache().user(alice).unwrap().rt.sessions.len(), 2);
     sqlx::raw_sql("UPDATE users SET flags = 4096 WHERE user_name = 'alice'")
@@ -299,15 +327,15 @@ async fn a_web_flag_change_reaches_every_bound_session() {
     assert_eq!(
         account_sets(&log).await,
         [
-            (ALICE, "alice".into(), 2, 0x010),
-            (FRANK, "alice".into(), 55, 0x010)
+            (ALICE, "alice".into(), ids.alice, 0x010),
+            (FRANK, "alice".into(), ids.alice, 0x010)
         ]
     );
     // Once the sessions show the flags, a change of another column sends nothing.
-    let net = network(|b| {
-        b.account(1, "alice", 2, 0x010)
+    let net = network(ids, |b| {
+        b.account(1, "alice", ids.alice, 0x010)
             .user(6, "frank", "f", "f.example", "192.0.2.6")
-            .account(6, "alice", 2, 0x010)
+            .account(6, "alice", ids.alice, 0x010)
     });
     sqlx::raw_sql("UPDATE users SET email = 'new@example.test' WHERE user_name = 'alice'")
         .execute(&db.pool)
@@ -321,10 +349,11 @@ async fn a_web_flag_change_reaches_every_bound_session() {
 /// missing) set to now; a user bound for less, or not bound, is left alone.
 #[tokio::test]
 async fn the_lastseen_refresh_makes_and_updates_rows() {
-    let net = network(|b| b);
-    let Some((mut m, ctx, _log, db)) = started("accounts_lastseen", Arc::clone(&net)).await else {
+    let Some((db, ids)) = seeded("accounts_lastseen").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     let (alice, bob, carol, admin) = (
         uid(p, "alice").await,
@@ -375,15 +404,73 @@ async fn the_lastseen_refresh_makes_and_updates_rows() {
     assert!(m.cache_timer.is_some() && m.cache_timer != timer);
 }
 
-/// Sessions are bound again when their user appears after they connected, after a delete and a re-insert, and on a
-/// rename (the old name's sessions unbound, the new name's bound); an account change to a name without a user drops
-/// the old binding.
+/// A session with an account id follows its user's row by id: a rename keeps it bound (the record renamed); a user
+/// deleted and added again under the same name has a new id and does not take the session; an account change to an id
+/// without a user unbinds, even when a user has the account's name.
 #[tokio::test]
-async fn sessions_follow_their_users_rows() {
-    let net = network(|b| b);
-    let Some((mut m, ctx, _log, db)) = started("accounts_rebind", Arc::clone(&net)).await else {
+async fn sessions_follow_their_users_rows_by_id() {
+    let Some((db, ids)) = seeded("accounts_rebind_id").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
+    let p = &db.pool;
+    let alice = uid(p, "alice").await;
+    sqlx::raw_sql(&format!(
+        "UPDATE users SET user_name = 'alicia' WHERE id = {alice}"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    assert_eq!(
+        m.cache().bound_user(ALICE),
+        Some(alice),
+        "renamed, still bound"
+    );
+    assert_eq!(m.cache().user(alice).unwrap().record.user_name, "alicia");
+    // A delete and a re-insert of carol: a new id, so carol's session (her old id) is bound to no one.
+    let carol = uid(p, "carol").await;
+    sqlx::raw_sql(&format!(
+        "DELETE FROM levels WHERE user_id = {carol}; DELETE FROM users_lastseen WHERE user_id = {carol};\
+         DELETE FROM users WHERE id = {carol};\
+         INSERT INTO users (user_name, password, last_updated) VALUES ('carol', '', 1);"
+    ))
+    .execute(p)
+    .await
+    .unwrap();
+    m.reconcile(&ctx, &net).await;
+    let carol2 = uid(p, "carol").await;
+    assert_ne!(carol2, carol);
+    assert_eq!(m.cache().bound_user(CAROL), None);
+    deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
+    assert_eq!(
+        m.cache().bound_user(CAROL),
+        None,
+        "a resync does not bind it either"
+    );
+    // An account change to an id without a user: unbound, though a user is named bob.
+    let bob = uid(p, "bob").await;
+    assert_eq!(m.cache().bound_user(BOB), Some(bob));
+    let net = network(ids, |b| b.account(2, "bob", 99, 0));
+    m.on_account_change(&ctx, &net, BOB, Some("bob"), 2000);
+    assert_eq!(m.cache().bound_user(BOB), None);
+}
+
+/// A session without an account id (an ircu2 server's account) is bound by the name rule: again when its user appears
+/// after it connected, after a delete and a re-insert, and on a rename (the old name's session unbound, the new
+/// name's bound); an account change to a name without a user drops the old binding.
+#[tokio::test]
+async fn sessions_without_an_id_follow_their_users_names() {
+    let Some((db, ids)) = seeded("accounts_rebind").await else {
+        return;
+    };
+    let net = network(ids, |b| {
+        b.account(5, "nosuchuser", 0, 0)
+            .user(6, "frank", "f", "f.example", "192.0.2.6")
+            .account(6, "alice", 0, 0)
+    });
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     assert_eq!(m.cache().bound_user(EVE), None, "no user nosuchuser yet");
     sqlx::raw_sql(
@@ -418,8 +505,8 @@ async fn sessions_follow_their_users_rows() {
     let eve2 = uid(p, "nosuchuser").await;
     assert_ne!(eve2, eve);
     assert_eq!(m.cache().bound_user(EVE), Some(eve2));
-    // A rename: alice's user renamed, its session (account alice) is bound to no one; the user of eve renamed to
-    // Alice takes alice's session, and eve's (account nosuchuser) is bound to no one.
+    // A rename: alice's user renamed; frank's session (account alice, no id) is bound to no one, alice's (with
+    // alice's id) stays. The user of eve renamed to Alice takes frank's session, and eve's is bound to no one.
     let alice = uid(p, "alice").await;
     sqlx::raw_sql(&format!(
         "UPDATE users SET user_name = 'alicia' WHERE id = {alice}"
@@ -429,10 +516,11 @@ async fn sessions_follow_their_users_rows() {
     .unwrap();
     m.reconcile(&ctx, &net).await;
     assert_eq!(
-        m.cache().bound_user(ALICE),
+        m.cache().bound_user(FRANK),
         None,
         "account alice has no user now"
     );
+    assert_eq!(m.cache().bound_user(ALICE), Some(alice));
     sqlx::raw_sql(&format!(
         "UPDATE users SET user_name = 'Alice' WHERE id = {eve2}"
     ))
@@ -441,34 +529,37 @@ async fn sessions_follow_their_users_rows() {
     .unwrap();
     m.reconcile(&ctx, &net).await;
     assert_eq!(
-        m.cache().bound_user(ALICE),
+        m.cache().bound_user(FRANK),
         Some(eve2),
         "the user now named alice"
     );
+    assert_eq!(m.cache().bound_user(ALICE), Some(alice), "bound by id");
     assert_eq!(
         m.cache().bound_user(EVE),
         None,
         "account nosuchuser has no user now"
     );
     // An account change to a name without a user drops the old binding.
-    let bob = uid(p, "bob").await;
-    assert_eq!(m.cache().bound_user(BOB), Some(bob));
-    let net = network(|b| b.account(2, "ghost", 3, 0));
-    m.on_account_change(&ctx, &net, BOB, Some("ghost"), 2000);
-    assert_eq!(m.cache().bound_user(BOB), None);
+    let net = network(ids, |b| {
+        b.account(5, "ghost", 0, 0)
+            .user(6, "frank", "f", "f.example", "192.0.2.6")
+            .account(6, "ghost", 0, 0)
+    });
+    m.on_account_change(&ctx, &net, FRANK, Some("ghost"), 2000);
+    assert_eq!(m.cache().bound_user(FRANK), None);
 }
 
 /// A `Resync` whose snapshot binds a session to another user: dave was bob, the snapshot says carol.
 #[tokio::test]
 async fn a_resync_moves_a_binding() {
-    let net = network(|b| b.account(4, "bob", 3, 0));
-    let Some((mut m, ctx, _log, db)) = started("accounts_resync_move", Arc::clone(&net)).await
-    else {
+    let Some((db, ids)) = seeded("accounts_resync_move").await else {
         return;
     };
+    let net = network(ids, |b| b.account(4, "bob", ids.bob, 0));
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     assert_eq!(m.cache().bound_user(DAVE), Some(uid(p, "bob").await));
-    let net = network(|b| b.account(4, "carol", 4, 0x005));
+    let net = network(ids, |b| b.account(4, "carol", ids.carol, 0x005));
     deliver(&mut m, &ctx, &net, NetEvent::Resync).await;
     let carol = uid(p, "carol").await;
     assert_eq!(m.cache().bound_user(DAVE), Some(carol));
@@ -486,11 +577,11 @@ async fn a_resync_moves_a_binding() {
 /// refreshed, its row is not made.
 #[tokio::test]
 async fn the_lastseen_refresh_skips_a_deleted_user() {
-    let net = network(|b| b);
-    let Some((mut m, ctx, _log, db)) = started("accounts_lastseen_deleted", Arc::clone(&net)).await
-    else {
+    let Some((db, ids)) = seeded("accounts_lastseen_deleted").await else {
         return;
     };
+    let net = network(ids, |b| b);
+    let (mut m, ctx, _log) = started(&db, Arc::clone(&net)).await;
     let p = &db.pool;
     let (alice, bob) = (uid(p, "alice").await, uid(p, "bob").await);
     sqlx::raw_sql(&format!(

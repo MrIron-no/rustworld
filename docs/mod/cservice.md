@@ -523,12 +523,19 @@ logged-in flag 0x02, which cservice-api reads as a channel limit tier).
 
 ## Accounts
 
-A network client logged in to an account is **bound** to the user whose `user_name` is the account's name (without
-ASCII case): every client with an account when X loads and after a network resync, a client that connects with an
-account, and one whose account is set later. A client is unbound when it quits or is killed, when its user's row
-is deleted, and when its account is set to a name no user has. When a user row appears (the web makes the account
-after the client logged in, or makes it again after a delete), is renamed or goes, the clients whose account is that
-name are bound to whoever holds the name now. A client the network reports as a new connection (a mesh client's
+A network client logged in to an account is **bound** to the user whose `users.id` is the account's id (the id the
+network carries with the account name and flags; X's LOGIN sets it to the user's id). Only an account without an id
+(0: one set by an ircu2 server without one) is bound by name, to the user whose `user_name` is the account's name
+(without ASCII case). GNUWorld binds by the name everywhere; binding by id is the user's direction of 2026-12-25: a
+rename on the web keeps the client bound (the user's record takes the new name), a user deleted and added again under
+the same name has a new id and does not take the client, and an account change to an id no user has unbinds. Every
+lookup of a client's user from its account goes through this one rule. Bound: every client with an account when X
+loads and after a network resync, a client that connects with an account, and one whose account is set later. A
+client is unbound when it quits or is killed, when its user's row is deleted, and when its account is set to an id
+(or, without an id, a name) no user has. When a user row appears, the clients with its id are bound to it; when a user
+row appears (the web makes the account after the client logged in, or makes it again after a delete), is renamed or
+goes, the clients without an id whose account is that name are bound to whoever holds the name now.
+A client the network reports as a new connection (a mesh client's
 connect, or a P10 `NICK` from a server that had finished its burst before; the core's connect kind, as GNUWorld's
 `isBursting()`) with an account is logged in as by LOGIN, without setting the account it already has: its
 other sessions are warned, the notices sent and the rows written. The others are bound silently: a user that a

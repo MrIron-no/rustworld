@@ -3,13 +3,23 @@
 //!
 //! # Binding
 //!
-//! A session is bound to the user whose name is the session's account, compared as GNUWorld's `noCaseCompare`
-//! (ASCII): for every session in the snapshot with an account at load and on `Resync` (GNUWorld meets the network's
-//! users at its burst, `OnNick`, cservice.cc 4446-4473); on `UserConnected` with an account (`OnNick`); on
-//! `AccountChange` to an account (`OnAccount`, 4393-4408). A session is unbound when it quits or is killed
-//! (`handleClientExit`, 4419-4439), and when its user's row is removed (the cache drops the binding; telling the
-//! session is phase 3's). An account name the mesh does not allow (`valid_account`; GNUWorld's names may be longer
-//! than 12) is never a session's account, so such a user is never bound.
+//! A session with an account is bound to the user of its account id (`account_meta.id`, which X's LOGIN sets to
+//! `users.id`): the user whose `users.id` it is ([`Cservice::account_user_of`], the one lookup of a session's user
+//! from its account). Only an account without an id (0: one an ircu2 server set) is bound by name, to the user whose
+//! name is the account, compared as GNUWorld's `noCaseCompare` (ASCII). GNUWorld looks the user up by the account's
+//! name everywhere (`getUserRecord(theClient->getAccount())`, cservice.cc 4400, 4423, 4459, 8382); binding by id is the
+//! user's direction of 2026-12-25 (Q9, Q19, Q20): a web rename keeps the session bound (the record renamed), a user
+//! deleted and added again (a new id) does not take the old session, and an account change to an id without a user
+//! unbinds.
+//!
+//! Bound: every session in the snapshot with an account at load and on `Resync` (GNUWorld meets the network's users
+//! at its burst, `OnNick`, cservice.cc 4446-4473); on `UserConnected` with an account (`OnNick`); on `AccountChange`
+//! to an account (`OnAccount`, 4393-4408); when a user appears (the sessions of its id, and those without an id of
+//! its name), or is renamed (the sessions without an id of the old and the new name). A session is unbound when it
+//! quits or is killed (`handleClientExit`, 4419-4439), when its user's row is removed (the cache drops the binding;
+//! telling the session is phase 3's), and when an account change or a `Resync` finds no user for it. An account name
+//! the mesh does not allow (`valid_account`; GNUWorld's names may be longer than 12) is never a session's account, so
+//! such a user is never bound by name.
 //!
 //! A session the core reports as a live connect ([`ConnectKind::Live`]: a mesh client's connect, or a P10 `NICK`
 //! from a server that is not bursting) with an account is logged in as GNUWorld's `OnNick` does (`doCommonAuth`,
@@ -67,8 +77,19 @@ impl Cservice {
         ctx.log_event(level, Some(LOG_TARGET), text);
     }
 
-    /// Binds `session` to the user named by its account in `net` at local time `now`, and sends its flags when the
-    /// binding is new: `Some(true)` for a new binding, `Some(false)` for one already there, `None` when not bound.
+    /// The user of `session`'s network account in `net` (see the module documentation: by its account id, by its
+    /// name when the id is 0), whether or not the session is bound to it.
+    pub fn account_user_of(&self, net: &State, session: SessionId) -> Option<i32> {
+        let client = net.users.get(&session)?;
+        let account = client.account.as_deref()?;
+        self.cache
+            .account_user(account, client.account_meta.id)
+            .map(|u| u.record.id)
+    }
+
+    /// Binds `session` to the user of its account in `net` ([`Cservice::account_user_of`]) at local time `now`, and
+    /// sends its flags when the binding is new: `Some(true)` for a new binding, `Some(false)` for one already there,
+    /// `None` when not bound.
     fn bind_session(
         &mut self,
         ctx: &Ctx,
@@ -76,8 +97,7 @@ impl Cservice {
         session: SessionId,
         now: i64,
     ) -> Option<bool> {
-        let account = net.users.get(&session)?.account.as_deref()?;
-        let user_id = self.cache.user_by_name(account)?.record.id;
+        let user_id = self.account_user_of(net, session)?;
         let new = self.cache.bind(session, user_id, now);
         if new {
             self.send_account_flags(ctx, net, session);
@@ -131,12 +151,7 @@ impl Cservice {
     pub(crate) fn bind_all(&mut self, ctx: &Ctx, net: &State, now: i64) {
         let bound: Vec<(SessionId, i32)> = self.cache.bindings().collect();
         for (session, user_id) in bound {
-            let still = net
-                .users
-                .get(&session)
-                .and_then(|u| u.account.as_deref())
-                .and_then(|a| self.cache.user_by_name(a))
-                .is_some_and(|u| u.record.id == user_id);
+            let still = self.account_user_of(net, session) == Some(user_id);
             if !still {
                 self.cache.unbind(session);
             }
@@ -163,11 +178,9 @@ impl Cservice {
         now_db: i64,
     ) {
         let now = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
-        let user = net
-            .users
-            .get(&session)
-            .and_then(|u| u.account.as_deref())
-            .and_then(|a| self.cache.user_by_name(a))
+        let user = self
+            .account_user_of(net, session)
+            .and_then(|id| self.cache.user(id))
             .map(|u| (u.record.id, u.record.flags));
         match user {
             Some((id, flags))
@@ -195,22 +208,31 @@ impl Cservice {
         now: i64,
     ) {
         if account.is_none() || self.bind_session(ctx, net, session, now).is_none() {
-            // No account, or no user of that name: the session is bound to no one.
+            // No account, or no user of its id (of its name for an id of 0): the session is bound to no one.
             self.cache.unbind(session);
         }
     }
 
-    /// Binds every session of `net` whose account has one of the name keys `names` to the user that now holds that
-    /// name, or unbinds it when no user does: after a user appears, is renamed or goes.
-    fn rebind_names(&mut self, ctx: &Ctx, net: &State, names: &[String], now: i64) {
-        let sessions: Vec<(SessionId, String)> = net
+    /// Binds every session of `net` whose account has one of the ids `ids`, or no id and one of the name keys
+    /// `names`, to the user of its account ([`Cservice::account_user_of`]), or unbinds it when there is none: after a
+    /// user appears, is renamed or goes.
+    fn rebind(&mut self, ctx: &Ctx, net: &State, ids: &[i32], names: &[String], now: i64) {
+        let sessions: Vec<SessionId> = net
             .users
             .iter()
-            .filter_map(|(s, u)| u.account.as_deref().map(|a| (*s, a.to_owned())))
-            .filter(|(_, a)| names.contains(&name_key(a)))
+            .filter(|(_, u)| {
+                u.account.as_deref().is_some_and(|a| {
+                    if u.account_meta.id == 0 {
+                        names.contains(&name_key(a))
+                    } else {
+                        i32::try_from(u.account_meta.id).is_ok_and(|id| ids.contains(&id))
+                    }
+                })
+            })
+            .map(|(s, _)| *s)
             .collect();
-        for (session, account) in sessions {
-            match self.cache.user_by_name(&account).map(|u| u.record.id) {
+        for session in sessions {
+            match self.account_user_of(net, session) {
                 Some(user_id) => {
                     if self.cache.bind(session, user_id, now) {
                         self.send_account_flags(ctx, net, session);
@@ -229,13 +251,16 @@ impl Cservice {
     }
 
     /// The account side of cache changes: a changed user's flags go to each of its bound sessions (`updateUsers`,
-    /// cservice.cc 2884-2887); a user that appears, is renamed or goes has the sessions of its names bound again.
+    /// cservice.cc 2884-2887); a user that appears or goes has the sessions of its id bound again, and a user that
+    /// appears, is renamed or goes the sessions without an id of its names.
     pub(crate) fn account_changes(&mut self, ctx: &Ctx, net: &State, changes: &[CacheChange]) {
-        // The names whose sessions are bound again, once for the whole batch.
+        // The ids and names whose sessions are bound again, once for the whole batch.
+        let mut ids: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
         let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for change in changes {
             match change {
                 CacheChange::UserAdded { id } => {
+                    ids.insert(*id);
                     if let Some(u) = self.cache.user(*id) {
                         names.insert(name_key(&u.record.user_name));
                     }
@@ -258,10 +283,11 @@ impl Cservice {
                     }
                 }
                 CacheChange::UserRemoved {
+                    id,
                     user_name,
                     sessions,
-                    ..
                 } => {
+                    ids.insert(*id);
                     if !sessions.is_empty() {
                         Self::accounts_log(
                             ctx,
@@ -272,15 +298,16 @@ impl Cservice {
                             ),
                         );
                     }
-                    // Another user of the same name may hold it now.
+                    // Another user of the same name may hold it now (for a session without an id).
                     names.insert(name_key(user_name));
                 }
                 _ => {}
             }
         }
-        if !names.is_empty() {
+        if !ids.is_empty() || !names.is_empty() {
+            let ids: Vec<i32> = ids.into_iter().collect();
             let names: Vec<String> = names.into_iter().collect();
-            self.rebind_names(ctx, net, &names, Cservice::now());
+            self.rebind(ctx, net, &ids, &names, Cservice::now());
         }
     }
 

@@ -144,6 +144,16 @@ impl Cache {
         self.users.get(self.user_names.get(&name_key(name))?)
     }
 
+    /// The user a network account `account` with account id `id` belongs to: the user whose `users.id` is `id`; for
+    /// an id of 0 (an account set without one, as an ircu2 server's) the user named `account` (ASCII
+    /// case-insensitive). An id with no user, or one past `users.id`'s range, has none.
+    pub fn account_user(&self, account: &str, id: u64) -> Option<&UserEntry> {
+        if id == 0 {
+            return self.user_by_name(account);
+        }
+        self.users.get(&i32::try_from(id).ok()?)
+    }
+
     /// Every user, by id.
     pub fn users(&self) -> impl Iterator<Item = &UserEntry> {
         self.users.values()

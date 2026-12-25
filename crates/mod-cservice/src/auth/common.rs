@@ -105,9 +105,10 @@ impl Cservice {
         }
     }
 
-    /// `doCommonAuth(theClient, username)` (see the module documentation) for `session`, the user being the one its
-    /// network account names or else `user_id`, at local time `now` and database time `now_db`. `false` where
-    /// GNUWorld returns false (no user, a refused account, a failed query of saved notices).
+    /// `doCommonAuth(theClient, username)` (see the module documentation) for `session`, the user being the one of its
+    /// network account ([`Cservice::account_user_of`]: by its account id, by its name for an id of 0) or else
+    /// `user_id`, at local time `now` and database time `now_db`. `false` where GNUWorld returns false (no user, a
+    /// refused account, a failed query of saved notices).
     pub(crate) async fn do_common_auth(
         &mut self,
         ctx: &Ctx,
@@ -117,13 +118,8 @@ impl Cservice {
         now: i64,
         now_db: i64,
     ) -> bool {
-        // 8380-8391: the client's own account first (`LoC`).
-        let by_account = net
-            .users
-            .get(&session)
-            .and_then(|u| u.account.as_deref())
-            .and_then(|a| self.cache.user_by_name(a))
-            .map(|u| u.record.id);
+        // 8380-8391: the client's own account first (`LoC`), by its account id (by name for an id of 0).
+        let by_account = self.account_user_of(net, session);
         let loc = by_account.is_some();
         let Some(user) = self
             .cache
