@@ -1,7 +1,7 @@
 //! The records and their loads, against PostgreSQL loaded with GNUWorld's schema, `cservice.addme.sql` and the
 //! differential seed ([`crate::store::testdb`]).
 
-use crate::cache::load::{Key, Row, Table, load_all, load_channel_rows, load_row};
+use crate::cache::load::{Key, Row, Table, load_all, load_channel_rows, load_keys, load_row};
 use crate::cache::records::*;
 use crate::store::schema::{self, SchemaError};
 use crate::store::testdb::{Encoding, gnuworld_database_in, seeded_database};
@@ -484,27 +484,67 @@ async fn the_schema_check_names_a_missing_cache_column() {
     );
 }
 
-/// `deleted` is not read, as GNUWorld (only CHANINFOCommand.cc:196 reads `channels.deleted`): a level cservice-api
-/// removed softly (`RemoveChannelMember`, cservice-api db/queries/channel.sql 67-70, `deleted = 1`) stays loaded.
+/// Q2 and S1 (the user's decision of 2026-12-23): a level cservice-api removed softly (`RemoveChannelMember`,
+/// cservice-api db/queries/channel.sql 67-70, `deleted = 1`) is read nowhere: not by the full load, by its key, by
+/// its channel's rows or by a batch of keys, as if the row were gone (GNUWorld does not read the column). A NULL or
+/// 0 `deleted` is read.
 #[tokio::test]
-async fn a_soft_deleted_level_stays_loaded() {
+async fn a_soft_deleted_level_is_not_loaded() {
     let Some(db) = seeded_database("records_deleted").await else {
         return;
     };
     let p = &db.pool;
-    exec(
-        p,
-        "UPDATE levels SET deleted = 1, last_modif = 5, last_modif_by = 'web', last_updated = 5 \
-         WHERE channel_id = (SELECT id FROM channels WHERE name = '#cs-a') \
-         AND user_id = (SELECT id FROM users WHERE user_name = 'carol')",
+    let ids: (i32, i32) = sqlx::query_as(
+        "SELECT (SELECT id FROM channels WHERE name = '#cs-a'), (SELECT id FROM users WHERE user_name = 'carol')",
     )
-    .await;
-    let all = load_all(p).await.unwrap();
-    let (_, levels) = all.iter().find(|(t, _)| *t == Table::Levels).unwrap();
-    assert_eq!(levels.len(), 10);
-    assert!(
-        levels
-            .iter()
-            .any(|r| matches!(r, Row::Level(l) if l.last_modif_by == "web"))
+    .fetch_one(p)
+    .await
+    .unwrap();
+    let key = Key::Level {
+        channel_id: ids.0,
+        user_id: ids.1,
+    };
+    let count = async || {
+        let all = load_all(p).await.unwrap();
+        let (_, levels) = all.iter().find(|(t, _)| *t == Table::Levels).unwrap();
+        levels.len()
+    };
+    let set = async |deleted: &str| {
+        exec(
+            p,
+            &format!(
+                "UPDATE levels SET deleted = {deleted} WHERE channel_id = {} AND user_id = {}",
+                ids.0, ids.1
+            ),
+        )
+        .await;
+    };
+    assert_eq!(count().await, 10);
+    set("1").await;
+    assert_eq!(count().await, 9);
+    assert_eq!(load_row(p, &key).await.unwrap(), None);
+    assert_eq!(
+        load_keys(p, Table::Levels, std::slice::from_ref(&key))
+            .await
+            .unwrap(),
+        []
     );
+    let carol = |rows: &[Row]| {
+        rows.iter()
+            .any(|r| matches!(r, Row::Level(l) if l.user_id == ids.1))
+    };
+    assert!(!carol(&load_channel_rows(p, ids.0).await.unwrap()));
+    for live in ["0", "NULL"] {
+        set(live).await;
+        assert_eq!(count().await, 10, "deleted = {live}");
+        assert!(load_row(p, &key).await.unwrap().is_some());
+        assert_eq!(
+            load_keys(p, Table::Levels, std::slice::from_ref(&key))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(carol(&load_channel_rows(p, ids.0).await.unwrap()));
+    }
 }

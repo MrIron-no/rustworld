@@ -7,6 +7,11 @@
 //! [`crate::store::texts`]). The records then read numbers with `atoi`, as GNUWorld does.
 //!
 //! The full load runs in one read-only `REPEATABLE READ` transaction, so its tables agree with each other.
+//!
+//! A soft-deleted level (`levels.deleted` 1, cservice-api's removal of a channel member) is never read: every SELECT
+//! of `levels` has [`LIVE_LEVEL`], so such a row is absent, as a deleted one (Q2 and S1, the user's decision of
+//! 2026-12-23; GNUWorld does not read the column). A web change of `deleted` reloads the row as any change does: to 1
+//! it is gone from the cache, back to 0 it comes back.
 
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
@@ -14,6 +19,17 @@ use sqlx::{PgPool, Row as _};
 use super::records::{
     Ban, Channel, Fingerprint, Gline, IpRestrict, Level, NoReg, User, Values, Whitelist,
 };
+
+/// [`LIVE_LEVEL`] as a literal, for `concat!`.
+macro_rules! live_level {
+    () => {
+        "deleted IS DISTINCT FROM 1"
+    };
+}
+
+/// The condition every SELECT of `levels` has: the row is not soft-deleted (Q2, S1). A NULL `deleted` (the column
+/// has a default, not a `NOT NULL`) is not 1.
+pub const LIVE_LEVEL: &str = live_level!();
 
 /// A cached table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -82,12 +98,22 @@ impl Table {
         }
     }
 
-    /// The full load's condition and order: only registered channels (`preloadChannelCache`, cservice.cc 6380), all
-    /// rows of the other tables, in key order.
-    fn full_tail(self) -> &'static str {
+    /// The full load's condition and order: only registered channels (`preloadChannelCache`, cservice.cc 6380) and
+    /// levels not soft-deleted ([`LIVE_LEVEL`]), all rows of the other tables, in key order ([`Table::order`]).
+    fn full_tail(self) -> String {
         match self {
-            Table::Users | Table::NoReg | Table::Whitelist | Table::Glines => " ORDER BY id",
-            Table::Channels => " WHERE registered_ts <> 0 ORDER BY id",
+            Table::Channels => format!(" WHERE registered_ts <> 0{}", self.order()),
+            Table::Levels => format!(" WHERE {LIVE_LEVEL}{}", self.order()),
+            _ => self.order().to_owned(),
+        }
+    }
+
+    /// The full load's order: by key.
+    fn order(self) -> &'static str {
+        match self {
+            Table::Users | Table::Channels | Table::NoReg | Table::Whitelist | Table::Glines => {
+                " ORDER BY id"
+            }
             Table::Levels => " ORDER BY channel_id, user_id",
             Table::Bans => " ORDER BY channel_id, id, banmask",
             Table::Fingerprints => " ORDER BY fingerprint",
@@ -101,7 +127,10 @@ impl Table {
             Table::Users | Table::Channels | Table::NoReg | Table::Whitelist | Table::Glines => {
                 " WHERE id = $1"
             }
-            Table::Levels => " WHERE channel_id = $1 AND user_id = $2",
+            Table::Levels => concat!(
+                " WHERE channel_id = $1 AND user_id = $2 AND ",
+                live_level!()
+            ),
             // `bans.id` is not unique (the key is banmask and channel_id): the first by mask is kept.
             Table::Bans => " WHERE id = $1 AND channel_id = $2 ORDER BY banmask LIMIT 1",
             // The fingerprint is unique (doc/cservice.sql 261): its row, whoever owns it now.
@@ -122,7 +151,7 @@ impl Table {
 
     /// The SELECT of the full load.
     pub fn select_all(self) -> String {
-        self.select(self.full_tail())
+        self.select(&self.full_tail())
     }
 
     /// The SELECT of a load by key.
@@ -315,7 +344,14 @@ pub async fn load_row(pool: &PgPool, key: &Key) -> Result<Option<Row>, sqlx::Err
 pub async fn load_channel_rows(pool: &PgPool, id: i32) -> Result<Vec<Row>, sqlx::Error> {
     let mut rows = Vec::new();
     for (table, tail) in [
-        (Table::Levels, " WHERE channel_id = $1 ORDER BY user_id"),
+        (
+            Table::Levels,
+            concat!(
+                " WHERE channel_id = $1 AND ",
+                live_level!(),
+                " ORDER BY user_id"
+            ),
+        ),
         (Table::Bans, " WHERE channel_id = $1 ORDER BY id, banmask"),
     ] {
         let sql = table.select(tail);
@@ -333,9 +369,13 @@ pub async fn load_keys(pool: &PgPool, table: Table, keys: &[Key]) -> Result<Vec<
     let pairs = |f: fn(&Key) -> Option<(i32, i32)>| -> (Vec<i32>, Vec<i32>) {
         keys.iter().filter_map(f).unzip()
     };
-    let order = table
-        .full_tail()
-        .trim_start_matches(" WHERE registered_ts <> 0");
+    // A channel is read whatever its `registered_ts` (a purge is seen as such); a soft-deleted level is not read.
+    let order = table.order();
+    let live = if table == Table::Levels {
+        format!(" AND {LIVE_LEVEL}")
+    } else {
+        String::new()
+    };
     let rows = match table {
         Table::Users | Table::Channels | Table::NoReg | Table::Whitelist | Table::Glines => {
             let list = ids(|k| match k {
@@ -388,7 +428,7 @@ pub async fn load_keys(pool: &PgPool, table: Table, keys: &[Key]) -> Result<Vec<
                 ),
             };
             let sql = table.select(&format!(
-                " WHERE {cols} IN (SELECT * FROM unnest($1::int[], $2::int[])){order}"
+                " WHERE {cols} IN (SELECT * FROM unnest($1::int[], $2::int[])){live}{order}"
             ));
             sqlx::query(&sql).bind(a).bind(b).fetch_all(pool).await?
         }
