@@ -6,6 +6,7 @@
 //! - [`strip_modes`] (libgnuworld/misc.cc 618-660);
 //! - [`bans`]: `banMatch` and `isBannedOnChan` over the cached bans (T3), and the inert ban checks of phase 8;
 //! - [`enforce`]: the deop and devoice helpers, `doAutoTopic` and `doTheRightThing`;
+//! - [`modes`]: `changeModes`' filter of a mode change (src/server.cc 2037-2096), for MODE and the stored modes;
 //! - [`Cservice::join_registered_channel`] and [`Cservice::part_registered_channel`]: X in or out of a registered
 //!   channel, as JOIN, PART and SET AUTOJOIN do it.
 //!
@@ -23,6 +24,7 @@
 
 pub mod bans;
 pub mod enforce;
+pub mod modes;
 pub mod presence;
 pub mod sweep;
 

@@ -258,12 +258,22 @@ registration TS.
 ### Keeping op
 
 `doTheRightThing`, in GNUWorld's order: when X is not opped, the server sets `+R` and ops X, X sets the channel's
-`channel_mode` (as stored, `l` included), and `Performed reop for channel <channel>` is logged at INFO; then the
+`channel_mode` (as stored, `l` included, through GNUWorld's mode filter: see [Mode changes](#mode-changes)), and `Performed reop for channel <channel>` is logged at INFO; then the
 auto-topic; then under NOOP or SUSPEND every op but channel services is deopped, and under STRICTOP every op not
 logged in or with an access below 100 (but channel services). It runs on X's join, when X is opped, and every
 `connection_check_frequency` (10 s) on every channel X is a member of without op (the reop pass; it acts only on a
 registered channel X is in). The members' ban check of `BAN_CHECK_ON_BURST` lands with bans (phase 8). NOVOICE is
 never read (deviation T2), so X never devoices a channel.
+
+### Mode changes
+
+MODE's change and the stored modes `doTheRightThing` (and the sweep) sets go through GNUWorld's `changeModes` filter,
+each letter checked against the channel as the network has it: flags and `l` always go; `+k` on a channel that has a
+key refuses the whole change, `-k` on one without a key is dropped; `+b` of a ban the channel has and `-b` of one it
+has not are dropped; `o` or `v` of a nick not on the channel refuses the whole change, and one of a member who has the
+status already (or has it not) is dropped. The signs are written once per turn. A change with nothing left, or
+refused, sends nothing. GNUWorld's parse before the filter (unknown letters, `u`, `M` and `Z` on a P10 uplink, invalid
+keys or limits) is not ported: such letters go to the network, which applies or refuses them (deviation T40).
 
 ### Joins
 
@@ -363,7 +373,8 @@ on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART 
   invalid); `k` needs the key: a `+k` on a keyed channel is dropped, one holding a control character or whitespace is
   the usage, one over 23 bytes refused, a `-k` that is not the channel's key refused; `+l` takes a number and goes last; `i p r s m n t c
   C D` are passed on, `u` and `M` dropped (GNUWorld sends them only to a P11 uplink, and its uplink on this network is
-  P10). The change goes as one, its arguments as read; X waits up to 2 s for the network to apply it (a refusal is
+  P10). The change goes as one, its arguments as read, through GNUWorld's mode filter ([Mode changes](#mode-changes):
+  when nothing is left, nothing is sent, and the replies are the same); X waits up to 2 s for the network to apply it (a refusal is
   logged at DEBUG), then tells `Mode for <channel> is now:
   <modes>` as the network has them, the bans set, and with OPLOG the operators get `<nick> (<user>) set mode: <modes>
   <arguments>`.
@@ -624,7 +635,7 @@ never read; bans matched now, their actions in phase 8; the auto-topic of a web 
 url or AUTOTOPIC changed; X's burst when its pseudo-user appears, once per link; MODE's reply read from the network
 once it has applied the change; the order of the deops of a burst; `R` added to the burst's letters (GNUWorld adds it
 after a key); a future `last_used` not parting a channel; MODE without `u` and `M` (as GNUWorld on a P10 uplink, to
-ask); CLEARMODE's letters sent as they are; MODE's changes sent unfiltered; KICK's take-over protection not yet; the
+ask); CLEARMODE's letters sent as they are; KICK's take-over protection not yet; the
 levels walked by channel id at login.
 
 **User decisions (2026-12-23)** on phase 5's rows: JOIN and PART leave AUTOJOIN alone, as GNUWorld (T7); MODE drops
@@ -651,6 +662,9 @@ parting the channels a restart would not join. SUSPENDME has LOGIN's per-client 
   "privileged".
 - R30 and R38: the IPR alert's `FAILED_LOGINS_RATE` defaults to 900 when 0, as the wrong-password alert's, and the
   `failed IPR check` relay line is sent at most once per `FAILED_LOGINS_RATE` for a user.
+
+**Mode changes (T23, T40; the user's decision of 2026-12-25)** are filtered as GNUWorld's `xServer::Mode` filters
+them (`changeModes`); see [Mode changes](#mode-changes). Its parse is not ported (T40).
 
 **Soft-deleted levels (Q2, S1; the user's decision of 2026-12-25)** are read as GNUWorld reads them: `levels.deleted`
 is not read, so such a row counts. cservice-api removes a channel member by deleting the row (as REMUSER does), and a

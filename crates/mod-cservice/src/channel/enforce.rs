@@ -9,6 +9,7 @@ use rustworld_core::Ctx;
 use rustworld_mesh::{Action, SessionId, Source, State};
 use tracing::Level;
 
+use super::modes::{Filtered, change_modes};
 use super::{LEVEL_OP, net_channel, split_modes};
 use crate::Cservice;
 use crate::cache::records::channel_flags;
@@ -167,7 +168,8 @@ impl Cservice {
     /// registered channel X is in and on. In GNUWorld's order:
     ///
     /// 1. X not opped: the server sets `+R` (T13: without the TS until G2) and ops X, X sets the channel's modes
-    ///    (`channel_mode` with its arguments, unstripped) when there are any, and "Performed reop for channel %s" is
+    ///    (`channel_mode` with its arguments, unstripped, through `changeModes`' filter: [`super::modes`]) when there
+    ///    are any and the filter leaves some, and "Performed reop for channel %s" is
     ///    logged at INFO;
     /// 2. the auto-topic ([`Cservice::do_auto_topic`]);
     /// 3. the members' bans when `BAN_CHECK_ON_BURST` is 1 (inert until phase 8, T3);
@@ -215,7 +217,8 @@ impl Cservice {
     }
 
     /// `doTheRightThing`'s reop of X (`me`) on network channel `channel` (its step 1): the server's `+R` and `+o`,
-    /// X's `channel_mode` when it is set, and "Performed reop for channel %s" logged at INFO. The acts are returned.
+    /// X's `channel_mode` when it is set and `changeModes`' filter leaves some of it ([`super::modes`]), and "Performed
+    /// reop for channel %s" logged at INFO. The acts are returned.
     pub(crate) fn reop(
         ctx: &Ctx,
         net: &State,
@@ -242,8 +245,12 @@ impl Cservice {
                 args: vec![nick],
             },
         ];
-        if !channel_mode.is_empty() {
+        // T23: through `changeModes`' filter (`xServer::Mode`), against the network as the snapshot has it.
+        let filtered = net_channel(net, channel).map(|c| {
             let (modes, args) = split_modes(channel_mode);
+            change_modes(net, c, &modes, &args)
+        });
+        if let (false, Some(Filtered::Send { modes, args })) = (channel_mode.is_empty(), filtered) {
             acts.push(Action::Mode {
                 source: Source::PseudoAct(me),
                 channel: channel.to_owned(),

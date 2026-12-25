@@ -3,8 +3,10 @@
 //!
 //! `MODE <#channel> <modes> [arguments]` needs a sign first. After the channel preamble (100, the empty notice with
 //! the name as typed) the letters are read as GNUWorld reads them ([`parse_modes`]), the change goes as one mode act
-//! from X, and the sender is told the channel's modes as the network has them once it has applied the change (T9),
-//! the bans set, and, when it asked for `o` or `v`, to use OP and the like. OPLOG names the change.
+//! from X once `changeModes`' filter has passed it ([`crate::channel::modes`]: nothing is sent when it leaves
+//! nothing or refuses it, T23), and the sender is told the channel's modes as the network has them once it has
+//! applied the change (T9), the bans set, and, when it asked for `o` or `v`, to use OP and the like. OPLOG names the
+//! change as it was typed.
 //!
 //! `CLEARMODE <#channel>` (400, the empty notice as typed) clears `mstnipklrDcCuMZ` as X, with no check that X is
 //! opped (T12).
@@ -16,6 +18,7 @@ use rustworld_mesh::{Action, ChannelModes, Outcome, Source, State};
 use tracing::Level;
 
 use crate::Cservice;
+use crate::channel::modes::{Filtered, change_modes};
 use crate::channel::net_channel;
 use crate::commands::op::{EmptyName, channel_preamble, notice_channel_ops};
 use crate::dispatch::Request;
@@ -249,12 +252,15 @@ pub async fn mode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
         }
         Parsed::Change(change) => change,
     };
-    if let Some(me) = ctx.my_pseudo() {
+    // T23: through `changeModes`' filter (`xServer::Mode`, MODECommand.cc 299); nothing left, nothing sent.
+    let filtered =
+        net_channel(net, &p.net_name).map(|c| change_modes(net, c, &change.modes, &change.args));
+    if let (Some(me), Some(Filtered::Send { modes, args })) = (ctx.my_pseudo(), filtered) {
         let action = Action::Mode {
             source: Source::PseudoAct(me),
             channel: p.net_name.clone(),
-            modes: change.modes.clone(),
-            args: change.args.clone(),
+            modes,
+            args,
         };
         // The network may refuse a letter or the whole change (a user's input): the reply shows the result.
         if let Outcome::Refused(why) = ctx.submit_wait(action, Some(MODE_TIMEOUT)).await {

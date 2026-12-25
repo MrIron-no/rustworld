@@ -353,6 +353,47 @@ async fn do_the_right_thing_order() {
     assert_eq!(acts(&log).await, []);
 }
 
+/// T23, as GNUWorld: `doTheRightThing`'s stored modes go through `changeModes`' filter (src/server.cc 2037-2096). On a
+/// keyed channel a stored `+k` refuses them all; a stored ban the channel has is dropped; nothing left, no act.
+#[tokio::test]
+async fn do_the_right_thing_filters_the_stored_modes() {
+    let Some((mut m, ctx, log, _net, id, _db)) =
+        started("right_thing_filter", network(false)).await
+    else {
+        return;
+    };
+    let mut keyed = (*network(false)).clone();
+    let banned = StateBuilder::new()
+        .ban("#cs-a", "*!*@bad.example", "x")
+        .build();
+    {
+        let chan = keyed.channels.get_mut("#cs-a").unwrap();
+        chan.modes.key = Some("old".into());
+        chan.bans.clone_from(&banned.channels["#cs-a"].bans);
+    }
+    let reop = [
+        mode(Source::Server, "+R", &[]),
+        mode(Source::Server, "+o", &["X"]),
+    ];
+    for (stored, sent) in [
+        ("+ntk key", None),
+        ("+ntb *!*@BAD.example", Some(("+nt", vec![]))),
+        ("+b *!*@bad.example", None),
+        (
+            "-k+b old *!*@new.example",
+            Some(("-k+b", vec!["old", "*!*@new.example"])),
+        ),
+    ] {
+        m.cache.channel_mut(id).unwrap().record.channel_mode = stored.into();
+        m.do_the_right_thing(&ctx, &keyed, "#cs-a", ASK_NOW);
+        let mut want = reop.to_vec();
+        if let Some((modes, args)) = sent {
+            want.push(mode(Source::PseudoAct(ME), modes, &args));
+        }
+        assert_eq!(acts(&log).await, want, "{stored}");
+    }
+}
+
 /// JOINCommand.cc 87-89 and PARTCommand.cc 83-102: `in_chan`, the join count, the burst join with `+R`, the TS and
 /// op, and the part with its reason.
 #[tokio::test]

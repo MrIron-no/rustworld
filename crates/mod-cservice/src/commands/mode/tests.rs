@@ -407,3 +407,60 @@ async fn mode_adminlog() {
         [(1, "MODE".to_owned(), "#cs-a +t".to_owned())]
     );
 }
+
+/// T23, as GNUWorld: MODE's change goes through `changeModes`' filter (src/server.cc 2037-2096). A ban the channel
+/// has is not sent again and the signs are written once per turn; a change of nothing but such letters sends no act.
+/// The replies, the ban line and OPLOG are MODE's own, as they were typed.
+#[tokio::test]
+async fn the_change_filtered_as_change_modes() {
+    let mut state = network_state(true, true);
+    let banned = rustworld_mesh::testkit::StateBuilder::new()
+        .ban("#cs-a", "*!*@bad.example", "x")
+        .build();
+    state
+        .channels
+        .get_mut(&casefold("#cs-a"))
+        .unwrap()
+        .bans
+        .clone_from(&banned.channels[&casefold("#cs-a")].bans);
+    let net = std::sync::Arc::new(state);
+    let Some((mut m, ctx, log, net, id, _db)) =
+        started_on("mode_filtered", "", net, |_: &Action| Outcome::Confirmed).await
+    else {
+        return;
+    };
+    m.cache.channel_mut(id).unwrap().record.flags = crate::cache::records::channel_flags::F_OPLOG;
+    let (ok, acts) = run(
+        &mut m,
+        &ctx,
+        &log,
+        &net,
+        ALICE,
+        "MODE #cs-a +t+bb *!*@BAD.example *!*@new.example",
+    )
+    .await;
+    assert!(ok);
+    assert_eq!(acts[0], mode_act("+tb", &["*!*@new.example"]));
+    assert_eq!(
+        acts[3],
+        wallchops("alice (alice) set mode: +t+bb *!*@BAD.example *!*@new.example ")
+    );
+    let (ok, acts) = run(
+        &mut m,
+        &ctx,
+        &log,
+        &net,
+        ALICE,
+        "MODE #cs-a +b *!*@bad.example",
+    )
+    .await;
+    assert!(ok);
+    assert_eq!(
+        acts,
+        [
+            notice(ALICE, "Mode for #cs-a is now: + "),
+            notice(ALICE, "Ban-modes set for: *!*@bad.example"),
+            wallchops("alice (alice) set mode: +b *!*@bad.example "),
+        ]
+    );
+}
