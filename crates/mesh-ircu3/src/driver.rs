@@ -247,8 +247,9 @@ impl Driver {
             ));
         }
         let clock = frozen.0.resume_clock();
-        let core = ServiceCore::restore(frozen.0, self.node.clone(), clock.now())
+        let mut core = ServiceCore::restore(frozen.0, self.node.clone(), clock.now())
             .map_err(|e| Ircu3Error::Handover(format!("restoring the ircu3 member: {e}")))?;
+        crate::set_member_version(&mut core);
         let Some(mut adapter) = self.frozen.take() else {
             return Err(Ircu3Error::Handover(
                 "the ircu3 member is not frozen".into(),
@@ -291,6 +292,15 @@ mod tests {
         ) -> BoxFuture<std::io::Result<BoxStream>> {
             Box::pin(async { Err(std::io::Error::other("no links in this test")) })
         }
+    }
+
+    /// The member reports RustWorld's version to the network, not the ircu3 library's.
+    #[test]
+    fn the_member_reports_rustworld_s_version() {
+        let mut core = ServiceCore::new(node(), Incarnation(1), Clock::new().now());
+        crate::set_member_version(&mut core);
+        assert_eq!(core.version(), crate::MEMBER_VERSION);
+        assert!(crate::MEMBER_VERSION.starts_with("rustworld-"));
     }
 
     fn node() -> NodeConfig {

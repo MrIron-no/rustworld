@@ -7,7 +7,7 @@ The `Ircu3Mesh` adapter (`crates/mesh-ircu3`) is the only RustWorld code that to
 RustWorld sees only `Action`, `MeshUpdate` and `MeshCommand`. RustWorld does not modify ircu3.
 
 - **Version.** The ircu3 crates are pinned by git commit in the workspace `Cargo.toml`. This document describes the
-  API at that pin, ircu3 commit `c9a9f0f5`, which speaks mesh protocol 1. ircu3 items are named by type or function (`ServiceCore::reply_check`)
+  API at that pin, ircu3 commit `16b9b068`, which speaks mesh protocols 1 to 3. ircu3 items are named by type or function (`ServiceCore::reply_check`)
   rather than by file and line, because line numbers move.
 - **Two event types.** `ircu3_service::Event` is the **service** event: `Ready`, `StateChanged`, `Message`,
   `Directed` and so on. RustWorld's own `Event` (re-exported in `types.rs`) is the **log** event `ircu3_core::event::Event`, which
@@ -176,7 +176,7 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `Quit` | `quit(now, session, reason)` | none | `RequestId` |
 | `Message` from a pseudo-user to a user | `send(now, s, MsgTarget::User(u), kind, text)` | none | at once |
 | `Message` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), ..)` | none (ordinary `+n` and `+m` rules) | at once |
-| `Message` of `MsgKind::Wallchops` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), MsgKind::Wallchops, text)`. Every server delivers `:<pseudo-user> NOTICE @<chan> :@ <text>` to its own channel operators that are not `+d` (`irc/src/server/delivery.rs`). At pin `5f40bb69` ircu3 asks neither membership nor op of the sender (`irc/src/server/service.rs` `ServiceInput::Send` checks ownership, scope and `msg_shape_ok` only) | none (`msg_shape_ok`: a `Channel` target only, `node/src/io.rs`) | at once |
+| `Message` of `MsgKind::Wallchops` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), MsgKind::Wallchops, text)`. Every server delivers `:<pseudo-user> NOTICE @<chan> :@ <text>` to its own channel operators that are not `+d` (`irc/src/server/delivery.rs`). At pin `16b9b068` (as at `5f40bb69`) ircu3 asks neither membership nor op of the sender (`irc/src/server/service.rs` `ServiceInput::Send` checks ownership, scope and `msg_shape_ok` only) | none (`msg_shape_ok`: a `Channel` target only, `node/src/io.rs`) | at once |
 | `Message` from a pseudo-user, broadcast notice | `send(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
 | `Message` from the server to a user | `send_as_server(.., MsgTarget::User(u), ..)` | `server.notice` | at once |
 | `Message` from the server, broadcast | `send_as_server(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
@@ -507,6 +507,12 @@ What moved in the service API and the replicated state between the two pins, and
 |---|---|
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
+
+## Changes from ircu3 `5f40bb69` to `16b9b068`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| Mesh protocols 2 and 3: protocol 2 carries each server's version in its topology report (`/summary`, `ircu3-admin`), protocol 3 gives a joining node each origin's message position (which removes the delay before a new member's first message). The build speaks 1 to 3, so it links to a protocol 1 network as it is; it is the last build that speaks 1. `ServiceCore::set_version`/`version` and `ircu3_service::VERSION`: a member reports the ircu3 library's version unless it sets its own. Link status gains `synced_ms`, `peer_synced_ms` and `version`. Server notices for each stage of a mesh link. A member kicked in a net-change flush gets no message before the KICK. No rules or encoding change | The member reports `rustworld-<version>` (`MEMBER_VERSION`), set after `ServiceCore::with_peers` and after each `ServiceCore::restore` (a hot upgrade, a resume) | crates/mesh-ircu3/src/lib.rs `set_member_version`; driver.rs `resume` |
 
 ## Changes from ircu3 `c9a9f0f5` to `5f40bb69`
 

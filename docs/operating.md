@@ -87,12 +87,12 @@ its hubs; nobody dials it. What it may do is exactly its grant in the **signed n
 described in ircu3's `docs/operating.md`, section "Service members" (in the ircu3 repository), and how RustWorld maps
 onto the `ircu3-service` API is in [ircu3-interface-contract.md](ircu3-interface-contract.md).
 
-**Protocol version.** This build is pinned to ircu3 `c9a9f0f5`, which speaks mesh protocol 1 only: ircu3 renumbered
-its protocol there (today's links with echoes and link reports, plus in-band renegotiation after a hot upgrade, so
-later versions need no reconnect). It cannot link to builds speaking the older protocols 3, 4 or 5: a hub of such a
-network closes the link after the preamble and RustWorld never becomes ready. Move RustWorld and the network to
-protocol 1 together (a cold restart of the network). The rules version (1) and the replicated encodings are those of
-the builds before it.
+**Protocol version.** This build is pinned to ircu3 `16b9b068`, which speaks mesh protocols 1 to 3 (ircu3 renumbered
+its protocol at `c9a9f0f5`; 1 is links with echoes and link reports plus in-band renegotiation after a hot upgrade).
+It links to a network of protocol 1 builds as it is, and to newer networks of protocols 2 and 3. It is the last ircu3
+build that speaks 1: a later pin cannot link to a protocol 1 network, so move the network first. It cannot link to
+builds of the old numbering (3, 4 or 5 before `c9a9f0f5`): a hub of such a network closes the link after the preamble
+and RustWorld never becomes ready. The rules version (1) and the replicated encodings are unchanged.
 
 What the network operator must add to the signed network config:
 

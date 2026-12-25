@@ -274,6 +274,16 @@ pub struct Prepared {
     capacity: usize,
 }
 
+/// The version the services member reports to the network (its `351` reply, `/summary`, `ircu3-admin`).
+pub(crate) const MEMBER_VERSION: &str = concat!("rustworld-", env!("CARGO_PKG_VERSION"));
+
+/// Sets [`MEMBER_VERSION`] on a new or restored core, so the network shows RustWorld's version, not ircu3's.
+pub(crate) fn set_member_version(core: &mut ServiceCore) {
+    if let Err(e) = core.set_version(MEMBER_VERSION) {
+        tracing::warn!("the ircu3 member keeps its version: {e}");
+    }
+}
+
 impl Prepared {
     /// Starts a fresh member (a new incarnation). Must be called within a tokio runtime.
     pub fn start(self) -> (MeshHandle, Ircu3Status) {
@@ -287,6 +297,7 @@ impl Prepared {
         );
         // The core follows the live state (`Event::StateChanged`); the final history is only a diagnostic.
         core.set_live_events(true);
+        set_member_version(&mut core);
         self.spawn(core, clock, false)
     }
 
@@ -295,8 +306,9 @@ impl Prepared {
     /// network) is refused.
     pub fn restore(self, frozen: FrozenMember) -> Result<Restored, Ircu3Error> {
         let clock = frozen.0.resume_clock();
-        let core = ServiceCore::restore(frozen.0, self.node.clone(), clock.now())
+        let mut core = ServiceCore::restore(frozen.0, self.node.clone(), clock.now())
             .map_err(|e| Ircu3Error::Handover(format!("restoring the ircu3 member: {e}")))?;
+        set_member_version(&mut core);
         Ok(Restored {
             prepared: self,
             core,
