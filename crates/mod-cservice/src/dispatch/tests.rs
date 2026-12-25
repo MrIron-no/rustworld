@@ -396,3 +396,18 @@ async fn a_sender_missing_from_the_state_has_no_ip_points() {
     assert_eq!(m.flood().client(rustworld_mesh::SessionId(77)).points, 3);
     assert_eq!(m.flood().ip_points(""), 0);
 }
+
+/// `logPrivAdminMessage` without `priv_relay_channel` on the network (cservice.cc 3197-3201) sends nothing and warns,
+/// "privileged" spelt right where GNUWorld writes "prileved" (R28, the user's decision of 2026-12-23).
+#[tokio::test]
+async fn the_privileged_relay_warning_is_spelt_right() {
+    let (m, ctx, log, net) = module("priv_relay_channel = \"#nowhere\"");
+    let _ = logged();
+    m.log_priv_admin_message(&ctx, &net, "hello");
+    assert_eq!(sent(&log).await, []);
+    let warned: Vec<String> = logged().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(
+        warned,
+        ["Unable to locate privileged relay channel #nowhere on network!"]
+    );
+}

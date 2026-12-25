@@ -523,8 +523,8 @@ fn secrets_stay_out_of_debug_output() {
 }
 
 /// R36 (user decision 2026-12-24): a wrong password to SUSPENDME counts as a failed login of the user, and LOGIN's
-/// alert (cservice.cc 7266-7307) follows that count: with 50 failures counted, the first wrong password makes 51
-/// without an alert (the count is compared before the failure), the second alerts. The text stays
+/// alert (cservice.cc 7266-7307) follows that count: with 49 failures counted, the first wrong password makes 50
+/// without an alert, the second, taking the count above `FAILED_LOGINS` (R26), alerts with 51. The text stays
 /// `Self-suspension failed.`; a refusal for another reason counts nothing.
 #[tokio::test]
 async fn suspendme_counts_wrong_passwords() {
@@ -550,10 +550,10 @@ async fn suspendme_counts_wrong_passwords() {
         "one session: not counted"
     );
     assert!(m.cache.bind(BOB, alice, 1));
-    m.cache.user_mut(alice).unwrap().rt.failed_logins = 50;
+    m.cache.user_mut(alice).unwrap().rt.failed_logins = 49;
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong one").await;
     assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
-    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 51);
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 50);
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong two").await;
     let stored = m.cache().user(alice).unwrap().record.password.clone();
     let checksum = crate::auth::crypto::failed_login_checksum(&stored, "wrong two");
@@ -569,7 +569,7 @@ async fn suspendme_counts_wrong_passwords() {
             Sent::ToUser(ALICE, SUSPENDME_FAILED.into()),
         ]
     );
-    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 52);
+    assert_eq!(m.cache().user(alice).unwrap().rt.failed_logins, 51);
     assert_eq!(
         m.flood().auth(ALICE).failed_logins,
         2,

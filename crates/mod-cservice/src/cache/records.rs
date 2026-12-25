@@ -157,6 +157,8 @@ pub struct UserRuntime {
     pub failed_logins: u32,
     /// When the count started (`failed_login_ts`).
     pub failed_login_ts: i64,
+    /// Local time of the last `failed IPR check` relay line, 0 when none (R38; GNUWorld has no such limit).
+    pub ipr_relay_ts: i64,
     /// When the record was last used (`last_used`).
     pub last_used: i64,
     /// The network sessions bound to the user, oldest binding first (`networkClientList`, a `std::vector` that

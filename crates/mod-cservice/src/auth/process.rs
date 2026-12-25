@@ -3,9 +3,10 @@
 //!
 //! Failure texts are in English (`getResponse(NULL, …)`, language 1) whatever the user's language. The counters of
 //! the client and of the user go up for every failure but `TooEarly`, `Error` and the default case (7239-7402). The
-//! alert to `priv_relay_channel` fires when a user's count is above `FAILED_LOGINS` (counted before this failure, so
-//! on the 52nd with the shipped 50) and the last alert is older than `FAILED_LOGINS_RATE` seconds (900 when 0, for a
-//! wrong password only).
+//! alert to `priv_relay_channel` fires when a failure takes a user's count above `FAILED_LOGINS` (so on the 51st with
+//! the shipped 50, R26; GNUWorld's on the 52nd) and the last alert is older than `FAILED_LOGINS_RATE` seconds (900
+//! when 0, for the IPR alert too: R30). The IPR relay line to `relay_channel` is sent at most once per
+//! `FAILED_LOGINS_RATE` for a user (R38; GNUWorld's once per attempt).
 
 use rustworld_core::Ctx;
 use rustworld_mesh::State;
@@ -123,19 +124,22 @@ impl Cservice {
             now_db,
         );
         let max_failed = unsigned(self.texts().variable_int("FAILED_LOGINS"));
-        let rate = i64::from(unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")));
+        let rate = self.failed_logins_rate();
         match (auth.result, &user) {
             (AuthResult::InvalidPass, Some(user)) => {
                 self.wrong_password_alert(ctx, net, user, &req.password, &client_mask, now);
             }
             (AuthResult::FailedIpr, Some(user)) => {
-                self.log_admin_message(
-                    ctx,
-                    net,
-                    &format!("{client_mask} ({}) failed IPR check.", req.username),
-                );
-                if self.alert_due(user.id, max_failed, rate, now) {
-                    let failed = self.cache.user(user.id).map_or(0, |u| u.rt.failed_logins);
+                // R38 (the user's decision of 2026-12-23): the relay line at most once per `FAILED_LOGINS_RATE` for
+                // the user, where GNUWorld sends one per failed attempt.
+                if self.ipr_relay_due(user.id, rate, now) {
+                    self.log_admin_message(
+                        ctx,
+                        net,
+                        &format!("{client_mask} ({}) failed IPR check.", req.username),
+                    );
+                }
+                if let Some(failed) = self.alert_due(user.id, max_failed, rate, now) {
                     self.log_priv_admin_message(
                         ctx,
                         net,
@@ -185,9 +189,10 @@ impl Cservice {
         Processed::Failed(text)
     }
 
-    /// The failed-login alert of a wrong password (cservice.cc 7266-7307): to `priv_relay_channel` when user `user`'s
-    /// count (before this failure) is above `FAILED_LOGINS` and the last alert is older than `FAILED_LOGINS_RATE`
-    /// seconds (900 when 0), with the check digit of `typed`; `client_mask` is the client's real mask.
+    /// The failed-login alert of a wrong password (cservice.cc 7266-7307): to `priv_relay_channel` when this failure
+    /// takes user `user`'s count above `FAILED_LOGINS` (R26) and the last alert is older than `FAILED_LOGINS_RATE`
+    /// seconds (900 when 0), with the count including this failure and the check digit of `typed`; `client_mask` is
+    /// the client's real mask.
     pub(crate) fn wrong_password_alert(
         &mut self,
         ctx: &Ctx,
@@ -198,12 +203,8 @@ impl Cservice {
         now: i64,
     ) {
         let max_failed = unsigned(self.texts().variable_int("FAILED_LOGINS"));
-        let mut rate = i64::from(unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")));
-        if rate == 0 {
-            rate = 900;
-        }
-        if self.alert_due(user.id, max_failed, rate, now) {
-            let failed = self.cache.user(user.id).map_or(0, |u| u.rt.failed_logins);
+        let rate = self.failed_logins_rate();
+        if let Some(failed) = self.alert_due(user.id, max_failed, rate, now) {
             let checksum = failed_login_checksum(&user.password, typed);
             self.log_priv_admin_message(
                 ctx,
@@ -216,15 +217,40 @@ impl Cservice {
         }
     }
 
-    /// Whether the failed-login alert of user `user_id` is due (cservice.cc 7274-7276, 7335-7336): its count is above
-    /// `max` (when `max` > 0) and its last alert older than `rate` seconds before local time `now`; when it is, the
-    /// alert's time is set to `now`.
-    fn alert_due(&mut self, user_id: i32, max: u32, rate: i64, now: i64) -> bool {
+    /// `FAILED_LOGINS_RATE`, 900 when 0 (cservice.cc 7269-7270): the wrong-password alert's default, which GNUWorld's
+    /// IPR alert lacks (7335-7336); R30 (the user's decision of 2026-12-23) gives it to both alerts and to the IPR
+    /// relay line (R38).
+    fn failed_logins_rate(&self) -> i64 {
+        match unsigned(self.texts().variable_int("FAILED_LOGINS_RATE")) {
+            0 => 900,
+            rate => i64::from(rate),
+        }
+    }
+
+    /// Whether the failed-login alert of user `user_id` is due (cservice.cc 7274-7276, 7335-7336): the failure being
+    /// counted takes its count above `max` (when `max` > 0; R26, the user's decision of 2026-12-23: GNUWorld compares
+    /// the count before it, so it fires one failure later) and its last alert is older than `rate` seconds before
+    /// local time `now`. When it is, the alert's time is set to `now` and the count including this failure is
+    /// returned.
+    fn alert_due(&mut self, user_id: i32, max: u32, rate: i64, now: i64) -> Option<u32> {
+        let u = self.cache.user_mut(user_id)?;
+        let failed = u.rt.failed_logins.wrapping_add(1);
+        if max > 0 && failed > max && u.rt.failed_login_ts < now - rate {
+            u.rt.failed_login_ts = now;
+            return Some(failed);
+        }
+        None
+    }
+
+    /// Whether the IPR relay line of user `user_id` is due (R38, the user's decision of 2026-12-23): the alert's rate
+    /// rule (cservice.cc 7276) on a time of its own, the last line older than `rate` seconds before local time `now`.
+    /// When it is, the line's time is set to `now`.
+    fn ipr_relay_due(&mut self, user_id: i32, rate: i64, now: i64) -> bool {
         let Some(u) = self.cache.user_mut(user_id) else {
             return false;
         };
-        if max > 0 && u.rt.failed_logins > max && u.rt.failed_login_ts < now - rate {
-            u.rt.failed_login_ts = now;
+        if u.rt.ipr_relay_ts < now - rate {
+            u.rt.ipr_relay_ts = now;
             return true;
         }
         false

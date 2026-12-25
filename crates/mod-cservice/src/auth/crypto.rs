@@ -6,7 +6,8 @@
 //!   path is not GNUWorld's and is not read here. A stored value shorter than 9 bytes never matches.
 //! - SCRAM records (`make_scram_sha256_record`, cservice_crypt.cc 223-268): `SCRAM-SHA-256$<iterations>:<b64
 //!   salt>$<b64 StoredKey>:<b64 ServerKey>`, PBKDF2-HMAC-SHA256 over the password's raw bytes (no SASLprep), 4096
-//!   iterations and a 16-byte salt (cservice_config.h 125, 131); parsed as `parse_scram_sha256_record` (138-221).
+//!   iterations and a 16-byte salt (cservice_config.h 125, 131); parsed as `parse_scram_sha256_record` (138-221),
+//!   and checked against a password at login to refresh a stale record (R25).
 //! - TOTP (`oath_totp_validate(key, len, time(NULL), 30, 0, 1, token)`, cservice.cc 7161-7174): RFC 6238 with
 //!   HMAC-SHA1, a 30-second step, one step either side, as many digits as the token has (liboath accepts 6 to 8).
 //!   No replay protection, as GNUWorld.
@@ -216,6 +217,23 @@ pub fn make_scram_record(plain: &str) -> Result<String, RandomError> {
         plain,
         &random_bytes(SCRAM_SALT_LEN)?,
     ))
+}
+
+/// Whether SCRAM record `rec` is the record of `plain` (R25): it parses ([`parse_scram_record`]) and its `StoredKey`
+/// and `ServerKey` are those of `plain` with the record's own salt and iterations, compared in constant time. An
+/// empty or malformed record matches nothing.
+pub fn scram_record_matches(rec: &str, plain: &str) -> bool {
+    let Ok(parsed) = parse_scram_record(rec) else {
+        return false;
+    };
+    let iterations = u32::try_from(parsed.iterations).unwrap_or(1);
+    let salted = pbkdf2_sha256(plain.as_bytes(), &parsed.salt, iterations);
+    let client_key = hmac_sha256(&salted, &[b"Client Key"]);
+    let stored_key: [u8; 32] = Sha256::digest(client_key).into();
+    let server_key = hmac_sha256(&salted, &[b"Server Key"]);
+    let stored_ok: bool = parsed.stored_key.as_slice().ct_eq(&stored_key).into();
+    let server_ok: bool = parsed.server_key.as_slice().ct_eq(&server_key).into();
+    stored_ok & server_ok
 }
 
 /// `b64decode` (cservice_crypt.cc 45-87, without the printable check): a length that is a multiple of 4 and only

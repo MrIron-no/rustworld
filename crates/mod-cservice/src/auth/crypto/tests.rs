@@ -122,6 +122,23 @@ fn scram_records_round_trip() {
     }
 }
 
+/// R25 (the user's decision of 2026-12-23): a record matches the password it was made from, with its own salt and
+/// iterations; another password, a malformed record or none does not.
+#[test]
+fn scram_records_match_their_password() {
+    let rec = make_scram_record("pencil").unwrap();
+    assert!(scram_record_matches(&rec, "pencil"));
+    assert!(!scram_record_matches(&rec, "pencil2"));
+    assert!(!scram_record_matches("", "pencil"));
+    assert!(!scram_record_matches("SCRAM-SHA-256$4096:AAAA", "pencil"));
+    let salt: Vec<u8> = (0u8..16).collect();
+    let fewer = scram_record_with_salt("pencil", &salt).replacen("$4096:", "$4095:", 1);
+    assert!(
+        !scram_record_matches(&fewer, "pencil"),
+        "the iterations count"
+    );
+}
+
 /// RFC 6238 appendix B (SHA-1, key `12345678901234567890`, base32 `GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ`), 8 digits; the
 /// 6-digit values are the same codes modulo 10^6 (Python's `hmac` gives each).
 #[test]

@@ -270,8 +270,10 @@ impl Cservice {
             ipr_ts = check.ipr_ts;
         }
         // 9 (7127-7137): the password, the words before the token, was checked above.
-        // 9b (7138-7158): the SCRAM record, made when there is none.
-        if by_password && user.scram_record.is_empty() {
+        // 9b (7138-7158): the SCRAM record, made when there is none; R25 (the user's decision of 2026-12-23): also
+        // when it is not the password's (a password changed on the web), where GNUWorld keeps a stale record.
+        if by_password && !crate::auth::crypto::scram_record_matches(&user.scram_record, &password)
+        {
             self.write_scram_record(ctx, net, req, &user, &password)
                 .await;
         }
@@ -299,7 +301,7 @@ impl Cservice {
         }
     }
 
-    /// Step 9b (cservice.cc 7138-7158): the SCRAM record of `password` written for `user`, `last_updated_by` the
+    /// Step 9b (cservice.cc 7138-7158; R25): the SCRAM record of `password` written for `user`, `last_updated_by` the
     /// client's `nick!ident@host` (as `commit(theClient)`, sqlUser.cc 142-147) or `ident@ip`; the cache reloaded. A
     /// failure is logged and the login goes on, as GNUWorld's.
     async fn write_scram_record(

@@ -7,6 +7,8 @@ use super::*;
 use crate::auth::crypto::{failed_login_checksum, password_with_salt};
 use crate::testkit::{ALICE, BOB, Sent, logged, module_started, notices_to, sent, user_id};
 
+mod counters;
+
 /// The local and database time of the tests: long after the login delay.
 pub(crate) const NOW: i64 = 1_700_000_000;
 
@@ -214,32 +216,31 @@ async fn the_client_limit_stops_after_twenty_failures() {
     );
 }
 
-/// The alert (7274-7307): `FAILED_LOGINS` 50 is passed when the user's count before this failure is above it, so the
-/// 52nd wrong password alerts `priv_relay_channel` with the count (51) and the check digit; the next ones do not
-/// while the last alert is not older than `FAILED_LOGINS_RATE` (900 s: 900 s after it still not, 901 s after it does).
+/// The alert (7274-7307), R26 (the user's decision of 2026-12-23): with `FAILED_LOGINS` 50, the 51st wrong password,
+/// the first that takes the user's count above it, alerts `priv_relay_channel` with that count (51) and the check
+/// digit (GNUWorld: the 52nd, with the count before it); the next ones do not while the last alert is not older than
+/// `FAILED_LOGINS_RATE` (900 s: 900 s after it still not, 901 s after it does).
 #[tokio::test]
-async fn the_alert_fires_on_the_fifty_second_failure() {
+async fn the_alert_fires_on_the_fifty_first_failure() {
     let Some((mut m, ctx, log, net, _db)) = module_started("auth_alert", "", &passwords("")).await
     else {
         return;
     };
     let alice = user_id(&m, "alice");
-    m.cache.user_mut(alice).unwrap().rt.failed_logins = 50;
+    m.cache.user_mut(alice).unwrap().rt.failed_logins = 49;
     let req = request(&net, BOB, "alice", "wrong guess");
     let auth = Authenticated {
         result: AuthResult::InvalidPass,
         user_id: Some(alice),
     };
+    let failed = Sent::ToUser(
+        BOB,
+        "AUTHENTICATION FAILED as alice (Invalid Password)".into(),
+    );
     m.process_authentication(&ctx, &net, &req, auth, NOW, NOW)
         .await;
-    assert_eq!(
-        sent(&log).await,
-        [Sent::ToUser(
-            BOB,
-            "AUTHENTICATION FAILED as alice (Invalid Password)".into()
-        )]
-    );
-    m.process_authentication(&ctx, &net, &req, auth, NOW + 1, NOW + 1)
+    assert_eq!(sent(&log).await, std::slice::from_ref(&failed), "the 50th");
+    m.process_authentication(&ctx, &net, &req, auth, NOW, NOW)
         .await;
     let stored = m.cache().user(alice).unwrap().record.password.clone();
     let checksum = failed_login_checksum(&stored, "wrong guess");
@@ -248,18 +249,12 @@ async fn the_alert_fires_on_the_fifty_second_failure() {
     );
     assert_eq!(
         sent(&log).await,
-        [
-            Sent::ToChannel("#coder-com".into(), alert),
-            Sent::ToUser(
-                BOB,
-                "AUTHENTICATION FAILED as alice (Invalid Password)".into()
-            ),
-        ]
+        [Sent::ToChannel("#coder-com".into(), alert), failed.clone()]
     );
-    m.process_authentication(&ctx, &net, &req, auth, NOW + 901, NOW + 901)
+    m.process_authentication(&ctx, &net, &req, auth, NOW + 900, NOW + 900)
         .await;
-    assert_eq!(sent(&log).await.len(), 1);
-    m.process_authentication(&ctx, &net, &req, auth, NOW + 902, NOW + 902)
+    assert_eq!(sent(&log).await, [failed]);
+    m.process_authentication(&ctx, &net, &req, auth, NOW + 901, NOW + 901)
         .await;
     assert_eq!(sent(&log).await.len(), 2);
 }
@@ -355,6 +350,54 @@ async fn totp_tokens() {
             .await
             .0,
         AuthResult::Succeeded
+    );
+}
+
+/// R25 (the user's decision of 2026-12-23): a right password refreshes a SCRAM record that is not its own (made
+/// before a password change on the web), where GNUWorld writes one only when there is none (7141-7158); a record that
+/// matches is left as it is.
+#[tokio::test]
+async fn a_stale_scram_record_is_refreshed() {
+    let old = crate::auth::crypto::scram_record_with_salt("oldpass", &[7; 16]);
+    let setup = passwords(&format!(
+        "UPDATE users SET scram_record = '{old}', last_updated_by = 'web' WHERE user_name = 'alice';"
+    ));
+    let Some((mut m, ctx, _log, net, db)) = module_started("auth_r25", "", &setup).await else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    let row = async || -> (String, String) {
+        sqlx::query_as("SELECT scram_record, last_updated_by FROM users WHERE id = $1")
+            .bind(alice)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    let req = request(&net, ALICE, "alice", "alicepass");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::Succeeded
+    );
+    let (scram, by) = row().await;
+    assert!(crate::auth::crypto::scram_record_matches(
+        &scram,
+        "alicepass"
+    ));
+    assert_eq!(by, "alice!~al@host.example");
+    assert_eq!(m.cache().user(alice).unwrap().record.scram_record, scram);
+    m.cache.unbind(ALICE);
+    sqlx::raw_sql("UPDATE users SET last_updated_by = 'web' WHERE user_name = 'alice'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::Succeeded
+    );
+    assert_eq!(
+        row().await,
+        (scram, "web".to_owned()),
+        "a matching record is kept"
     );
 }
 

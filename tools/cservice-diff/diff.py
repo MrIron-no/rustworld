@@ -1098,14 +1098,44 @@ def login_scenarios():
         strip = lambda ls: [re.sub(r", \d+\)$", ")", l) for l in ls]
         return "J10" if strip(g) == strip(r) else None
     D11 = {"all": lambda kind, g, r: "D11"}  # GNUWorld's NEWPASS body is off (USE_NEWPASS undefined); X2's is the full one
+
+    def r28(kind, g, r):
+        """R28 (the user's decision of 2026-12-23): X2's privileged login line has no stray `)` (cservice.cc 8512)."""
+        if kind != "relay":
+            return None
+        return "R28" if [re.sub(r"(at level \d+)\)$", r"\1", l) for l in g] == r else None
+
+    def r26(kind, g, r):
+        """R26 (the user's decision of 2026-12-23): X2's alert fires on the failure that takes the count above
+        FAILED_LOGINS (the 3rd with 2), X's one failure later (cservice.cc 7275-7276): the same lines with the same
+        counts, but from another attempt's client and password, so its mask and check digit differ."""
+        if kind != "relay":
+            return None
+        strip = lambda ls: [re.sub(r"\(last attempt by [^)]*\)\.$", "(last attempt by <client>).", l) for l in ls]
+        return "R26" if strip(g) == strip(r) else None
+
+    def r38(kind, g, r):
+        """R38 (the user's decision of 2026-12-23): X2 relays a user's `failed IPR check` once per FAILED_LOGINS_RATE,
+        X once per attempt (cservice.cc 7333): X's lines with the repeats of a user's IPR line dropped."""
+        if kind != "relay":
+            return None
+        seen, kept = set(), []
+        for l in g:
+            m = re.search(r"\((\S+)\) failed IPR check\.$", l)
+            if m and m.group(1).lower() in seen:
+                continue
+            if m:
+                seen.add(m.group(1).lower())
+            kept.append(l)
+        return "R38" if kept != g and kept == r else None
     A = S.append
     # --- success at each admin level; the greeting for level 0 and the relay lines for admins
     A(Scn("success-level-0", ["lg_u0"], [L("c1", "lg_u0", mesh=True)]))
     A(Scn("success-level-1", ["lg_a1"], [L("c1", "lg_a1", mesh=True)]))
     A(Scn("success-level-899", ["lg_a899"], [L("c1", "lg_a899", mesh=True)]))
-    A(Scn("success-level-900", ["lg_a900"], [L("c1", "lg_a900", mesh=True)]))
-    A(Scn("success-level-950", ["lg_a950"], [L("c1", "lg_a950", mesh=True)]))
-    A(Scn("success-level-1000-Admin", ["Admin"], [L("c1", "Admin", "temPass2020@", mesh=True)]))
+    A(Scn("success-level-900 (R28)", ["lg_a900"], [L("c1", "lg_a900", mesh=True)], expect={"all": r28}))
+    A(Scn("success-level-950 (R28)", ["lg_a950"], [L("c1", "lg_a950", mesh=True)], expect={"all": r28}))
+    A(Scn("success-level-1000-Admin (R28)", ["Admin"], [L("c1", "Admin", "temPass2020@", mesh=True)], expect={"all": r28}))
     A(Scn("success-user-name-case", ["lg_cs"], [L("c1", "LG_CS", P("lg_cs"), mesh=True)]))
     A(Scn("success-password-with-spaces", ["lg_sp"], [L("c1", "lg_sp", mesh=True)]))
     A(Scn("success-password-with-quote", ["lg_q"], [L("c1", "lg_q", mesh=True)]))
@@ -1123,15 +1153,17 @@ def login_scenarios():
     A(Scn("suspended-user-wrong-password (R37)", ["lg_susp"], [L("c1", "lg_susp", "wrong")],
           expect={"all": lambda kind, g, r: "R37"}))
     A(Scn("certonly", ["lg_cert"], [L("c1", "lg_cert", mesh=True)]))
-    # --- the alert after FAILED_LOGINS (2 in both copies): the 4th failure alerts, the 5th is rate limited, then the
-    # success tells the count and resets it, so the next failures start again
-    A(Scn("failed-logins-alert", ["lg_fail"],
+    # --- the alert after FAILED_LOGINS (2 in both copies): X's 4th failure alerts and X2's 3rd (R26), the next one
+    # is rate limited, then the success tells the count and resets it, so the next failures start again
+    A(Scn("failed-logins-alert (R26)", ["lg_fail"],
           [L("f1", "lg_fail", "bad1"), L("f2", "lg_fail", "bad2"), L("f3", "lg_fail", "bad3"),
-           L("f4", "lg_fail", "bad4 with words"), L("f5", "lg_fail", "bad5"), L("ok", "lg_fail", mesh=True)]))
-    A(Scn("failed-logins-reset-then-alert-again", ["lg_fail2"],
+           L("f4", "lg_fail", "bad4 with words"), L("f5", "lg_fail", "bad5"), L("ok", "lg_fail", mesh=True)],
+          expect={"all": r26}))
+    A(Scn("failed-logins-reset-then-alert-again (R26)", ["lg_fail2"],
           [L("f1", "lg_fail2", "b1"), L("f2", "lg_fail2", "b2"), L("f3", "lg_fail2", "b3"), L("f4", "lg_fail2", "b4"),
            L("ok", "lg_fail2"),
-           L("g1", "lg_fail2", "b5"), L("g2", "lg_fail2", "b6"), L("g3", "lg_fail2", "b7"), L("g4", "lg_fail2", "b8")]))
+           L("g1", "lg_fail2", "b5"), L("g2", "lg_fail2", "b6"), L("g3", "lg_fail2", "b7"), L("g4", "lg_fail2", "b8")],
+          expect={"all": r26}))
     A(Scn("client-over-max-failed-logins", ["lg_cap"],
           [L("c1", "lg_cap", "w1"), L("c1", "lg_cap", "w2"), L("c1", "lg_cap", wait=31), L("c1", "lg_cap", "w3", wait=1)]))
     # --- =nick, and LOGIN while logged in
@@ -1159,7 +1191,9 @@ def login_scenarios():
     A(Scn("totp-req-ipr-denied", ["lg_totpreqd"], [L("c1", "lg_totpreqd", mesh=True)]))
     # --- IPR
     A(Scn("ipr-allow-admin-level-1", ["lg_a1"], [L("c1", "lg_a1", mesh=True)]))
-    A(Scn("ipr-deny-admin", ["lg_ipdeny"], [L("c1", "lg_ipdeny", mesh=True), L("c2", "lg_ipdeny")]))
+    # R38: X relays both failed IPR checks, X2 the first (the second is within FAILED_LOGINS_RATE)
+    A(Scn("ipr-deny-admin (R38)", ["lg_ipdeny"], [L("c1", "lg_ipdeny", mesh=True), L("c2", "lg_ipdeny")],
+          expect={"all": r38}))
     A(Scn("ipr-admin-without-rows", ["lg_ipnone"], [L("c1", "lg_ipnone", mesh=True)]))
     # R22 (user decision 2026-12-24): an admin whose rows have all expired is refused (IPR) by X2, let in by X
     A(Scn("ipr-only-expired-rows (R22)", ["lg_ipexp"], [L("c1", "lg_ipexp", mesh=True)],
@@ -1404,10 +1438,12 @@ class LoginStage:
     @staticmethod
     def expected_channel(text):
         """Which of X2's two channels GNUWorld's source sends a line to: logPrivAdminMessage for the failed-login
-        alerts and the login of a level 900 or higher admin (cservice.cc 7226-7234, 7274-7279, 8505-8514)."""
-        if re.search(r"\d+ failed logins for ", text) or re.search(r"has authenticated .*at level \d+\)$", text):
+        alerts and the login of a level 900 or higher admin (cservice.cc 7226-7234, 7274-7279, 8505-8514). X2's admin
+        line has no stray `)` (R28), so the level decides."""
+        if re.search(r"\d+ failed logins for ", text):
             return "priv"
-        return "relay"
+        m = re.search(r"has authenticated .*at level (\d+)\)?$", text)
+        return "priv" if m and int(m.group(1)) >= 900 else "relay"
 
     def relay_lines(self, obs, mark, side):
         """The relay lines of one side after `mark`: (channel kind, kind of message, text); X's own housekeeping

@@ -39,6 +39,7 @@ fn the_manifest_declares_the_pseudo_user() {
             Scope::ChannelRegister,
             Scope::ChannelBurst,
             Scope::ChannelBurstTs,
+            Scope::UserOpmode,
         ]
         .into_iter()
         .collect()

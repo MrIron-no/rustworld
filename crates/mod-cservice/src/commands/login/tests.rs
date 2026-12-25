@@ -192,7 +192,8 @@ async fn a_second_session_warns_the_first() {
 }
 
 /// The admin relay lines (8503-8526): level 1 and 899 to `relay_channel` (`logAdminMessage`), 900 to
-/// `priv_relay_channel` with GNUWorld's stray `)`, "with TOTP " for a TOTP user; no greeting for an admin.
+/// `priv_relay_channel` without GNUWorld's stray `)` (R28, the user's decision of 2026-12-23), "with TOTP " for a TOTP
+/// user; no greeting for an admin.
 #[tokio::test]
 async fn admins_are_relayed_by_level() {
     let setup = passwords(
@@ -212,7 +213,7 @@ async fn admins_are_relayed_by_level() {
         (
             900,
             0x400,
-            "[X] alice (Admin) has authenticated with TOTP at level 900)",
+            "[X] alice (Admin) has authenticated with TOTP at level 900",
         ),
     ] {
         m.cache.level_mut(admin, star).unwrap().record.access = access;
@@ -551,4 +552,69 @@ async fn a_live_connect_of_a_bound_session_logs_in_nothing() {
         .unwrap();
     assert_eq!(rows, 0);
     assert_eq!(m.cache().user(alice).unwrap().rt.sessions, [SessionId(7)]);
+}
+
+/// The user OPMODEs among `log`'s actions since the last call, the rest dropped.
+async fn opmodes(log: &rustworld_core::ctx::HostLog) -> Vec<Action> {
+    log.take()
+        .await
+        .0
+        .into_iter()
+        .filter(|a| matches!(a, Action::UserOpMode { .. }))
+        .collect()
+}
+
+/// R21 (the user's decision of 2026-12-23): AUTOHIDE (cservice.cc 8536-8539) gives a user with `F_AUTOHIDE` whose
+/// client is not `+x` a user `OPMODE +x` from the server after its account is set; a user without the flag, or a
+/// client already `+x`, gets none.
+#[tokio::test]
+async fn autohide_sets_x_at_login() {
+    let setup = passwords(&format!(
+        "UPDATE users SET flags = {} WHERE user_name = 'alice';",
+        crate::cache::records::user_flags::F_AUTOHIDE
+    ));
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_autohide", "", &setup).await
+    else {
+        return;
+    };
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
+    let all = log.take().await.0;
+    let account = all
+        .iter()
+        .position(|a| matches!(a, Action::AccountSet { target, .. } if *target == ALICE))
+        .unwrap();
+    let hide = Action::UserOpMode {
+        target: ALICE,
+        mode: rustworld_mesh::UserOpMode::HideHost,
+    };
+    assert_eq!(
+        all.iter().position(|a| *a == hide),
+        Some(account + 1),
+        "{all:?}"
+    );
+    secure(&mut m, &ctx, &net, BOB, "LOGIN bob bobpass").await;
+    assert_eq!(opmodes(&log).await, [], "no AUTOHIDE");
+    // alice already +x.
+    let hidden = Arc::new(
+        rustworld_mesh::testkit::StateBuilder::new()
+            .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
+            .user(1, "alice", "~al", "host.example", "192.0.2.1")
+            .umodes(1, "+x")
+            .member("#coder-com", 1, false, false)
+            .build(),
+    );
+    let Some((mut m, ctx, log, _net, _db)) = module_started_on(
+        "login_autohide_x",
+        "",
+        &setup,
+        Arc::clone(&hidden),
+        |_: &Action| Outcome::Confirmed,
+    )
+    .await
+    else {
+        return;
+    };
+    secure(&mut m, &ctx, &hidden, ALICE, "LOGIN alice alicepass").await;
+    assert_eq!(opmodes(&log).await, [], "already +x");
+    assert_eq!(m.cache().bound_user(ALICE), Some(user_id(&m, "alice")));
 }

@@ -7,15 +7,18 @@
 //! 3. The session is bound (8435-8449); `F_LOGGEDIN` is not kept (R7).
 //! 4. `user_sec_history` gets a `LOGIN` row (8452).
 //! 5. "AUTHENTICATION SUCCESSFUL as %s" (response 2) in the user's language (8454-8455).
-//! 6. With `ALERT_FAILED_LOGINS` 1, the failed attempts since the last login (176); the user's count reset
-//!    (8458-8470).
+//! 6. With `ALERT_FAILED_LOGINS` 1, the failed attempts since the last login (176); the user's count, its alert's
+//!    time and its IPR relay line's time (R38) reset (8458-8470), and the client's own count (R27; GNUWorld keeps
+//!    it).
 //! 7. For a second session, the list of the others (180-182, 8472-8501).
-//! 8. An admin's relay line (`logAdminMessage` below 900, `logPrivAdminMessage` from 900 with GNUWorld's stray `)`),
-//!    or the greeting (9998) for anyone else (8501-8523).
+//! 8. An admin's relay line (`logAdminMessage` below 900, `logPrivAdminMessage` from 900, without GNUWorld's stray
+//!    `)`: R28), or the greeting (9998) for anyone else (8501-8523).
 //! 9. The network account (`AccountSet`: the user's name, `users.id` and `makeAccountFlags`, R6), unless the client
 //!    came with an account (`LoC`, 8532-8534). A refused account unbinds the session, tells it the AUTH_ERROR text
 //!    and stops here (R5).
-//! 10. AUTOHIDE's `+x` (8537-8539) is not done: it needs scope `user.opmode` (ledger, later).
+//! 10. AUTOHIDE's `+x` (8537-8539): a user with `F_AUTOHIDE` whose client is not `+x` gets a user `OPMODE +x`
+//!     from the server (`UserOpMode::HideHost`, scope `user.opmode`; R21). The network refuses it for a P10 client
+//!     (GNUWorld's protocol 11 condition) and for a client without an account: a refusal is not waited for.
 //! 11. A globally suspended user is told and nothing more is done (8545-8549; reachable only by a live `+r` connect).
 //! 12. Each of the client's channels is looked up and, with X in it, its bans checked (8554-8561; the check is
 //!     inert until phase 8, T3). Then auto-op, auto-voice and auto-invite
@@ -23,7 +26,7 @@
 //! 13. The saved notices, oldest first, each as a notice, then deleted (8791-8815).
 
 use rustworld_core::Ctx;
-use rustworld_mesh::{Action, Outcome, SessionId, State};
+use rustworld_mesh::{Action, Outcome, SessionId, State, UserOpMode};
 use tracing::Level;
 
 use crate::Cservice;
@@ -136,6 +139,7 @@ impl Cservice {
         let shown = Self::mask_of(net, session, false).unwrap_or_default();
         let real = Self::mask_of(net, session, true).unwrap_or_default();
         let (nick, ident, ip) = (client.nick.clone(), client.ident.clone(), client.ip.clone());
+        let hidden = client.umodes.hidden_host;
         let me = self.config.nick.clone();
         let uplink = ctx.member_name().to_owned();
         // 1.
@@ -202,7 +206,10 @@ impl Cservice {
         if let Some(u) = self.cache.user_mut(user.id) {
             u.rt.failed_logins = 0;
             u.rt.failed_login_ts = 0;
+            u.rt.ipr_relay_ts = 0;
         }
+        // R27 (the user's decision of 2026-12-23): the client's own count too, which GNUWorld never resets.
+        self.flood.auth_mut(session).failed_logins = 0;
         // 7.
         if multi {
             self.list_other_sessions(ctx, net, session, &user, &me, &uplink);
@@ -222,7 +229,7 @@ impl Cservice {
             self.log_admin_message(ctx, net, &line);
         } else if level >= 900 {
             let line = format!(
-                "{nick} ({}) has authenticated {totp}at level {level})",
+                "{nick} ({}) has authenticated {totp}at level {level}",
                 user.user_name
             );
             self.log_priv_admin_message(ctx, net, &line);
@@ -235,6 +242,10 @@ impl Cservice {
         // 9.
         if !loc && !self.set_account(ctx, session, &user).await {
             return false;
+        }
+        // 10.
+        if user.has(user_flags::F_AUTOHIDE) && !hidden {
+            Self::autohide(ctx, session, &user);
         }
         // 11.
         if user.has(user_flags::F_GLOBAL_SUSPEND) {
@@ -415,6 +426,23 @@ impl Cservice {
             "\u{2}** Note: You will NOT be able to use your account after you issue this command **\u{2}",
         );
         self.notice(ctx, session, &note);
+    }
+
+    /// Step 10 (cservice.cc 8536-8539; R21, the user's decision of 2026-12-23): `OpMode(theClient, "+x")` as a user
+    /// `OPMODE` from the server ([`UserOpMode::HideHost`], as mod-ccontrol's `auto_op`). A local refusal is logged; the
+    /// network's (a P10 client, a client without an account) is not waited for, as GNUWorld's `OpMode` cannot fail.
+    fn autohide(ctx: &Ctx, session: SessionId, user: &User) {
+        let action = Action::UserOpMode {
+            target: session,
+            mode: UserOpMode::HideHost,
+        };
+        if let Err(e) = ctx.submit(action) {
+            ctx.log_event(
+                Level::WARN,
+                None,
+                &format!("AUTOHIDE +x for {} not sent: {e}", user.user_name),
+            );
+        }
     }
 
     /// Step 9 (cservice.cc 8532-8534; `UserLogin`, src/server.cc 2583-2604): the network account of `session`, the

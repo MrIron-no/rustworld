@@ -77,7 +77,7 @@ use crate::store::{Store, Texts};
 pub const KIND: &str = "cservice";
 
 /// Why the module needs each scope it asks for (shown by `rustworld grant`).
-pub const SCOPE_NOTES: [(Scope, &str); 11] = [
+pub const SCOPE_NOTES: [(Scope, &str); 12] = [
     (
         Scope::Pseudo,
         "its pseudo-user X: the command replies and CTCP answers, its parts, and the OPLOG notices to channel \
@@ -115,6 +115,10 @@ pub const SCOPE_NOTES: [(Scope, &str); 11] = [
     (
         Scope::ChannelBurstTs,
         "those joins with the channel's registration TS, which an older TS takes over",
+    ),
+    (
+        Scope::UserOpmode,
+        "+x at login for a user with AUTOHIDE (GNUWorld's OpMode +x; a user OPMODE from the server)",
     ),
 ];
 
