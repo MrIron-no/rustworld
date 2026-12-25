@@ -18,7 +18,7 @@ account to the user of that name and pushes its account flags ([Accounts](#accou
 
 **Phase 3**: LOGIN, NEWPASS, SUSPENDME and (switched on) HELLO, with GNUWorld's whole login chain: the
 login delay, the failed-login caps and alerts, global suspension, CERTONLY, TOTP (switched on), IP restrictions,
-MAXLOGINS, the lazily written SCRAM record, `users_lastseen`, `user_sec_history`, the multi-login warnings, the admin
+MAXLOGINS, the SCRAM record (written when missing or stale), `users_lastseen`, `user_sec_history`, the multi-login warnings, the admin
 relay lines, the saved notices and the network account ([Logins](#logins)). Commands from a logged-in client are
 answered in its user's language, and admins (a level on `*`) are exempt from the flood limits. What a login does to
 channels (bans, auto-op, auto-voice, auto-invite) lands with phases 5 and 8.
@@ -187,7 +187,10 @@ session logged in to the user: `Your account has been suspended.`, `The channel 
 cservice administrator.`, `Your access on <channel> has been suspended.` The admin level is the access on `*` (0 for a
 suspended level there, NOADMIN, ALUMNI except for VERIFY, or a global suspension); the coder level is the access on
 `coder_channel`. Without `*` or the coder channel X logs one error and treats everyone as level 0 (GNUWorld stops).
-Soft-deleted levels (`levels.deleted`) count, as in GNUWorld.
+A soft-deleted level (`levels.deleted` 1, cservice-api's removal of a channel member) counts nowhere: not in the
+effective level, ACCESS, STATUS, the channel lists or the auto-modes at login, as if the row were gone (GNUWorld keeps
+it in force); a web change of `deleted` takes effect as the row's other changes do, and a level whose `deleted` goes
+back to 0 counts again.
 
 INFO shows another user's flags, sessions, last seen time and, to IRC operators, the channels the user owns; to the
 user itself also its private flags, last mask and channels; to admins also the admin flags, comments, suspension
@@ -467,17 +470,20 @@ the network is established again, when `USE_LOGIN_DELAY` is 1 (GNUWorld counts f
 merely fell behind does not start the delay again); a client with `MAX_FAILED_LOGINS` (20) failures
 is refused; the user must exist and not be globally suspended; a CERTONLY user is refused (see below); with
 `enable_totp` on, a TOTP user's last word is the token; the IP restriction check; the password; the SCRAM record
-written when the user has none; the token (RFC 6238, 30 s steps, one step either side); MAXLOGINS (with
+written when the user has none or its record is not the password's (after a password change on the web; GNUWorld
+writes it only when there is none); the token (RFC 6238, 30 s steps, one step either side); MAXLOGINS (with
 `LOGINS_FROM_SAME_IP` and `LOGINS_FROM_SAME_IP_AND_IDENT`). Each failure is GNUWorld's text, in English; all but the
-login delay and an internal error count for the client and the user. When a user's failures pass `FAILED_LOGINS` (50)
-the privileged relay channel is told, at most once per `FAILED_LOGINS_RATE` (900 s), with a check digit of the
-attempt; a failed IP restriction check is told to `relay_channel` every time.
+login delay and an internal error count for the client and the user. When a failure takes a user's count above
+`FAILED_LOGINS` (50), so from the 51st, the privileged relay channel is told the count, at most once per
+`FAILED_LOGINS_RATE` (900 s; 900 s when 0), with a check digit of the attempt for a wrong password; a failed IP
+restriction check is told to `relay_channel` at most once per `FAILED_LOGINS_RATE` for the user.
 
 A successful login warns the user's other sessions, records `users_lastseen` and a `LOGIN` row of `user_sec_history`,
 answers `AUTHENTICATION SUCCESSFUL as <user>` in the user's language, tells the failed attempts since the last login
-(`ALERT_FAILED_LOGINS` 1), lists the other sessions, relays an admin's login (`relay_channel` below level 900,
-`priv_relay_channel` from 900) or sends the greeting, sets the network account (the user's name, its `users.id` and
-its account flags), and sends the user's saved notices (`notices`), deleting them.
+(`ALERT_FAILED_LOGINS` 1) and resets the user's and the client's failure counts, lists the other sessions, relays an
+admin's login (`relay_channel` below level 900, `priv_relay_channel` from 900) or sends the greeting, sets the network
+account (the user's name, its `users.id` and its account flags), gives `+x` to a user with AUTOHIDE whose client is
+not hidden yet ([Network grant](#network-grant)), and sends the user's saved notices (`notices`), deleting them.
 
 **Accounts the network will not take**: a session never changes its network account, and the mesh takes account names
 of 1 to 12 letters, digits and `` -_.[]\`^{}| `` only. LOGIN from a session that has an account already, or as a user
@@ -552,6 +558,7 @@ scopes = [
     "channel.topic",      # cservice: the auto-topic and TOPIC in registered channels
     "pseudo",             # cservice: its pseudo-user X: the command replies and CTCP answers, its parts, and the OPLOG notices to channel operators (WALLCHOPS)
     "server.notice",      # cservice: flood warnings and web notices to relay_channel as server notices (GNUWorld's logAdminMessage)
+    "user.opmode",        # cservice: +x at login for a user with AUTOHIDE (GNUWorld's OpMode +x; a user OPMODE from the server)
 ]
 nicks = [
     "X",                  # cservice: its pseudo-user
@@ -572,6 +579,14 @@ and the server's `+R` and op of X; `channel.register` the `+R` itself; `channel.
 `channel.kick` and `channel.clearmode` the auto-topic and TOPIC, INVITE and the auto-invite, KICK and CLEARMODE. The
 OPLOG lines go as `WALLCHOPS` from X, under `pseudo`: X need not be in the channel or opped to send them.
 
+`user.opmode` is AUTOHIDE: at login, a user whose record has AUTOHIDE and whose client is not `+x` gets `+x` (a user
+`OPMODE` from the server, as GNUWorld's `OpMode(theClient, "+x")`). X makes no one an operator, so the block has no
+`oper_classes`, but ircu3 takes `user.opmode` only with at least one class in the grant's `oper_classes` (`rustworld
+grant` warns of it on stderr): name one the network config defines, or the class mod.ccontrol's grant already gives.
+Without the scope the `+x` is refused and the rest of the login is unchanged. The network refuses it for a client on
+a P10 server (GNUWorld sends it only to a protocol 11 uplink) and for a client without an account; X does not wait for
+the answer.
+
 ## Differences from GNUWorld
 
 All of them, with GNUWorld's source and their status, are in
@@ -582,8 +597,8 @@ fallback for a client whose language lacks a topic; the texts sent as UTF-8; the
 every config key has a default; `chanfix_servername` unset by default.
 
 Phase 2's are listed in the deviations file's phase 2 section: deletions, purges and web bans are now seen; the
-runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` rows (cservice-api's soft
-removal of a level) are kept live, as GNUWorld keeps them (to ask); the triggers and the privilege they need;
+runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` levels (cservice-api's soft
+removal) count nowhere (Q2, user decision); the triggers and the privilege they need;
 notifications reloaded in 200 ms batches; web notices relayed on insert rather than every 10 s, deleted by id; the
 fingerprints always reloaded; `cache_interval` with a narrower meaning; account flags also sent when an account is set
 after connecting; clients bound at load and resync, and bound again when their user appears or is renamed.
@@ -591,12 +606,9 @@ after connecting; clients bound at load and resync, and bound again when their u
 Phase 3's are in the deviations file's phase 3 section: the login delay counted from the load and every resync; no
 fingerprint for LOGIN; LOGIN refused for a session that has an account or a name the mesh will not take; the flood
 relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
-stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; AUTOHIDE's
-`+x` at login not done yet; with TOTP off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction
-pass kept per user. Kept as GNUWorld, to ask: SUSPENDME's single text and
-two-session minimum; a FRAUD user can log in; a stale SCRAM record after a web password change; the alert on the 52nd
-failure; the client's failure count never reset by a success; the stray `)` of the privileged login line; the
-unthrottled IPR relay line; the check digit over the token too.
+stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; with TOTP
+off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user. Kept as GNUWorld, to
+ask: SUSPENDME's single text and two-session minimum; a FRAUD user can log in; the check digit over the token too.
 
 Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the coder-role
 answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory lines, the
@@ -604,7 +616,8 @@ uptime and command rate from the load, 0.00% for an empty total, the variables b
 logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and the
 welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
 `Never` without a userlog row; equal levels ordered by user name; the mode line without `+A` and `+U` (the mesh has
-none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-deleted levels count; FORCE memory only;
+none); an unknown language shown as its id; soft-deleted levels counting nowhere (S1, user decision). Kept as
+GNUWorld, to ask: FORCE memory only;
 users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
 third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
 keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
@@ -631,6 +644,18 @@ the sweep after a resync or a `Ready`; KICK's kicks paced and each member once; 
 refused; X never deopping itself; a plain member's redundant `+o` not taking the setter's place; a part marking a
 channel used; the idle part's AUTOJOIN cleared in the row; the join count not doubled by a second burst; a hot upgrade
 parting the channels a restart would not join. SUSPENDME has LOGIN's per-client cap (R40).
+
+**User decisions (2026-12-23)** on phase 2's, 3's and 4's "to ask" rows, each recorded as fixed in the deviations file:
+- Q2 and S1: a soft-deleted level (`levels.deleted` 1) counts nowhere, as if the row were gone.
+- R21: AUTOHIDE's `+x` at login, which needs `user.opmode` in the grant.
+- R25: a successful password login refreshes a missing or stale SCRAM record.
+- R26: the failed-login alert fires on the failure that takes the count above `FAILED_LOGINS` (the 51st with 50),
+  with that count; GNUWorld's fires one failure later.
+- R27: a successful login resets the client's own failure count as well as the user's.
+- R28: the privileged login relay line has no stray `)`, and the missing privileged relay channel's warning reads
+  "privileged".
+- R30 and R38: the IPR alert's `FAILED_LOGINS_RATE` defaults to 900 when 0, as the wrong-password alert's, and the
+  `failed IPR check` relay line is sent at most once per `FAILED_LOGINS_RATE` for a user.
 
 **User decisions (2026-12-24)** on phase 3's "to ask" rows, each recorded as fixed in the deviations file:
 - R22: an admin whose IP restriction rows have all expired is refused, as an admin with none.
