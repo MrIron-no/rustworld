@@ -464,3 +464,73 @@ async fn the_change_filtered_as_change_modes() {
         ]
     );
 }
+
+/// MODECommand.cc 109-286: `R` (and `Z`, `A`, `U`) is no letter MODE knows, so a user's MODE never sends it: `-R`
+/// or `+R` alone is the usage with nothing sent, and with other letters only those go. X's own `+R` (the reop, the
+/// joins) is not MODE's.
+#[tokio::test]
+async fn mode_never_sends_r() {
+    let Some((mut m, ctx, log, net, _id, _db)) = started("mode_r", "").await else {
+        return;
+    };
+    let usage = notice(ALICE, "SYNTAX: MODE <#channel> <modes> [arguments]");
+    for line in ["MODE #cs-a -R", "MODE #cs-a +R", "MODE #cs-a -RZAU"] {
+        assert_eq!(
+            run(&mut m, &ctx, &log, &net, ALICE, line).await,
+            (true, vec![usage.clone()]),
+            "{line}"
+        );
+    }
+    let (ok, acts) = run(&mut m, &ctx, &log, &net, ALICE, "MODE #cs-a -R+t").await;
+    assert!(ok);
+    assert_eq!(acts[0], mode_act("+t", &[]));
+    assert!(
+        !acts
+            .iter()
+            .any(|a| matches!(a, Action::Mode { modes, .. } if modes.contains('R'))),
+        "{acts:?}"
+    );
+}
+
+/// T40: what MODE keeps and `Channel::parseModes` refuses (a key with a comma or a leading `:`, a limit of 0 or past
+/// `INT_MAX`, a mask with a leading `:`) sends nothing; MODE's replies and OPLOG are unchanged, as GNUWorld ignores
+/// `xServer::Mode`'s result (MODECommand.cc 299-317).
+#[tokio::test]
+async fn the_change_parsed_as_parse_modes() {
+    let Some((mut m, ctx, log, net, id, _db)) =
+        started_on("mode_parsed", "", network(true, true), |_: &Action| {
+            Outcome::Confirmed
+        })
+        .await
+    else {
+        return;
+    };
+    m.cache.channel_mut(id).unwrap().record.flags = crate::cache::records::channel_flags::F_OPLOG;
+    for (line, oplog) in [
+        ("MODE #cs-a +tk a,b", "+tk a,b "),
+        ("MODE #cs-a +tk :ab", "+tk :ab "),
+        ("MODE #cs-a +tl 0", "+tl 0"),
+        ("MODE #cs-a +tl 2147483648", "+tl 2147483648"),
+    ] {
+        let (ok, acts) = run(&mut m, &ctx, &log, &net, ALICE, line).await;
+        assert!(ok, "{line}");
+        assert_eq!(
+            acts,
+            [
+                notice(ALICE, "Mode for #cs-a is now: + "),
+                wallchops(&format!("alice (alice) set mode: {oplog}")),
+            ],
+            "{line}"
+        );
+    }
+    let (ok, acts) = run(&mut m, &ctx, &log, &net, ALICE, "MODE #cs-a +tb :a!b@c").await;
+    assert!(ok);
+    assert_eq!(
+        acts,
+        [
+            notice(ALICE, "Mode for #cs-a is now: + "),
+            notice(ALICE, "Ban-modes set for: :a!b@c"),
+            wallchops("alice (alice) set mode: +tb :a!b@c "),
+        ]
+    );
+}

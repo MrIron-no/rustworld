@@ -267,13 +267,20 @@ never read (deviation T2), so X never devoices a channel.
 
 ### Mode changes
 
-MODE's change and the stored modes `doTheRightThing` (and the sweep) sets go through GNUWorld's `changeModes` filter,
-each letter checked against the channel as the network has it: flags and `l` always go; `+k` on a channel that has a
-key refuses the whole change, `-k` on one without a key is dropped; `+b` of a ban the channel has and `-b` of one it
-has not are dropped; `o` or `v` of a nick not on the channel refuses the whole change, and one of a member who has the
-status already (or has it not) is dropped. The signs are written once per turn. A change with nothing left, or
-refused, sends nothing. GNUWorld's parse before the filter (unknown letters, `u`, `M` and `Z` on a P10 uplink, invalid
-keys or limits) is not ported: such letters go to the network, which applies or refuses them (deviation T40).
+MODE's change and the stored modes `doTheRightThing` (and the sweep) sets go through GNUWorld's `xServer::Mode`: a
+parse, then the `changeModes` filter. The parse reads the letters and arguments as words split on spaces, in groups of
+`<modes> [<args>...]` (a word left after a group's arguments starts the next group, `+` until it has a sign), and
+refuses the whole change for a letter it does not know (`d` and `z` among them), for `u` or `M` (protocol 11 letters
+on a protocol 10 uplink), for a letter missing its argument, for a key (`k`, `A`, `U`) that is empty, starts with `:`,
+holds a comma, a space or a control character or is over 23 bytes, for a limit that is not a number from 1 to
+2147483647, and for a mask or nick that is empty, starts with `:` or holds a space or a control character (a nick a
+comma too). `Z` is accepted, unlike GNUWorld on this network: the mesh's channels know it (deviation T40, the user's
+decision of 2026-12-26). `R` is a letter the parse knows, so stored modes holding it are sent; a user's MODE never
+sends `R` (see MODE below). The filter then checks each letter against the channel as the network has it: flags and
+`l` always go; `+k` on a channel that has a key refuses the whole change, `-k` on one without a key is dropped; `+b` of
+a ban the channel has and `-b` of one it has not are dropped; `o` or `v` of a nick not on the channel refuses the whole
+change, and one of a member who has the status already (or has it not) is dropped. The signs are written once per
+turn. A change with nothing left, or refused, sends nothing; MODE's replies and OPLOG are the same either way.
 
 ### Joins
 
@@ -373,8 +380,10 @@ on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART 
   invalid); `k` needs the key: a `+k` on a keyed channel is dropped, one holding a control character or whitespace is
   the usage, one over 23 bytes refused, a `-k` that is not the channel's key refused; `+l` takes a number and goes last; `i p r s m n t c
   C D` are passed on, `u` and `M` dropped (GNUWorld sends them only to a P11 uplink, and its uplink on this network is
-  P10). The change goes as one, its arguments as read, through GNUWorld's mode filter ([Mode changes](#mode-changes):
-  when nothing is left, nothing is sent, and the replies are the same); X waits up to 2 s for the network to apply it (a refusal is
+  P10); any other letter is dropped, `R` among them, so `MODE <channel> -R` (or `+R`) alone is the usage and nothing
+  is sent: a channel's `+R` is X's alone. The change goes as one, its arguments as read, through GNUWorld's mode parse
+  and filter ([Mode changes](#mode-changes): a key with a comma or a leading `:`, a limit of 0, or a mask with a
+  leading `:` refuses it; when nothing is left or it is refused, nothing is sent, and the replies are the same); X waits up to 2 s for the network to apply it (a refusal is
   logged at DEBUG), then tells `Mode for <channel> is now:
   <modes>` as the network has them, the bans set, and with OPLOG the operators get `<nick> (<user>) set mode: <modes>
   <arguments>`.
@@ -670,8 +679,8 @@ parting the channels a restart would not join. SUSPENDME has LOGIN's per-client 
 - R30 and R38: the IPR alert's `FAILED_LOGINS_RATE` defaults to 900 when 0, as the wrong-password alert's, and the
   `failed IPR check` relay line is sent at most once per `FAILED_LOGINS_RATE` for a user.
 
-**Mode changes (T23, T40; the user's decision of 2026-12-25)** are filtered as GNUWorld's `xServer::Mode` filters
-them (`changeModes`); see [Mode changes](#mode-changes). Its parse is not ported (T40).
+**Mode changes (T23, T40; the user's decisions of 2026-12-25 and 2026-12-26)** are parsed and filtered as GNUWorld's
+`xServer::Mode` parses and filters them, except that `Z` is accepted; see [Mode changes](#mode-changes).
 
 **Soft-deleted levels (Q2, S1; the user's decision of 2026-12-25)** are read as GNUWorld reads them: `levels.deleted`
 is not read, so such a row counts. cservice-api removes a channel member by deleting the row (as REMUSER does), and a

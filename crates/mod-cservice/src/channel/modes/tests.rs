@@ -106,12 +106,112 @@ fn the_signs_rewritten() {
     assert_eq!(filter(&n, "+-", &[]), Filtered::Nothing);
 }
 
-/// What GNUWorld's parse would refuse is not this filter's: a letter without its argument and the arguments left over
-/// go as they are, and so do `A` and `U`, which the network state does not keep.
+/// `A` and `U` go unfiltered: the network state does not keep them.
 #[test]
-fn what_the_filter_leaves_alone() {
+fn a_and_u_unfiltered() {
     let n = net(true);
-    assert_eq!(filter(&n, "+tb", &[]), send("+tb", &[]));
-    assert_eq!(filter(&n, "+t", &["extra"]), send("+t", &["extra"]));
     assert_eq!(filter(&n, "+AU", &["a", "u"]), send("+AU", &["a", "u"]));
+    assert_eq!(filter(&n, "-AU", &["a", "u"]), send("-AU", &["a", "u"]));
+}
+
+/// `Channel::parseModes` (src/Channel_modes.cc 112-171): a letter not in the table (`d` and `z` among them, local to a
+/// server) refuses the whole change; every letter of the table is known, `R` too.
+#[test]
+fn the_parse_unknown_letters() {
+    let n = net(false);
+    for modes in ["+tx", "+d", "+z", "+tq", "+t\u{e9}", "+ \t"] {
+        assert_eq!(filter(&n, modes, &[]), Filtered::Refused, "{modes}");
+    }
+    assert_eq!(filter(&n, "+spmtinrDRcC", &[]), send("+spmtinrDRcC", &[]));
+    assert_eq!(filter(&n, "-R", &[]), send("-R", &[]));
+}
+
+/// `u` and `M` came with protocol 11: at protocol 10 they refuse the whole change, as GNUWorld's parse on this
+/// network (T21). `Z` is accepted (T40, the user's decision of 2026-12-26): the mesh's channels know it.
+#[test]
+fn the_parse_protocol() {
+    let n = net(false);
+    assert_eq!(filter(&n, "+tu", &[]), Filtered::Refused);
+    assert_eq!(filter(&n, "-M", &[]), Filtered::Refused);
+    assert_eq!(filter(&n, "+tZ", &[]), send("+tZ", &[]));
+    assert_eq!(filter(&n, "-Z", &[]), send("-Z", &[]));
+}
+
+/// A letter that takes an argument and has none refuses the whole change; `-l` takes none.
+#[test]
+fn the_parse_missing_arguments() {
+    let n = net(true);
+    for modes in ["+tb", "+l", "+k", "-k", "+A", "-U", "+o", "-v", "+ol"] {
+        let args: &[&str] = if modes == "+ol" { &["alice"] } else { &[] };
+        assert_eq!(filter(&n, modes, args), Filtered::Refused, "{modes}");
+    }
+    assert_eq!(filter(&n, "-l", &[]), send("-l", &[]));
+}
+
+/// `isValidKey` for `k`, `A` and `U`, set or unset: not empty, no leading `:`, nothing at or below a space, no comma,
+/// at most 23 bytes.
+#[test]
+fn the_parse_keys() {
+    let n = net(false);
+    let k23 = "k".repeat(23);
+    let k24 = "k".repeat(24);
+    for key in [":a", "a,b", "a\tb", "a\u{1}b", k24.as_str()] {
+        assert_eq!(filter(&n, "+k", &[key]), Filtered::Refused, "{key:?}");
+        assert_eq!(filter(&n, "+A", &[key]), Filtered::Refused, "{key:?}");
+        assert_eq!(filter(&n, "-U", &[key]), Filtered::Refused, "{key:?}");
+    }
+    assert_eq!(filter(&n, "+k", &[&k23]), send("+k", &[&k23]));
+    assert_eq!(filter(&n, "+k", &["a:b\u{e9}"]), send("+k", &["a:b\u{e9}"]));
+    let n = net(true);
+    assert_eq!(filter(&n, "-k", &["a,b"]), Filtered::Refused);
+}
+
+/// `isValidLimit`: a decimal number from 1 to `INT_MAX`, as `std::from_chars` reads it (no `+`).
+#[test]
+fn the_parse_limits() {
+    let n = net(false);
+    for limit in ["0", "-1", "+5", "x", "5x", "2147483648"] {
+        assert_eq!(filter(&n, "+l", &[limit]), Filtered::Refused, "{limit:?}");
+    }
+    assert_eq!(filter(&n, "+l", &["1"]), send("+l", &["1"]));
+    assert_eq!(
+        filter(&n, "+l", &["2147483647"]),
+        send("+l", &["2147483647"])
+    );
+    assert_eq!(filter(&n, "+l", &["007"]), send("+l", &["007"]));
+}
+
+/// A mask (`b`) and a target (`o`, `v`) are one token: not empty, no leading `:`, nothing at or below a space; a target
+/// has no comma either.
+#[test]
+fn the_parse_masks_and_targets() {
+    let n = net(false);
+    for mask in [":*!*@a", "*!*@a\tb", "*!*@a\u{7}"] {
+        assert_eq!(filter(&n, "+b", &[mask]), Filtered::Refused, "{mask:?}");
+    }
+    assert_eq!(filter(&n, "+b", &["*!*@a,b"]), send("+b", &["*!*@a,b"]));
+    for target in [":carol", "carol,bob"] {
+        assert_eq!(filter(&n, "+o", &[target]), Filtered::Refused, "{target:?}");
+    }
+}
+
+/// `xServer::Mode` (src/server.cc 2531-2555): the letters and arguments are one line of words (empty ones skipped),
+/// read as groups of `<modes> [<args>...]`; a word left after a group's arguments starts the next group, its sign
+/// `+` until it has one. An invalid group refuses the whole change.
+#[test]
+fn the_parse_groups() {
+    let n = net(false);
+    assert_eq!(filter(&n, "+t", &["n"]), send("+tn", &[]));
+    assert_eq!(filter(&n, "-t", &["m"]), send("-t+m", &[]));
+    assert_eq!(filter(&n, "+t", &["-m"]), send("+t-m", &[]));
+    assert_eq!(
+        filter(&n, "+k", &["key", "l", "5"]),
+        send("+kl", &["key", "5"])
+    );
+    assert_eq!(filter(&n, "+t", &["5"]), Filtered::Refused);
+    assert_eq!(filter(&n, "+t", &["extra"]), Filtered::Refused);
+    assert_eq!(filter(&n, "+ntk  key", &[]), send("+ntk", &["key"]));
+    assert_eq!(filter(&n, "+nt l 5", &[""]), send("+ntl", &["5"]));
+    assert_eq!(filter(&n, "", &[]), Filtered::Refused);
+    assert_eq!(filter(&n, "  ", &[]), Filtered::Nothing);
 }

@@ -10,7 +10,7 @@ use rustworld_mesh::{Action, SessionId, Source, State};
 use tracing::Level;
 
 use super::modes::{Filtered, change_modes};
-use super::{LEVEL_OP, net_channel, split_modes};
+use super::{LEVEL_OP, net_channel};
 use crate::Cservice;
 use crate::cache::records::channel_flags;
 
@@ -245,11 +245,9 @@ impl Cservice {
                 args: vec![nick],
             },
         ];
-        // T23: through `changeModes`' filter (`xServer::Mode`), against the network as the snapshot has it.
-        let filtered = net_channel(net, channel).map(|c| {
-            let (modes, args) = split_modes(channel_mode);
-            change_modes(net, c, &modes, &args)
-        });
+        // T23, T40: parsed and filtered as `xServer::Mode` (the whole stored string, split on spaces as it splits it),
+        // against the network as the snapshot has it.
+        let filtered = net_channel(net, channel).map(|c| change_modes(net, c, channel_mode, &[]));
         if let (false, Some(Filtered::Send { modes, args })) = (channel_mode.is_empty(), filtered) {
             acts.push(Action::Mode {
                 source: Source::PseudoAct(me),

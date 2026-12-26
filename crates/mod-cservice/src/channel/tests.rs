@@ -383,6 +383,19 @@ async fn do_the_right_thing_filters_the_stored_modes() {
             "-k+b old *!*@new.example",
             Some(("-k+b", vec!["old", "*!*@new.example"])),
         ),
+        // T40: `Channel::parseModes` before the filter. `R` is in GNUWorld's table, so stored modes holding it go
+        // (X's own `+R`); `u` and `M` at protocol 10, an unknown letter, an invalid key or limit, a missing
+        // argument or a word that is no letters refuse the whole change; `Z` goes (the user's decision of 2026-12-26).
+        ("+tnR", Some(("+tnR", vec![]))),
+        ("+tnZ", Some(("+tnZ", vec![]))),
+        ("+tnu", None),
+        ("+tnM", None),
+        ("+tnx", None),
+        ("+ntl 0", None),
+        ("+ntl", None),
+        ("+-k a,b", None),
+        ("+nt extra", None),
+        ("+nt  l  5", Some(("+ntl", vec!["5"]))),
     ] {
         m.cache.channel_mut(id).unwrap().record.channel_mode = stored.into();
         m.do_the_right_thing(&ctx, &keyed, "#cs-a", ASK_NOW);

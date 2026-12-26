@@ -3,8 +3,8 @@
 //!
 //! `MODE <#channel> <modes> [arguments]` needs a sign first. After the channel preamble (100, the empty notice with
 //! the name as typed) the letters are read as GNUWorld reads them ([`parse_modes`]), the change goes as one mode act
-//! from X once `changeModes`' filter has passed it ([`crate::channel::modes`]: nothing is sent when it leaves
-//! nothing or refuses it, T23), and the sender is told the channel's modes as the network has them once it has
+//! from X once `xServer::Mode`'s parse and `changeModes`' filter have passed it ([`crate::channel::modes`]: nothing
+//! is sent when they leave nothing or refuse it, T23, T40), and the sender is told the channel's modes as the network has them once it has
 //! applied the change (T9), the bans set, and, when it asked for `o` or `v`, to use OP and the like. OPLOG names the
 //! change as it was typed.
 //!
@@ -252,7 +252,7 @@ pub async fn mode(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
         }
         Parsed::Change(change) => change,
     };
-    // T23: through `changeModes`' filter (`xServer::Mode`, MODECommand.cc 299); nothing left, nothing sent.
+    // T23, T40: through `xServer::Mode`'s parse and filter (MODECommand.cc 299); nothing left, nothing sent.
     let filtered =
         net_channel(net, &p.net_name).map(|c| change_modes(net, c, &change.modes, &change.args));
     if let (Some(me), Some(Filtered::Send { modes, args })) = (ctx.my_pseudo(), filtered) {
