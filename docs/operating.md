@@ -98,8 +98,8 @@ and RustWorld never becomes ready.
 once every server advertises it; service members do not count towards activation, so upgrade RustWorld (and every
 other service member) **before** the hubs: a RustWorld on an earlier pin halts (`unsupported rules version 2`) when the
 network activates 2, and so does one held at `max_rules_version = 1`. To keep the network on rules 1, set
-`max_rules_version = 1` on a server, not on RustWorld. Rules 2 adds the scopes `channel.ts` and
-`user.tls.fingerprint`, which no module uses yet, and lets a `user.opmode` grant list no `oper_classes`; put the new
+`max_rules_version = 1` on a server, not on RustWorld. Rules 2 adds the scopes `channel.ts`, which no module
+uses yet, and `user.tls.fingerprint` (ccontrol's WHOIS shows TLS certificate fingerprints with it), and lets a `user.opmode` grant list no `oper_classes`; put the new
 scopes in the signed config only once every member runs a build that knows them.
 
 What the network operator must add to the signed network config:
@@ -196,34 +196,35 @@ For the example config with mod.ccontrol enabled (mod.debug in stealth, mod.ccon
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "account.lookup",     # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
-    "broadcast",          # ccontrol: ANNOUNCE's notice to every user
-    "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
-    "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
-    "channel.invite",     # ccontrol: INVITE
-    "channel.kick",       # ccontrol: KICK and CLEARCHAN -d
-    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
-    "channel.opmode",     # ccontrol: REOP
-    "channel.topic",      # ccontrol: TOPIC by the server
-    "gline",              # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
-    "jupe",               # ccontrol: JUPE and UNJUPE
-    "pseudo",             # ccontrol: its pseudo-user and ANNOUNCE's temporary user
-    "query.answer",       # ccontrol: answers the registration checks (connection limits)
-    "query.xquery",       # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
-    "server.notice",      # debug: replies sent by the server; ccontrol: SAY -s and DO -s, sent by the server
-    "user.opmode",        # ccontrol: remote oper (auto_op)
+    "account.lookup",        # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
+    "broadcast",             # ccontrol: ANNOUNCE's notice to every user
+    "channel.burst",         # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
+    "channel.clearmode",     # ccontrol: CLEARCHAN and REOP
+    "channel.invite",        # ccontrol: INVITE
+    "channel.kick",          # ccontrol: KICK and CLEARCHAN -d
+    "channel.mode",          # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
+    "channel.opmode",        # ccontrol: REOP
+    "channel.topic",         # ccontrol: TOPIC by the server
+    "gline",                 # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
+    "jupe",                  # ccontrol: JUPE and UNJUPE
+    "pseudo",                # ccontrol: its pseudo-user and ANNOUNCE's temporary user
+    "query.answer",          # ccontrol: answers the registration checks (connection limits)
+    "query.xquery",          # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
+    "server.notice",         # debug: replies sent by the server; ccontrol: SAY -s and DO -s, sent by the server
+    "user.opmode",           # ccontrol: remote oper (auto_op)
+    "user.tls.fingerprint",  # ccontrol: WHOIS shows TLS certificate fingerprints (optional: without it WHOIS leaves them out)
 ]
 nicks = [
-    "A",                  # ccontrol: its temporary user (ANNOUNCE speaks as it)
-    "UWorld",             # ccontrol: its pseudo-user
+    "A",                     # ccontrol: its temporary user (ANNOUNCE speaks as it)
+    "UWorld",                # ccontrol: its pseudo-user
 ]
-max_pseudo_users = 2      # ccontrol: 1 pseudo-user + 1 temporary user
-umodes = "oiwdk"          # ccontrol: +iodkw on its pseudo-user, +ik on its temporary user
+max_pseudo_users = 2         # ccontrol: 1 pseudo-user + 1 temporary user
+umodes = "oiwdk"             # ccontrol: +iodkw on its pseudo-user, +ik on its temporary user
 oper_classes = [
-    "oper",               # ccontrol: auto_op; [oper_classes] names none, so every oper gets this default class
+    "oper",                  # ccontrol: auto_op; [oper_classes] names none, so every oper gets this default class
 ]
 
-[[registration.check]]    # ccontrol: connection limits; fails open
+[[registration.check]]       # ccontrol: connection limits; fails open
 name = "rustworld-ccontrol"
 server = "uworld.undernet.org"
 kind = "dronecheck"

@@ -535,7 +535,7 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | `query.xquery` | `XQuery`: an `XQUERY` to a server, whose reply lines come back; [`ctx.account_id`](#account-ids) uses it to ask the channel service |
 | `user.opmode` | `UserOpMode` (from the member's server): make a user an operator, remove its operator status, hide its host. `Oper { class }` gives a class of the grant's `oper_classes` (`None`: its first) and re-classes a user this member opered; a class the grant does not list is refused (`operator class not granted`). From rules version 2 the grant may list no `oper_classes`: then `Deoper` and `HideHost` work and every `Oper` is refused |
 | `channel.ts` | Reserved (rules version 2): in ircu3 a service's `MODE`/`OPMODE` with the channel's timestamp; no action requires it yet |
-| `user.tls.fingerprint` | Reserved (rules version 2): in ircu3 reading a user's TLS client certificate fingerprint; nothing in RustWorld reads it yet |
+| `user.tls.fingerprint` | Reading users' TLS client certificate fingerprints (rules version 2): [`ctx.tls_fingerprint`](#tls-fingerprints). No action requires it |
 
 Details that surprise people:
 
@@ -544,7 +544,7 @@ Details that surprise people:
 - `Source::Pseudo` messages, joins and so on need only `pseudo`; the same action as `Source::Server` or
   `Source::PseudoAct` needs the more specific scope. `Kill` and `Gline` need theirs from every source.
 - `channel.join`, `user.mode`, `sasl.answer`, `sline`, `channel.ts` and `user.tls.fingerprint` are valid scope names (you can grant them in config, and the signed network
-  config knows them), but no `Action` requires them yet. `Action::required_scope_name` is authoritative.
+  config knows them), but no `Action` requires them yet (`user.tls.fingerprint` is for reading, not acting). `Action::required_scope_name` is authoritative.
 
 ### Choosing the source
 
@@ -753,6 +753,18 @@ if net.clone_count(&block) >= 5 || net.ident_clone_count(&check.ident, &block) >
     ctx.answer_check(query, CheckAnswer::Deny("Too many connections from your network".into()))?;
 }
 ```
+
+### TLS fingerprints
+
+`ctx.tls_fingerprint(session)` returns the user's TLS client certificate fingerprint, `Option<String>`: the SHA-256 of
+the certificate as 64 lowercase hex digits, as ircu3 replicates it from rules version 2 (users introduced before rules
+2 have none until a resume or a Hydra promotion records theirs). It is `None` for a user without a certificate, an
+unknown session, a network below rules 2, and whenever the module is not granted `user.tls.fingerprint`. As in ircu3,
+where `ServiceCore::tls_fingerprint` needs the scope, the fingerprints reach the core only while the member's network
+grant holds `user.tls.fingerprint`: without it the live state (`ctx.snapshot()`, `State::tls_fingerprints`) carries
+none, and neither do the `UserTlsFingerprint` hints. Read them through `ctx.tls_fingerprint`, not from the state: only it
+checks the module's own grant. Declare the scope in the manifest; the daemon only warns when the network grant lacks
+it, so a module can treat it as optional (`None` everywhere).
 
 ### Account IDs
 

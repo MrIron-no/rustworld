@@ -14,7 +14,7 @@ use ircu3_irc::server::ServerTimer;
 use ircu3_node::config::Member as NetMember;
 use ircu3_node::io::LinkId;
 use ircu3_service::types::{
-    LogEvent, MsgTarget as IrcTarget, OriginId, RequestId, Scope, Stamp, Time,
+    LogEvent, MsgTarget as IrcTarget, OriginId, Payload, RequestId, Scope, Stamp, Time,
 };
 use ircu3_service::{Action as IrcAction, Event, Host, RunnerHandle, ServiceCore};
 use rustworld_mesh::{
@@ -263,13 +263,27 @@ impl Member {
         self.st.outbox.push(update);
     }
 
+    /// Whether the member's grant holds `user.tls.fingerprint`, which ircu3's `ServiceCore::tls_fingerprint` needs.
+    fn reads_tls_fingerprints(&self) -> bool {
+        self.core
+            .grant()
+            .is_some_and(|g| g.has(Scope::UserTlsFingerprint))
+    }
+
     /// The live state, cloned for the core. Records the time for the clone-rate floor.
     ///
     /// ircu3 exposes the live state only as a `&State`, so handing it to the core is a deep clone, O(network size);
     /// there is no cheap shared snapshot yet. The clone's duration is logged at DEBUG.
+    ///
+    /// The member's replica holds every user's TLS fingerprint whatever its grant; ircu3 gives one out only with
+    /// `user.tls.fingerprint` (`ServiceCore::tls_fingerprint`). Without the scope the clone carries none.
     fn clone_state(&mut self) -> Arc<State> {
         let started = Instant::now();
-        let state = Arc::new(self.core.state().clone());
+        let mut state = self.core.state().clone();
+        if !self.reads_tls_fingerprints() {
+            state.tls_fingerprints.clear();
+        }
+        let state = Arc::new(state);
         tracing::debug!(
             target: TARGET,
             elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
@@ -298,6 +312,9 @@ impl Member {
         for (inserted, f) in self.st.ahead.iter_mut().filter_map(Option::take) {
             hints.extend(inserted);
             full |= f;
+        }
+        if !self.reads_tls_fingerprints() {
+            redact_tls_fingerprints(&mut hints);
         }
         let state = self.clone_state();
         self.st.outbox.push(MeshUpdate::Live {
@@ -774,6 +791,16 @@ impl Member {
         }
         if let Some(w) = link_check(&mut self.st.link_check, &self.core, now) {
             self.emit(MeshUpdate::Warning(w));
+        }
+    }
+}
+
+/// Clears the fingerprint of every `UserTlsFingerprint` among `hints`, for a member without `user.tls.fingerprint`:
+/// applied to a state without fingerprints they then leave it without any, as [`Member::clone_state`] hands it over.
+fn redact_tls_fingerprints(hints: &mut [LogEvent]) {
+    for hint in hints {
+        if let Payload::UserTlsFingerprint { fingerprint, .. } = &mut hint.payload {
+            *fingerprint = None;
         }
     }
 }

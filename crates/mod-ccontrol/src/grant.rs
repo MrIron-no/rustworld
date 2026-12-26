@@ -11,7 +11,7 @@ use crate::access::Level;
 use crate::config::{Config, FALLBACK_OPER_CLASS};
 
 /// Why the module needs each scope it asks for.
-const SCOPE_NOTES: [(Scope, &str); 15] = [
+const SCOPE_NOTES: [(Scope, &str); 16] = [
     (
         Scope::Pseudo,
         "its pseudo-user and ANNOUNCE's temporary user",
@@ -44,6 +44,10 @@ const SCOPE_NOTES: [(Scope, &str); 15] = [
     (
         Scope::QueryXquery,
         "ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)",
+    ),
+    (
+        Scope::UserTlsFingerprint,
+        "WHOIS shows TLS certificate fingerprints (optional: without it WHOIS leaves them out)",
     ),
 ];
 

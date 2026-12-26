@@ -333,6 +333,8 @@ fn manifest(config: &Config) -> Manifest {
             Scope::UserOpmode,
             Scope::AccountLookup,
             Scope::QueryXquery,
+            // Optional: without it WHOIS leaves the fingerprint out.
+            Scope::UserTlsFingerprint,
         ]),
         // The CODER command SHUTDOWN stops the whole daemon; REHASH, STATUS and the module list need it too.
         control: true,
@@ -711,6 +713,7 @@ msgchan = "#log"
                 Scope::UserOpmode,
                 Scope::AccountLookup,
                 Scope::QueryXquery,
+                Scope::UserTlsFingerprint,
             ])
         );
     }

@@ -104,8 +104,9 @@ pub enum Scope {
     /// `channel.ts`: reserved. In ircu3 (rules version 2) a `ModeTs` or `OpModeTs` with a non-zero timestamp needs it
     /// with `channel.mode` or `channel.opmode`; no RustWorld action requires it yet.
     ChannelTs,
-    /// `user.tls.fingerprint`: reserved. In ircu3 (rules version 2) `ServiceCore::tls_fingerprint` needs it to read a
-    /// user's TLS client certificate fingerprint; no RustWorld query uses it yet.
+    /// `user.tls.fingerprint`: reading users' TLS client certificate fingerprints (rules version 2), through
+    /// [`Ctx::tls_fingerprint`](crate::Ctx::tls_fingerprint). No action needs it. As ircu3's
+    /// `ServiceCore::tls_fingerprint`, the adapter hands over fingerprints only while the member's grant holds it.
     UserTlsFingerprint,
 }
 

@@ -120,6 +120,15 @@ event. The state carried by the latest update is always the truth.
   newest state, hints appended in order, `full` if any was, the latest frontier given. `Linked`, `Lost` and
   `Snapshot` are barriers that `Live`s do not merge across. `Message`, `Query`, `Outcome` and `Warning` updates wait
   in the same queue and are never dropped (`outbox.rs`).
+- **TLS fingerprints.** ircu3's replica holds every user's TLS client certificate fingerprint
+  (`State::tls_fingerprints`, rules 2) whatever the member's grant; `ServiceCore::tls_fingerprint` alone checks the
+  scope, and returns an error without it. The adapter mirrors that: while the grant lacks `user.tls.fingerprint`,
+  every state it hands over (`Live` and `Snapshot`) has `tls_fingerprints` cleared and every `UserTlsFingerprint`
+  among the hints has its fingerprint set to `None`, so the state still moves exactly by its hints. Below rules 2
+  ircu3 records none, so there is nothing to clear. A grant that gains the scope shows the fingerprints from the next
+  update on (derive compares no fingerprint, so no module event marks the change). Modules read them with
+  `Ctx::tls_fingerprint`, which also needs the module to be granted the scope (`member.rs` `clone_state`,
+  `ctx/net.rs`).
 
 ## Messages
 
@@ -327,7 +336,8 @@ once more on apply. RustWorld's local check is deliberately coarser where ircu3'
 | `DirectedReply` | none | none |
 
 `user.mode` has no RustWorld `Action`. `channel.ts` and `user.tls.fingerprint` (rules 2) are recognised in grants, but
-no `Action` needs them yet. `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
+no `Action` needs them yet. `user.tls.fingerprint` is for reading: the adapter hands the core users' TLS fingerprints
+only while the grant holds it (see **TLS fingerprints** under [Live state](#live-state)). `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
 the network's spam filter (`Event::Spam`, `ServiceCore::reply_spam`), which RustWorld is not; no `Action` needs it.
 
 ## Registration checks and SASL
@@ -522,7 +532,7 @@ What moved in the service API and the replicated state between the two pins, and
 |---|---|---|
 | Mesh protocol 1 retired: the build speaks protocols 2 and 3 only, so it cannot link to a member that speaks only 1 (any build before `5f40bb69`'s successor `16b9b068`). No change to the service API | None in code. The network must run `16b9b068` or later before RustWorld moves to this pin; operating.md says so | |
 | Rules version 2 released (`rules::SUPPORTED_MAX_RULES = 2`, advertised by default). The network activates it by itself, one-way, once every server advertises it; service members do not count and a service member that does not support the active version halts, so services are upgraded first. On rules 1 nothing changes on the wire or in the encodings | A member with no `max_rules_version` now runs up to 2 (`NodeConfig::runnable_max_rules`, unchanged code). `MemberConfig::highest_rules_version` gives that version to `rustworld grant` | `config/member.rs` |
-| Rules 2: users' TLS client certificate fingerprints are replicated (`Payload::UserTlsFingerprint`, event 47; `State::tls_fingerprints`; `P10Op::TlsFingerprint`), readable by a service member through `ServiceCore::tls_fingerprint(session)` with the new scope `user.tls.fingerprint` (bit 26). `InjectOp::Introduce` gains `tls_fingerprint`, refused from a service member; new `InjectOp::TlsFingerprint` | `Scope::UserTlsFingerprint` is recognised in a grant and in a module's `scopes`; nothing reads fingerprints yet. Pseudo-users are introduced with `tls_fingerprint: None`. The live-update footprint admits the user of a `UserTlsFingerprint` hint (derive compares no fingerprint, so it adds nothing) | `scope.rs`, `footprint.rs`, `workarounds::introduce_op` |
+| Rules 2: users' TLS client certificate fingerprints are replicated (`Payload::UserTlsFingerprint`, event 47; `State::tls_fingerprints`; `P10Op::TlsFingerprint`), readable by a service member through `ServiceCore::tls_fingerprint(session)` with the new scope `user.tls.fingerprint` (bit 26). `InjectOp::Introduce` gains `tls_fingerprint`, refused from a service member; new `InjectOp::TlsFingerprint` | `Scope::UserTlsFingerprint` is recognised in a grant and in a module's `scopes`; the fingerprints reach the core's state only while the grant holds it, and modules read them with `Ctx::tls_fingerprint` (ccontrol's WHOIS). Pseudo-users are introduced with `tls_fingerprint: None`. The live-update footprint admits the user of a `UserTlsFingerprint` hint (derive compares no fingerprint, so it adds nothing) | `scope.rs`, `footprint.rs`, `workarounds::introduce_op` |
 | Rules 2: `ServiceAct::ModeTs` and `OpModeTs { channel, changes, ts }`, a service's `MODE`/`OPMODE` with the channel's timestamp (GNUWorld's `Mode(chan, modes, channelTS)`): an older `ts` becomes the channel's without a wipe, an equal one applies, a newer one is refused (`Refusal::NewerTs`), 0 is a plain `Mode`. A non-zero `ts` needs the new scope `channel.ts` (bit 25) with `channel.mode`/`channel.opmode`; below rules 2 the act is refused (`Refusal::Rules`). Shown to clients as `Mode`/`OpMode` | `Scope::ChannelTs` is recognised; RustWorld submits neither act yet. Another member's `ModeTs`/`OpModeTs` is classified as its `Mode`/`OpMode` is: it widens the footprint to the channel and credits its op and voice changes to the pseudo-user (or the server) as `MemberStatus::by` | `scope.rs`, `footprint.rs`, `derive/hints.rs` |
 | Rules 2: a heal compares channel timestamps in whole seconds (`rules::channel_ts_in_seconds`), as ircu2's `BURST`; the gateway sends a channel TS lowered outside a net junction as a `MODE` with the timestamp instead of a `BURST` | None: apply-side; the live state arrives already merged | |
 | Rules 2: a `[[service]]` grant with `user.opmode` may list no `oper_classes` (`rules::OPMODE_WITHOUT_CLASS_RULES = 2`, `rules::opmode_without_class`): `HideHost` and `Deoper` are allowed, `Oper` is refused (`Refusal::OperClass`, "service: operator class not granted"). On rules 1 a signed config with such a grant is refused, as before. `service::check_all(config, rules_version)` and `NetConfig::check_at(rules_version)` check it at a version; `NetConfig::check` is `check_at(INITIAL_RULES)` | `grant::merge` takes the rules version and warns about a module that needs `user.opmode` but names no operator class only below rules 2; `rustworld grant` passes the member's highest version (`MemberConfig::highest_rules_version`). mod.ccontrol's auto_op stays inert on a grant without classes, since it gives `+o`. The fake mesh already refused only `Oper` without a class | `grant.rs`, `rustworld/src/grant.rs` |

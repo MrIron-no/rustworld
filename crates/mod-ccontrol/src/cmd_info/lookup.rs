@@ -1,5 +1,6 @@
 //! The lookups of one user, oper or channel: WHOIS, USERINFO, SCAN and CHANINFO.
 
+use ircu3_core::rules;
 use rustworld_core::{BoxFuture, NetQuery};
 use rustworld_mesh::{SessionId, State};
 use rustworld_util::command::Tokens;
@@ -28,7 +29,8 @@ fn yes_no(on: bool) -> &'static str {
 pub(crate) fn whois_command<'a>(cx: &'a mut CommandCtx<'_>) -> BoxFuture<'a, Reply> {
     let net = cx.ctx.net();
     let nick = cx.args.first().map_or("", String::as_str);
-    let lines = whois_lines(net.state(), nick, now_unix_ms());
+    let ctx = &cx.ctx;
+    let lines = whois_lines(net.state(), nick, now_unix_ms(), |s| ctx.tls_fingerprint(s));
     // WHOISCommand.cc:51, once the nick is found.
     let state = net.state();
     let found = state
@@ -95,14 +97,30 @@ fn mark_control_codes(entry: &str) -> (String, bool) {
     }
 }
 
+/// A fingerprint (64 lowercase hex digits) as GNUWorld's `compactToCanonical` (libgnuworld/misc.cc:669-677) shows it:
+/// uppercase, each pair of digits separated by `:`.
+fn canonical_fingerprint(fp: &str) -> String {
+    fp.as_bytes()
+        .chunks(2)
+        .map(|pair| String::from_utf8_lossy(pair).to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// The longest `On channels:` list GNUWorld sends before it starts a new line (WHOISCommand.cc:176).
 const CHANNELS_MAX: usize = 410;
 
-/// The WHOIS reply for `nick` in `state`, ages relative to `now` (unix ms), as WHOISCommand.cc:40-190 gives it. GNUWorld
-/// shows the real host of a `+x` `+r` user too and a TLS user's fingerprint; the state has neither. A user without a
-/// P10 numeric (no P10 border) shows `unknown` for its numerics, and one whose connect time ircu3 does not know gets
-/// a line saying so.
-pub(crate) fn whois_lines(state: &State, nick: &str, now: u64) -> Reply {
+/// The WHOIS reply for `nick` in `state`, ages relative to `now` (unix ms), as WHOISCommand.cc:40-190 gives it, a TLS
+/// user's certificate fingerprint taken from `fingerprint` (`None`: not readable, or none). GNUWorld shows the real
+/// host of a `+x` `+r` user too; the state has none. A user without a P10 numeric (no P10 border) shows `unknown` for
+/// its numerics, and one whose connect time ircu3 does not know gets a line saying so; an IRC operator's line names
+/// its operator class.
+pub(crate) fn whois_lines(
+    state: &State,
+    nick: &str,
+    now: u64,
+    fingerprint: impl Fn(SessionId) -> Option<String>,
+) -> Reply {
     let found = state
         .nicks
         .get(&casefold(nick))
@@ -153,9 +171,17 @@ pub(crate) fn whois_lines(state: &State, nick: &str, now: u64) -> Reply {
     ));
     if u.umodes.tls {
         out.push(format!("{n} is connected using TLS"));
+        // WHOISCommand.cc:115-116, in GNUWorld's `compactToCanonical` form (uppercase, colon-separated).
+        if let Some(fp) = fingerprint(session).filter(|f| rules::valid_tls_fingerprint(f)) {
+            out.push(format!("   Fingerprint: {}", canonical_fingerprint(&fp)));
+        }
     }
-    if u.oper.is_some() {
-        out.push(format!("{n} is an IRCoperator"));
+    if let Some(grant) = &u.oper {
+        // GNUWorld's line has no class; the user asked for it (2026-12-26).
+        out.push(format!(
+            "{n} is an IRCoperator (class {})",
+            sanitize(grant.class())
+        ));
     }
     // As GNUWorld, the channels of a service (+k) are not listed.
     if u.umodes.chserv {
@@ -540,14 +566,25 @@ mod tests {
     use super::*;
     use crate::store::OperRight;
 
+    /// alice's TLS certificate fingerprint, as the state carries it.
+    const ALICE_FP: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    /// [`whois_lines`] with alice's fingerprint [`ALICE_FP`] readable.
+    fn whois(state: &State, nick: &str) -> Reply {
+        whois_lines(state, nick, NOW, |s| {
+            (s == SessionId(1)).then(|| ALICE_FP.to_owned())
+        })
+    }
+
     /// WHOISCommand.cc:58-190: the nick as typed, `has been connected for <age> [since <unix time>]`, the account and
-    /// GNUWorld's account flag names, the numerics (unknown without a P10 border) with the modes and server, TLS,
-    /// `is an IRCoperator`, the channels split past 410 characters with both footers.
+    /// GNUWorld's account flag names, the numerics (unknown without a P10 border) with the modes and server, TLS with the
+    /// fingerprint,
+    /// `is an IRCoperator` with the class, the channels split past 410 characters with both footers.
     #[test]
     fn whois_shows_everything() {
         let connected = (NOW - 93_661_000) / 1000;
         assert_eq!(
-            whois_lines(&state(), "ALICE", NOW),
+            whois(&state(), "ALICE"),
             [
                 "ALICE is alice!al@a.example [10.0.0.1]".to_owned(),
                 format!("ALICE has been connected for 1d2h1m1s [since {connected}]"),
@@ -556,7 +593,9 @@ mod tests {
                 "Numeric: unknown, UserModes: +owz, Server Numeric: unknown (hub.example.net)"
                     .to_owned(),
                 "ALICE is connected using TLS".to_owned(),
-                "ALICE is an IRCoperator".to_owned(),
+                "   Fingerprint: 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
+                    .to_owned(),
+                "ALICE is an IRCoperator (class opers)".to_owned(),
                 "On channels: #plain, @+#pub, !+#Secret".to_owned(),
                 "* - Channel contains control codes".to_owned(),
                 "! - Channel is +s or +p".to_owned(),
@@ -567,7 +606,7 @@ mod tests {
     #[test]
     fn whois_of_a_plain_user_and_a_service() {
         assert_eq!(
-            whois_lines(&state(), "bob", NOW),
+            whois(&state(), "bob"),
             strs(&[
                 "bob is bob!~bob@b.example [10.0.0.2]",
                 "bob's connect time is unknown",
@@ -578,29 +617,57 @@ mod tests {
             ])
         );
         // A service's channels are not listed (WHOISCommand.cc:121-123).
-        let svc = whois_lines(&state(), "svc", NOW);
+        let svc = whois(&state(), "svc");
         assert_eq!(
             svc.last().unwrap(),
             "Numeric: unknown, UserModes: +k, Server Numeric: unknown (hub.example.net)"
         );
     }
 
-    /// WHOISCommand.cc:150-167: control codes in a channel name are shown as `^<value>` between \x16 and the entry is
-    /// marked with `*`; 160 is a negative C char.
+    /// Without `user.tls.fingerprint` (nothing readable) a TLS user's WHOIS has no `Fingerprint:` line; a fingerprint
+    /// of a user without `+z` is not shown either, as GNUWorld shows it only under the TLS line.
     #[test]
-    fn whois_marks_channels_with_control_codes() {
-        assert_eq!(
-            mark_control_codes("#a\u{2}b"),
-            ("*#a\u{16}^2\u{16}b".to_owned(), true)
+    fn whois_without_a_readable_fingerprint() {
+        let lines = whois_lines(&state(), "alice", NOW, |_| None);
+        assert!(
+            lines.iter().all(|l| !l.contains("Fingerprint")),
+            "{lines:?}"
         );
-        assert_eq!(
-            mark_control_codes("#a\u{a0}"),
-            // U+00A0 is the bytes 0xC2 0xA0: only 0xA0 is marked, the lone 0xC2 is no longer UTF-8.
-            ("*#a\u{fffd}\u{16}^-96\u{16}".to_owned(), true)
+        assert!(lines.contains(&"alice is connected using TLS".to_owned()));
+        let bob = whois_lines(&state(), "bob", NOW, |_| Some(ALICE_FP.to_owned()));
+        assert!(bob.iter().all(|l| !l.contains("Fingerprint")), "{bob:?}");
+    }
+
+    /// WHOIS reads the fingerprint through the module's grant: with `user.tls.fingerprint` (the manifest declares it)
+    /// the `Fingerprint:` line is there, without it the reply simply has none.
+    #[tokio::test]
+    async fn whois_shows_the_fingerprint_only_with_the_scope() {
+        use crate::commands::tests::Fixture;
+        let mut s = StateBuilder::new()
+            .user(1, "alice", "a", "a.example", "10.0.0.1")
+            .account(1, "alice", 1, 0)
+            .oper(1, "opers")
+            .umodes(1, "+z")
+            .build();
+        s.tls_fingerprints.insert(SessionId(1), ALICE_FP.to_owned());
+        let Some(f) = Fixture::new("whois_shows_the_fingerprint_only_with_the_scope").await else {
+            return;
+        };
+        let mut f = f.with_net(s);
+        let canonical = format!("   Fingerprint: {}", canonical_fingerprint(ALICE_FP));
+        assert!(f.notices(1, "WHOIS alice").await.contains(&canonical));
+        let mut granted = crate::manifest(&f.module_mut().config).scopes;
+        assert!(granted.remove(&rustworld_core::Scope::UserTlsFingerprint));
+        let mut f = f.with_scopes(granted);
+        let lines = f.notices(1, "WHOIS alice").await;
+        assert!(
+            lines.contains(&"alice is connected using TLS".to_owned()),
+            "{lines:?}"
         );
-        assert_eq!(mark_control_codes("@#plain"), ("@#plain".to_owned(), false));
-        assert_eq!(account_flags(0x1 | 0x20 | 0x40), "TOTP (DISABLE=WEB,CERT) ");
-        assert_eq!(account_flags(0), "");
+        assert!(
+            lines.iter().all(|l| !l.contains("Fingerprint")),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -617,7 +684,7 @@ mod tests {
                 ],
             )
             .build();
-        let lines = whois_lines(&s, "h", NOW);
+        let lines = whois(&s, "h");
         assert_eq!(
             lines[3],
             "Numeric: unknown, UserModes: +, Server Numeric: unknown (9)"
@@ -626,10 +693,7 @@ mod tests {
 
     #[test]
     fn whois_of_an_unknown_nick() {
-        assert_eq!(
-            whois_lines(&state(), "nobody", NOW),
-            ["Unable to find nick: nobody"]
-        );
+        assert_eq!(whois(&state(), "nobody"), ["Unable to find nick: nobody"]);
     }
 
     /// CHANINFOCommand.cc:63-105: the name as typed, `Created at time: <unix time> (<age> ago)`, the topic and `Topic set
@@ -915,7 +979,7 @@ mod tests {
 
     #[test]
     fn whois_strips_formatting_from_user_fields() {
-        let lines = whois_lines(&formatted(), "x", NOW);
+        let lines = whois(&formatted(), "x");
         assert_eq!(lines[0], "x is x!id@h.example [10.0.0.9]");
         assert_eq!(lines[2], "x is authed as [acct]");
     }

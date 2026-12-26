@@ -464,34 +464,35 @@ config with mod.ccontrol the only module enabled (its example file: `nick = "UWo
 [[service]]
 member = "uworld.undernet.org"
 scopes = [
-    "account.lookup",     # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
-    "broadcast",          # ccontrol: ANNOUNCE's notice to every user
-    "channel.burst",      # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
-    "channel.clearmode",  # ccontrol: CLEARCHAN and REOP
-    "channel.invite",     # ccontrol: INVITE
-    "channel.kick",       # ccontrol: KICK and CLEARCHAN -d
-    "channel.mode",       # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
-    "channel.opmode",     # ccontrol: REOP
-    "channel.topic",      # ccontrol: TOPIC by the server
-    "gline",              # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
-    "jupe",               # ccontrol: JUPE and UNJUPE
-    "pseudo",             # ccontrol: its pseudo-user and ANNOUNCE's temporary user
-    "query.answer",       # ccontrol: answers the registration checks (connection limits)
-    "query.xquery",       # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
-    "server.notice",      # ccontrol: SAY -s and DO -s, sent by the server
-    "user.opmode",        # ccontrol: remote oper (auto_op)
+    "account.lookup",        # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the policy backend
+    "broadcast",             # ccontrol: ANNOUNCE's notice to every user
+    "channel.burst",         # ccontrol: its pseudo-user burst-joins its channels opped, with +isn
+    "channel.clearmode",     # ccontrol: CLEARCHAN and REOP
+    "channel.invite",        # ccontrol: INVITE
+    "channel.kick",          # ccontrol: KICK and CLEARCHAN -d
+    "channel.mode",          # ccontrol: MODE, OP, DEOP, MODERATE, UNMODERATE and opping IRC operators in the oper channels
+    "channel.opmode",        # ccontrol: REOP
+    "channel.topic",         # ccontrol: TOPIC by the server
+    "gline",                 # ccontrol: GLINE, FORCEGLINE, REMGLINE, channel G-lines and the connection limits' automatic G-lines
+    "jupe",                  # ccontrol: JUPE and UNJUPE
+    "pseudo",                # ccontrol: its pseudo-user and ANNOUNCE's temporary user
+    "query.answer",          # ccontrol: answers the registration checks (connection limits)
+    "query.xquery",          # ccontrol: ADDUSER of an account nobody is logged in to: its ID from the channel service (XQUERY ISUSER)
+    "server.notice",         # ccontrol: SAY -s and DO -s, sent by the server
+    "user.opmode",           # ccontrol: remote oper (auto_op)
+    "user.tls.fingerprint",  # ccontrol: WHOIS shows TLS certificate fingerprints (optional: without it WHOIS leaves them out)
 ]
 nicks = [
-    "A",                  # ccontrol: its temporary user (ANNOUNCE speaks as it)
-    "UWorld",             # ccontrol: its pseudo-user
+    "A",                     # ccontrol: its temporary user (ANNOUNCE speaks as it)
+    "UWorld",                # ccontrol: its pseudo-user
 ]
-max_pseudo_users = 2      # ccontrol: 1 pseudo-user + 1 temporary user
-umodes = "oiwdk"          # ccontrol: +iodkw on its pseudo-user, +ik on its temporary user
+max_pseudo_users = 2         # ccontrol: 1 pseudo-user + 1 temporary user
+umodes = "oiwdk"             # ccontrol: +iodkw on its pseudo-user, +ik on its temporary user
 oper_classes = [
-    "oper",               # ccontrol: auto_op; [oper_classes] names none, so every oper gets this default class
+    "oper",                  # ccontrol: auto_op; [oper_classes] names none, so every oper gets this default class
 ]
 
-[[registration.check]]    # ccontrol: connection limits; fails open
+[[registration.check]]       # ccontrol: connection limits; fails open
 name = "rustworld-ccontrol"
 server = "uworld.undernet.org"
 kind = "dronecheck"
@@ -519,6 +520,9 @@ on_unreachable = "accept"
   `"oper"`, which every oper with `auto_op` then gets. The network config must define the classes. Leave `user.opmode` and `oper_classes` out where no oper uses `auto_op`.
 - `account.lookup` and `query.xquery`: [ADDUSER of an offline account](#adduser-of-an-offline-account). Without them
   ADDUSER adds only accounts someone is logged in to; `query.xquery` is used only with `[member] channel_service`.
+- `user.tls.fingerprint` (rules version 2): WHOIS shows a TLS user's certificate fingerprint. Optional: without it
+  (or on a network below rules 2) WHOIS leaves the `Fingerprint:` line out and the daemon warns at start. Grant it only
+  once every member of the network runs a build that knows rules 2's scopes.
 
 ## Differences from GNUWorld
 
@@ -555,11 +559,14 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
   or has `auto_op` turned off, and re-classes on a level change; an operator who opered himself is never deopered.
 - **WHOIS shows the account ID** of a logged-in user: `<nick> is authed as [<account>] (ID <id>)` (GNUWorld names the
   account only); the ID is left out when the network does not know it.
+- **WHOIS names the operator class** of an IRC operator: `<nick> is an IRCoperator (class <class>)`, the class of its
+  operator grant (GNUWorld's line has no class; the user's request of 2026-12-26).
 - **CONFIG `-GBCount` and `-GBInterval`** refuse 0: the network's pacing sends at least one G-line per interval of at
   least a second.
 - **Not ported:** passwords, notes, opernews, exceptions, the comlog table (the audit log replaces it), the `GetLAG` and
-  SSO flags (USERINFO leaves them out), the mailed reports and iauth, and real hosts, TLS fingerprints and the nick
-  time of WHOIS where the network state has none.
+  SSO flags (USERINFO leaves them out), the mailed reports and iauth, and real hosts and the nick time of WHOIS where
+  the network state has none. WHOIS shows a TLS user's `   Fingerprint: <AA:BB:...>` line as GNUWorld does when the
+  grant holds `user.tls.fingerprint` (see [Network grant](#network-grant)); without the scope it is left out.
 
 ## Importing from GNUWorld
 

@@ -175,6 +175,7 @@ fn the_example_with_ccontrol_gets_the_union_of_both_modules() {
             "query.xquery",
             "server.notice",
             "user.opmode",
+            "user.tls.fingerprint",
         ]
     );
     assert_eq!(strings(&service["nicks"]), ["A", "UWorld"]);
