@@ -139,8 +139,8 @@ fn two_sessions() -> Arc<State> {
     Arc::new(state)
 }
 
-/// SUSPENDME's refusals (SUSPENDMECommand.cc 37-64), the same text for a wrong password, a single session and a
-/// user already suspended.
+/// SUSPENDME's refusals (SUSPENDMECommand.cc 37-64): GNUWorld's one text for a wrong password; after the right one,
+/// a text of its own for a single session and for a user already suspended (R23, user decision 2026-12-26).
 #[tokio::test]
 async fn suspendme_refusals() {
     let Some((mut m, ctx, log, _net, _db)) = module_started_on(
@@ -162,7 +162,11 @@ async fn suspendme_refusals() {
     assert_eq!(one(&log, ALICE).await, NOT_LOGGED_IN);
     assert!(m.cache.bind(ALICE, alice, 1));
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME alicepass").await;
-    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED, "a single session");
+    assert_eq!(
+        one(&log, ALICE).await,
+        SUSPENDME_ONE_SESSION,
+        "a single session"
+    );
     assert!(m.cache.bind(BOB, alice, 1));
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME wrong").await;
     assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED, "a wrong password");
@@ -170,7 +174,7 @@ async fn suspendme_refusals() {
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME alicepass").await;
     assert_eq!(
         one(&log, ALICE).await,
-        SUSPENDME_FAILED,
+        SUSPENDME_ALREADY_SUSPENDED,
         "already suspended"
     );
 }
@@ -543,7 +547,7 @@ async fn suspendme_counts_wrong_passwords() {
     let alice = user_id(&m, "alice");
     assert!(m.cache.bind(ALICE, alice, 1));
     say(&mut m, &ctx, &net, ALICE, "SUSPENDME alicepass").await;
-    assert_eq!(one(&log, ALICE).await, SUSPENDME_FAILED);
+    assert_eq!(one(&log, ALICE).await, SUSPENDME_ONE_SESSION);
     assert_eq!(
         m.cache().user(alice).unwrap().rt.failed_logins,
         0,

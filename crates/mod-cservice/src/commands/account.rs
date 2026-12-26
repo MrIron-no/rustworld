@@ -29,8 +29,17 @@ pub const NEWPASS_MAX: usize = 50;
 pub const NEWPASS_MIN: usize = 6;
 /// NEWPASS's answer to a failed write (NEWPASSCommand.cc 152).
 pub const NEWPASS_FAILED: &str = "NEWPASS: Unable to commit to database";
-/// SUSPENDME's answer to every refusal (SUSPENDMECommand.cc 53, 58, 63).
+/// SUSPENDME's answer to a wrong password and to every refusal before the password is checked (SUSPENDMECommand.cc
+/// 53; GNUWorld's text for every refusal).
 pub const SUSPENDME_FAILED: &str = "Self-suspension failed.";
+/// SUSPENDME's answer to the right password from the account's only session (SUSPENDMECommand.cc 57-59: GNUWorld
+/// answers [`SUSPENDME_FAILED`]; R23, user decision 2026-12-26).
+pub const SUSPENDME_ONE_SESSION: &str =
+    "Self-suspension failed: you must be logged in from at least two clients.";
+/// SUSPENDME's answer to the right password of an account already suspended (SUSPENDMECommand.cc 62-64: GNUWorld
+/// answers [`SUSPENDME_FAILED`]; R23, user decision 2026-12-26).
+pub const SUSPENDME_ALREADY_SUSPENDED: &str =
+    "Self-suspension failed: your account is already suspended.";
 /// SUSPENDME's answer (SUSPENDMECommand.cc 71-72).
 pub const SUSPENDED: &str = "You have been globally suspended and will have level 0 access in all channels until \
                              you are unsuspended by a CService administrator.";
@@ -218,8 +227,13 @@ pub async fn suspendme(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
         m.notice(ctx, req.from, SUSPENDME_FAILED);
         return false;
     }
-    if sessions <= 1 || user.has(user_flags::F_GLOBAL_SUSPEND) {
-        m.notice(ctx, req.from, SUSPENDME_FAILED);
+    // R23 (user decision 2026-12-26): after the right password, each refusal says why.
+    if sessions <= 1 {
+        m.notice(ctx, req.from, SUSPENDME_ONE_SESSION);
+        return false;
+    }
+    if user.has(user_flags::F_GLOBAL_SUSPEND) {
+        m.notice(ctx, req.from, SUSPENDME_ALREADY_SUSPENDED);
         return false;
     }
     let shown = Cservice::mask_of(net, req.from, false).unwrap_or_default();

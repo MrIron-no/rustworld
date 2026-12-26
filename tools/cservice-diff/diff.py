@@ -1097,6 +1097,12 @@ def login_scenarios():
             return None
         strip = lambda ls: [re.sub(r", \d+\)$", ")", l) for l in ls]
         return "J10" if strip(g) == strip(r) else None
+    def r23(kind, g, r):
+        """R23 (the user's decision of 2026-12-26): after the right password, X2's SUSPENDME refusals say why
+        (`Self-suspension failed: <why>.`), X's are all `Self-suspension failed.` (SUSPENDMECommand.cc 57-64)."""
+        if kind != "replies":
+            return None
+        return "R23" if [re.sub(r"Self-suspension failed: [^.]*\.", "Self-suspension failed.", l) for l in r] == g else None
     D11 = {"all": lambda kind, g, r: "D11"}  # GNUWorld's NEWPASS body is off (USE_NEWPASS undefined); X2's is the full one
 
     def r28(kind, g, r):
@@ -1228,7 +1234,8 @@ def login_scenarios():
           src={2: [NP + "SYNTAX: NEWPASS <new passphrase>"]}))
     # --- SUSPENDME
     A(Scn("suspendme-not-logged-in", [], [("c1", "SUSPENDME whatever")]))
-    A(Scn("suspendme-one-session", ["lg_sm1"], [L("c1", "lg_sm1"), ("c1", f"SUSPENDME {P('lg_sm1')}")]))
+    A(Scn("suspendme-one-session (R23)", ["lg_sm1"], [L("c1", "lg_sm1"), ("c1", f"SUSPENDME {P('lg_sm1')}")],
+          expect={"all": r23}))
     A(Scn("suspendme-two-sessions-wrong-password", ["lg_sm2"],
           [L("c1", "lg_sm2"), L("c2", "lg_sm2"), ("c1", "SUSPENDME wrong")]))
     A(Scn("suspendme-two-sessions", ["lg_sm3"],
