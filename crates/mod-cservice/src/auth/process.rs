@@ -127,7 +127,10 @@ impl Cservice {
         let rate = self.failed_logins_rate();
         match (auth.result, &user) {
             (AuthResult::InvalidPass, Some(user)) => {
-                self.wrong_password_alert(ctx, net, user, &req.password, &client_mask, now);
+                // R39 (the user's decision of 2026-12-26): the check digit over the password alone, without the
+                // TOTP token (GNUWorld: over every word after the user name, cs:7290).
+                let password = self.typed(req, user).password;
+                self.wrong_password_alert(ctx, net, user, &password, &client_mask, now);
             }
             (AuthResult::FailedIpr, Some(user)) => {
                 // R38 (the user's decision of 2026-12-23): the relay line at most once per `FAILED_LOGINS_RATE` for
@@ -191,7 +194,7 @@ impl Cservice {
 
     /// The failed-login alert of a wrong password (cservice.cc 7266-7307): to `priv_relay_channel` when this failure
     /// takes user `user`'s count above `FAILED_LOGINS` (R26) and the last alert is older than `FAILED_LOGINS_RATE`
-    /// seconds (900 when 0), with the count including this failure and the check digit of `typed`; `client_mask` is
+    /// seconds (900 when 0), with the count including this failure and the check digit of `typed` (the password without a TOTP token, R39); `client_mask` is
     /// the client's real mask.
     pub(crate) fn wrong_password_alert(
         &mut self,

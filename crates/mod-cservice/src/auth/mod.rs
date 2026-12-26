@@ -119,6 +119,18 @@ pub struct Authenticated {
     pub user_id: Option<i32>,
 }
 
+/// A login's typed words split by [`Cservice::typed`].
+pub(crate) struct Typed {
+    /// Whether the client's fingerprint is the account's.
+    pub cert: bool,
+    /// The words TOTP needs (the password and the token, or the token alone), `None` when no token is needed.
+    pub need: Option<usize>,
+    /// The password: the words before the token, or every word when there is no token.
+    pub password: String,
+    /// The TOTP token: the last word, when one is needed and given.
+    pub token: Option<String>,
+}
+
 /// `variables` as GNUWorld's `unsigned int` reads them (`asInt()` into an unsigned variable).
 pub(crate) fn unsigned(v: i64) -> u32 {
     v as i32 as u32
@@ -172,6 +184,35 @@ impl Cservice {
         Some(format!("{}!{}@{host}", u.nick, u.ident))
     }
 
+    /// The words of `req.password` split for user `user` (cservice.cc 7059-7115): whether the client has the
+    /// account's fingerprint, how many words TOTP needs, the password (the words before the token) and the token (the
+    /// last word, when TOTP is needed and there are enough words).
+    pub(crate) fn typed(&self, req: &AuthRequest, user: &User) -> Typed {
+        let cert = !req.fingerprint.is_empty()
+            && self.cache.fingerprint_user(&req.fingerprint) == Some(user.id);
+        let scram = req.kind == AuthKind::Sasl(SaslMechanism::ScramSha256);
+        let st = words(&req.password);
+        let need = if self.config.enable_totp && user.has(user_flags::F_TOTP_ENABLED) {
+            if (cert && !user.has(user_flags::F_CERT_DISABLE_TOTP)) || scram {
+                Some(1)
+            } else if !cert {
+                Some(2)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let totp = need.is_some_and(|n| st.len() >= n);
+        let pass_end = if totp { st.len() - 1 } else { st.len() };
+        Typed {
+            cert,
+            need,
+            password: st[..pass_end].join(" "),
+            token: totp.then(|| st[pass_end].to_owned()),
+        }
+    }
+
     /// `authenticateUser` (cservice.cc 7025-7220) of `req` at local time `now` and database time `now_db`.
     ///
     /// For `Sasl(ScramSha256)` and `Sasl(External)` no password is checked: the caller must have verified the SCRAM
@@ -214,24 +255,14 @@ impl Cservice {
         let found = Some(user.id);
         // The fingerprint (step 5's), the token's place (step 7's) and so the typed password, worked out with no
         // effect, for R37's check before the refusals that would name the account's state.
-        let cert = !req.fingerprint.is_empty()
-            && self.cache.fingerprint_user(&req.fingerprint) == Some(user.id);
+        let Typed {
+            cert,
+            need,
+            password,
+            token,
+        } = self.typed(req, &user);
         let scram = sasl == Some(SaslMechanism::ScramSha256);
-        let st = words(&req.password);
-        let need = if self.config.enable_totp && user.has(user_flags::F_TOTP_ENABLED) {
-            if (cert && !user.has(user_flags::F_CERT_DISABLE_TOTP)) || scram {
-                Some(1)
-            } else if !cert {
-                Some(2)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let totp = need.is_some_and(|n| st.len() >= n);
-        let pass_end = if totp { st.len() - 1 } else { st.len() };
-        let password = st[..pass_end].join(" ");
+        let totp = token.is_some();
         let by_password = !cert && !scram && sasl != Some(SaslMechanism::External);
         let wrong_password =
             by_password && !crate::auth::crypto::password_matches(&user.password, &password);
@@ -278,8 +309,7 @@ impl Cservice {
                 .await;
         }
         // 10 (7160-7174): the token, at the local time (`time(NULL)`).
-        if totp {
-            let token = st.get(pass_end).copied().unwrap_or_default();
+        if let Some(token) = &token {
             match crate::auth::crypto::totp_valid(&user.totp_key, token, now.max(0) as u64) {
                 Err(_) => return fail(AuthResult::Error, found),
                 Ok(false) => return fail(AuthResult::InvalidToken, found),

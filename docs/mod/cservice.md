@@ -498,7 +498,7 @@ writes it only when there is none); the token (RFC 6238, 30 s steps, one step ei
 `LOGINS_FROM_SAME_IP` and `LOGINS_FROM_SAME_IP_AND_IDENT`). Each failure is GNUWorld's text, in English; all but the
 login delay and an internal error count for the client and the user. When a failure takes a user's count above
 `FAILED_LOGINS` (50), so from the 51st, the privileged relay channel is told the count, at most once per
-`FAILED_LOGINS_RATE` (900 s; 900 s when 0), with a check digit of the attempt for a wrong password; a failed IP
+`FAILED_LOGINS_RATE` (900 s; 900 s when 0), with a check digit of the password typed (without a TOTP token) for a wrong password; a failed IP
 restriction check is told to `relay_channel` at most once per `FAILED_LOGINS_RATE` for the user.
 
 A successful login warns the user's other sessions, records `users_lastseen` and a `LOGIN` row of `user_sec_history`,
@@ -638,8 +638,9 @@ Phase 3's are in the deviations file's phase 3 section: the login delay counted 
 fingerprint for LOGIN; LOGIN refused for a session that has an account or a name the mesh will not take; the flood
 relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
 stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; with TOTP
-off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user. SUSPENDME's refusals
-after the right password say why. Kept as GNUWorld, to ask: SUSPENDME's two-session minimum; a FRAUD user can log in; the check digit over the token too.
+off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user; SUSPENDME's refusals
+after the right password say why (its two-session minimum kept); the failed-login alert's check digit over the password
+without the TOTP token. Kept as GNUWorld, to ask: a FRAUD user can log in.
 
 Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the
 coder-role answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory

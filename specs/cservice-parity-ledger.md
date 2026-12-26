@@ -262,7 +262,7 @@ Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the dev
 | L8 | cservice_crypt.cc 223-268 | `make_scram_sha256_record`: PBKDF2-HMAC-SHA256, 4096 iterations, 16-byte salt | R auth/crypto.rs `scram_record_with_salt`, `make_scram_record`, `pbkdf2_sha256` | auth::crypto::tests::a_scram_record_matches_an_independent_computation, auth::crypto::tests::pbkdf2_matches_rfc_7914 | same |
 | L9 | cservice_crypt.cc 45-87, 160-221 | `parse_scram_sha256_record` and its errors | R auth/crypto.rs `parse_scram_record` | auth::crypto::tests::scram_records_round_trip | same |
 | L10 | cs:7160-7174 | `oath_totp_validate(key, len, time(NULL), 30, 0, 1, token)`: RFC 6238 SHA-1, one step either side, 6-8 digits; a bad key AUTH_ERROR | R auth/crypto.rs `totp_valid`, `hotp`, `base32_decode` | auth::crypto::tests::totp_matches_rfc_6238, auth::crypto::tests::the_totp_window_is_one_step, auth::crypto::tests::bad_totp_keys_are_errors | same; the empty key: fixed (R11) |
-| L11 | cs:7281-7299 | The alert's check digit | R auth/crypto.rs `failed_login_checksum` | auth::crypto::tests::the_failed_login_checksum | same |
+| L11 | cs:7281-7299 | The alert's check digit; over the password without the TOTP token (GNUWorld: the token included, cs:7290) | R auth/crypto.rs `failed_login_checksum`; auth/process.rs `process_authentication`, auth/mod.rs `typed` | auth::crypto::tests::the_failed_login_checksum, auth::tests::the_alert_checksum_leaves_the_token_out | same; the token left out: deviation (R39, the user's decision of 2026-12-26) |
 
 ### Admin level and IP restriction (task 3)
 
@@ -362,7 +362,7 @@ Spec: specs/2026-12-24-mod-cservice-phase-3.md. Deviations R1-R30 are in the dev
 - `lower(users.email)` is indexed in GNUWorld's schema (`users_email_idx`, doc/cservice.sql 253), so HELLO's
   `lower(email) = lower($1)` uses it; nothing is added to the schema.
 
-Status tally (L1-L67; 67 rows): new 4 (L1, L37, L66, L67), same 43 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L60, L61), fixed 10 (L5, L7, L29, L31, L32, L47, L52, L56, L62, L63), deviation 7 (L13, L20, L23, L54, L59, L64, L65), later 3 (L49, L50, L51). Untested: L49, L50, L51 (nothing ported). Phase 5 closed L50 (same, tested). The user's decision of 2026-12-23 fixed L31 (R26), L32 (R30, R38) and L47 (R21), and parts of L27 (R25), L34 and L43 (R27), L36 and L45 (R28). The user's decision of 2026-12-26 made L59 a deviation (R23).
+Status tally (L1-L67; 67 rows): new 4 (L1, L37, L66, L67), same 43 (L2, L3, L4, L6, L8, L9, L10, L11, L12, L14, L15, L16, L17, L18, L19, L21, L22, L24, L25, L26, L27, L28, L30, L33, L34, L35, L36, L38, L39, L40, L41, L42, L43, L44, L45, L46, L48, L53, L55, L57, L58, L60, L61), fixed 10 (L5, L7, L29, L31, L32, L47, L52, L56, L62, L63), deviation 7 (L13, L20, L23, L54, L59, L64, L65), later 3 (L49, L50, L51). Untested: L49, L50, L51 (nothing ported). Phase 5 closed L50 (same, tested). The user's decision of 2026-12-23 fixed L31 (R26), L32 (R30, R38) and L47 (R21), and parts of L27 (R25), L34 and L43 (R27), L36 and L45 (R28). The user's decision of 2026-12-26 made L59 a deviation (R23) and left the TOTP token out of L11's check digit (R39).
 
 ## Phase 4: access computation and read commands (2026-12-24)
 

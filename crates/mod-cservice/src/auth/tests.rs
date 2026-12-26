@@ -259,6 +259,46 @@ async fn the_alert_fires_on_the_fifty_first_failure() {
     assert_eq!(sent(&log).await.len(), 2);
 }
 
+/// R39 (the user's decision of 2026-12-26): with TOTP on, the alert's check digit is taken over the password alone,
+/// the words before the token (GNUWorld: over every word after the user name, the token included, cs:7290).
+#[tokio::test]
+async fn the_alert_checksum_leaves_the_token_out() {
+    let setup = passwords(
+        "UPDATE users SET flags = 1024, totp_key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' WHERE user_name = 'alice';",
+    );
+    let Some((mut m, ctx, log, net, _db)) =
+        module_started("auth_alert_totp", "enable_totp = true", &setup).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    m.cache.user_mut(alice).unwrap().rt.failed_logins = 50;
+    let req = request(&net, BOB, "alice", "wrong guess 123456");
+    assert_eq!(
+        login(&mut m, &ctx, &net, &req).await.0,
+        AuthResult::InvalidPass
+    );
+    let stored = m.cache().user(alice).unwrap().record.password.clone();
+    let checksum = failed_login_checksum(&stored, "wrong guess");
+    assert_ne!(
+        checksum,
+        failed_login_checksum(&stored, "wrong guess 123456")
+    );
+    let alert = format!(
+        "[X] 51 failed logins for alice (last attempt by bob!bob@oper.example, checksum {checksum})."
+    );
+    assert_eq!(
+        sent(&log).await,
+        [
+            Sent::ToChannel("#coder-com".into(), alert),
+            Sent::ToUser(
+                BOB,
+                "AUTHENTICATION FAILED as alice (Invalid Password)".into()
+            ),
+        ]
+    );
+}
+
 /// TOTP (7094-7114, 7161-7174) with `enable_totp` on: the last word is the token; one word only is
 /// `AUTH_NO_TOKEN`; a wrong token `AUTH_INVALID_TOKEN` (179), the SCRAM record already written (7141-7158, before
 /// step 10) with `last_updated_by` the client's mask; a bad key `AUTH_ERROR`, counting nothing; the right token
