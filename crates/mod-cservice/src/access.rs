@@ -3,12 +3,13 @@
 //! (1936-2008), the one level every command reads.
 //!
 //! GNUWorld stops (`::exit(0)`, cservice.cc 1838-1842, 1886-1890, 1913-1916) when the channel `*` or the coder channel
-//! is not registered; the port logs one error and gives level 0 until the channel is there again
-//! (specs/cservice-deviations.md R10, S5).
+//! is not registered. The port refuses to load without `*` and stops the module (not the process) when `*` goes
+//! while it runs (`Cservice::check_admin_channel`, R10); without the coder channel it logs one error and gives
+//! level 0 until the channel is there again (S5). See specs/cservice-deviations.md.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustworld_core::Ctx;
+use rustworld_core::{Ctx, ModuleError};
 use rustworld_mesh::SessionId;
 use tracing::Level;
 
@@ -19,7 +20,7 @@ use crate::cache::{Cache, LevelEntry};
 /// The admin channel's name (cservice.cc 1838, 1886).
 pub const ADMIN_CHANNEL: &str = "*";
 
-/// Whether a missing channel (`*`, R10; the coder channel, S5) has been logged since it was last seen.
+/// Whether a missing coder channel (S5) has been logged since it was last seen.
 #[derive(Debug, Default)]
 pub struct StarWarning(AtomicBool);
 
@@ -52,22 +53,45 @@ impl Cache {
     }
 }
 
+/// The text of a missing `*` (GNUWorld's `LOG(FATAL)`, cservice.cc 1887), also the quit reason of a module stopped
+/// by it.
+pub const NO_ADMIN_CHANNEL: &str = "Unable to locate channel '*'! Sorry, I can't continue..";
+
 impl Cservice {
-    /// The level of `user` on `*` (see [`Cache::admin_channel_level`]), a missing `*` logged once (R10).
-    pub(crate) fn star_level(&self, ctx: Option<&Ctx>, user: &User) -> Option<&LevelEntry> {
-        match self.cache.admin_channel_level(user) {
-            Ok(level) => {
-                self.star_warning.found();
-                level
-            }
-            Err(NoAdminChannel) => {
-                self.star_warning.missing(
-                    ctx,
-                    "Unable to locate channel '*'! Every user is treated as no admin until it is registered",
-                );
-                None
-            }
+    /// The level of `user` on `*` (see [`Cache::admin_channel_level`]); none while `*` is missing, which stops the
+    /// module at the end of the delivery ([`Cservice::check_admin_channel`]).
+    pub(crate) fn star_level(&self, _ctx: Option<&Ctx>, user: &User) -> Option<&LevelEntry> {
+        self.cache.admin_channel_level(user).ok().flatten()
+    }
+
+    /// R10 (the user's decision of 2026-12-26), at the load: the cache must hold the channel `*`, or the module
+    /// refuses to load (GNUWorld exits at the first admin lookup, cservice.cc 1886-1890). From then on its loss stops
+    /// the module.
+    pub(crate) fn require_admin_channel(&mut self) -> Result<(), ModuleError> {
+        if self.cache.channel_by_name(ADMIN_CHANNEL).is_none() {
+            return Err(ModuleError::Other(format!(
+                "Unable to locate channel '{ADMIN_CHANNEL}' (the admin channel: its levels are the admin levels); \
+                 register it before loading cservice"
+            )));
         }
+        self.star_required = true;
+        Ok(())
+    }
+
+    /// R10 (the user's decision of 2026-12-26), after each delivery: once loaded with `*`, a cache without it (its row
+    /// deleted or purged) is logged at ERROR (the logger has no FATAL level; GNUWorld's `LOG(FATAL)`) and
+    /// [`ModuleError::Fatal`] returned, so the host stops the module and X quits; the other modules keep running
+    /// (GNUWorld: `::exit(0)`, the whole process).
+    pub(crate) fn check_admin_channel(&self, ctx: &Ctx) -> Result<(), ModuleError> {
+        if !self.star_required || self.cache.channel_by_name(ADMIN_CHANNEL).is_some() {
+            return Ok(());
+        }
+        ctx.log_event(
+            Level::ERROR,
+            None,
+            &format!("{NO_ADMIN_CHANNEL} (its row was deleted or purged: the module stops)"),
+        );
+        Err(ModuleError::Fatal(NO_ADMIN_CHANNEL.to_owned()))
     }
 
     /// `getAdminAccessLevel(theUser, verify)` (cservice.cc 1868-1902) at database time `now_db`: 0 for a user

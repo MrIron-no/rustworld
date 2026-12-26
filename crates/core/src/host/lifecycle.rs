@@ -423,7 +423,7 @@ impl ModuleHost {
     }
 
     /// Housekeeping; the actor must call it **at least once per second**. Marks modules whose task ended while
-    /// running `Failed` (panic, failed `init`, unexpected stop) and tears them down; marks `Stopping` modules whose
+    /// running `Failed` (panic, failed `init`, a fatal error, unexpected stop) and tears them down; marks `Stopping` modules whose
     /// task ended `Unloaded`; unloads modules whose inbox has stayed full for [`OVERFLOW_GRACE`]; resyncs stale
     /// modules whose inbox has room again. Never restarts a module.
     pub fn reap(&mut self) -> Vec<HostEffect> {
@@ -478,6 +478,8 @@ impl ModuleHost {
             let (reason, why) = match result {
                 // Already logged by the task.
                 Ok(Exit::InitFailed(e)) => (format!("init failed: {e}"), FailureReason::Init),
+                // Already logged by the task.
+                Ok(Exit::Fatal(e)) => (e, FailureReason::Other),
                 Err(e) if e.is_panic() => {
                     tracing::error!(
                         target: TARGET,

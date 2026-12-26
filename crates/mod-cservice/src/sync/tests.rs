@@ -89,6 +89,69 @@ async fn the_start_loads_the_cache() {
     assert!(m.sync.first.is_some() && m.sync.periodic.is_some());
 }
 
+/// R10 (the user's decision of 2026-12-26): without the channel `*` (here purged, `registered_ts` 0) the module
+/// refuses to load, the error naming it (GNUWorld exits at the first admin lookup, cservice.cc 1886-1890).
+#[tokio::test]
+async fn a_missing_star_refuses_the_load() {
+    let Some(db) = seeded_database("sync_no_star").await else {
+        return;
+    };
+    sqlx::raw_sql("UPDATE channels SET registered_ts = 0 WHERE name = '*'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (mut m, ctx, _log, _net) = module("");
+    let e = m.start(&ctx, db.pool.clone(), None).await.unwrap_err();
+    assert!(e.to_string().contains("channel '*'"), "{e}");
+}
+
+/// R10 (the user's decision of 2026-12-26): when `*` goes while X runs (its row deleted, here with its levels), the
+/// delivery that sees it gone logs it (at ERROR: there is no FATAL level) and returns `ModuleError::Fatal`, so the host stops the module and X
+/// quits (GNUWorld: `LOG(FATAL)` and `::exit(0)`).
+#[tokio::test]
+async fn losing_star_stops_the_module() {
+    let Some((mut m, ctx, _log, net, db, mut l)) = started("sync_star_gone").await else {
+        return;
+    };
+    let _ = logged();
+    sqlx::raw_sql(
+        "BEGIN; DELETE FROM levels WHERE channel_id = (SELECT id FROM channels WHERE name = '*'); \
+         DELETE FROM channels WHERE name = '*'; COMMIT;",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut results = Vec::new();
+    while let Ok(n) = tokio::time::timeout(Duration::from_millis(300), l.recv()).await {
+        let d = Delivery {
+            event: notify_event(n.unwrap().payload()),
+            snapshot: Arc::clone(&net),
+            seq: None,
+        };
+        results.push(m.handle(&ctx, d).await);
+    }
+    if let Some(id) = m.sync.flush {
+        let d = Delivery {
+            event: NetEvent::Timer { id },
+            snapshot: Arc::clone(&net),
+            seq: None,
+        };
+        results.push(m.handle(&ctx, d).await);
+    }
+    assert!(m.cache().channel_by_name("*").is_none());
+    let last = results.pop().unwrap();
+    assert!(
+        matches!(&last, Err(ModuleError::Fatal(t)) if t.contains("channel '*'")),
+        "{last:?}"
+    );
+    assert!(results.iter().all(Result::is_ok));
+    let errors: Vec<_> = logged()
+        .into_iter()
+        .filter(|(_, t)| t.contains("Unable to locate channel '*'"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
 /// The web's writes (cservice-api's shapes) to every cached table reach the cache by NOTIFY, inserts, updates and
 /// deletes alike; a newly registered channel comes with its levels.
 #[tokio::test]

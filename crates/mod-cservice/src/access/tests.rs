@@ -73,26 +73,19 @@ async fn the_admin_level_is_the_access_on_star() {
     assert_eq!(m.admin_level(None, ALICE, 101), 900);
 }
 
-/// R10: without `*` GNUWorld exits (cservice.cc 1886-1890); the port logs one error, every user is level 0, and a
-/// later loss is logged again once `*` has been seen.
+/// R10: while `*` is missing (between its loss and the end of the delivery that stops the module, see
+/// sync::tests::losing_star_stops_the_module) every user is level 0, with nothing logged here.
 #[tokio::test]
-async fn a_missing_star_is_logged_once() {
+async fn a_missing_star_gives_level_zero() {
     let (mut m, ctx, _log, _net) = module("");
     let _ = logged();
     let u = user(2, "admin", 0);
     assert_eq!(m.admin_access_level(Some(&ctx), &u, false, 100), 0);
-    assert_eq!(m.admin_access_level(Some(&ctx), &u, false, 100), 0);
-    let errors = |l: Vec<(String, String)>| {
-        l.into_iter()
-            .filter(|(_, t)| t.contains("Unable to locate channel '*'"))
-            .count()
-    };
-    assert_eq!(errors(logged()), 1);
     star(&mut m, 2, 500, 0);
     assert_eq!(m.admin_access_level(Some(&ctx), &u, false, 100), 500);
     m.cache.apply(&crate::cache::Key::Channel(1), None);
     assert_eq!(m.admin_access_level(Some(&ctx), &u, false, 100), 0);
-    assert_eq!(errors(logged()), 1);
+    assert!(logged().is_empty());
 }
 
 /// A channel `name` (id `id`) with `flags`, and a level of `access` for user `user_id` on it, suspended until

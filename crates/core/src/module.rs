@@ -195,6 +195,11 @@ pub enum ModuleError {
     /// Any other failure.
     #[error("{0}")]
     Other(String),
+    /// The module cannot go on. Returned by [`Module::handle`], it stops the module: the host logs it at ERROR, marks
+    /// the instance `Failed` (not restarted; the other modules keep running) and quits its pseudo-user with the text as
+    /// the reason. Returned by [`Module::init`] it is a failed load, as any other error.
+    #[error("{0}")]
+    Fatal(String),
 }
 
 /// Run state of a module instance.

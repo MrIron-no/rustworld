@@ -24,8 +24,8 @@ pub(super) fn read_snapshot(snapshot: &RwLock<Arc<State>>) -> Arc<State> {
         .clone()
 }
 
-/// The module task: `init`, then one delivery at a time until `Shutdown` or the inbox closes. Internal requests
-/// (reload-config, save-state) go first.
+/// The module task: `init`, then one delivery at a time until `Shutdown`, the inbox closes or `handle` returns
+/// [`ModuleError::Fatal`]. Internal requests (reload-config, save-state) go first.
 ///
 /// A `LogRecord` is handled inside [`rustworld_log::subscribe::handling_log_record`], which marks this task so that
 /// the records the module logs while handling it are not delivered back to it (no feedback loop).
@@ -67,8 +67,13 @@ pub(super) async fn run_module(
                 } else {
                     handled.await
                 };
-                if let Err(e) = result {
-                    log_module_error(&instance, "handle", &e);
+                match result {
+                    Err(ModuleError::Fatal(e)) => {
+                        tracing::error!(target: TARGET, instance = %instance, "module {instance} stopped itself: {e}");
+                        return Exit::Fatal(e);
+                    }
+                    Err(e) => log_module_error(&instance, "handle", &e),
+                    Ok(()) => {}
                 }
                 if last {
                     break;

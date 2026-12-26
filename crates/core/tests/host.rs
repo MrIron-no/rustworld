@@ -180,6 +180,9 @@ impl Module for Probe {
                     }
                 }
                 "error" => return Err(ModuleError::Other("probe error".into())),
+                "fatal" if matches!(d.event, NetEvent::UserConnected { .. }) => {
+                    return Err(ModuleError::Fatal("probe gave up".into()));
+                }
                 _ => {}
             }
             Ok(())
@@ -558,6 +561,34 @@ async fn panicking_module_fails_alone_and_quits_its_pseudo() {
     // Not restarted, and reaped only once.
     assert!(h.reap().is_empty());
 
+    h.deliver(delivery(connected(2)));
+    assert_eq!(next_event(&mut rx_b).await, connected(2));
+}
+
+/// A module whose `handle` returns `ModuleError::Fatal` stops itself: failed, its pseudo-user quit with the error as
+/// the reason, not restarted; the other modules keep running.
+#[tokio::test]
+async fn a_fatal_error_stops_the_module_alone() {
+    let mut h = host();
+    let (mut rx_a, _) = load(&mut h, entry("a"), table("fatal/a", "fatal", "all", 0)).await;
+    let (mut rx_b, _) = load(&mut h, entry("b"), table("fatal/b", "normal", "all", 0)).await;
+    assert!(h.set_pseudo("a", Some(SessionId(7))));
+    h.deliver(delivery(connected(1)));
+    assert_eq!(next_event(&mut rx_a).await, connected(1));
+    assert_eq!(next_event(&mut rx_b).await, connected(1));
+    let effects = reap_until_effects(&mut h).await;
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        HostEffect::QuitPseudo { session, reason } if *session == SessionId(7) && reason == "probe gave up"
+    )));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, HostEffect::Unloaded(i) if i == "a"))
+    );
+    assert_eq!(state_of(&h, "a"), ModuleState::Failed);
+    assert_eq!(state_of(&h, "b"), ModuleState::Running);
+    assert!(h.reap().is_empty());
     h.deliver(delivery(connected(2)));
     assert_eq!(next_event(&mut rx_b).await, connected(2));
 }

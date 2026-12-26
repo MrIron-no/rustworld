@@ -171,8 +171,8 @@ pub struct Cservice {
     cache_timer: Option<u64>,
     /// Whether the notify triggers are in place.
     triggers: bool,
-    /// Whether a missing `*` has been logged (R10).
-    star_warning: crate::access::StarWarning,
+    /// Whether the cache was loaded with the channel `*`, so that losing it stops the module (R10).
+    star_required: bool,
     /// Whether a missing coder channel has been logged (S5).
     coder_warning: crate::access::StarWarning,
     /// The database time the login delay counts from (R2): the load and every `Ready`.
@@ -211,7 +211,7 @@ impl Cservice {
             sync: crate::sync::SyncState::default(),
             cache_timer: None,
             triggers: true,
-            star_warning: crate::access::StarWarning::default(),
+            star_required: false,
             coder_warning: crate::access::StarWarning::default(),
             login_anchor: 0,
             hello_blocks: std::collections::BTreeMap::new(),
@@ -504,7 +504,7 @@ impl Module for Cservice {
                 _ => {}
             }
             self.log_refusals(ctx);
-            Ok(())
+            self.check_admin_channel(ctx)
         })
     }
 

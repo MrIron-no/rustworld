@@ -248,6 +248,7 @@ impl Cservice {
             .map_err(|e| ModuleError::Other(format!("loading the cache: {e}")))?;
         let changes = self.cache.reconcile(all);
         self.on_changes(ctx, &ctx.snapshot(), Origin::InitialLoad, &changes);
+        self.require_admin_channel()?;
         let [users, channels, levels, bans, fingerprints, ..] = self.cache.counts();
         Self::sync_log(
             ctx,

@@ -69,6 +69,8 @@ pub(super) enum Exit {
     Stopped,
     /// `init` returned this error; the module never ran.
     InitFailed(String),
+    /// `handle` returned [`ModuleError::Fatal`](crate::ModuleError::Fatal) with this text: the module stopped itself.
+    Fatal(String),
 }
 
 /// What [`Slot::offer`] did with a delivery.

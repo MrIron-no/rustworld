@@ -192,7 +192,10 @@ access. When the command asks for it (STATUS, SHOWCOMMANDS), each of the three r
 session logged in to the user: `Your account has been suspended.`, `The channel <channel> has been suspended by a
 cservice administrator.`, `Your access on <channel> has been suspended.` The admin level is the access on `*` (0 for a
 suspended level there, NOADMIN, ALUMNI except for VERIFY, or a global suspension); the coder level is the access on
-`coder_channel`. Without `*` or the coder channel X logs one error and treats everyone as level 0 (GNUWorld stops).
+`coder_channel`. Without `*` the module does not load; if `*` goes while it runs (its row deleted or purged), it logs
+`Unable to locate channel '*'! Sorry, I can't continue..` at ERROR and stops itself: X quits IRC and the other modules
+keep running (GNUWorld exits). Without the coder channel X logs one error and gives everyone coder level 0 (GNUWorld
+stops).
 Soft-deleted levels (`levels.deleted`) count, as in GNUWorld.
 
 INFO shows another user's flags, sessions, last seen time and, to IRC operators, the channels the user owns; to the
@@ -636,8 +639,8 @@ after connecting; clients bound at load and resync, and bound again when their u
 
 Phase 3's are in the deviations file's phase 3 section: the login delay counted from the load and every resync; no
 fingerprint for LOGIN; LOGIN refused for a session that has an account or a name the mesh will not take; the flood
-relay line without the password; writes column by column, without the logged-in flag; a missing `*` logged instead of
-stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; with TOTP
+relay line without the password; writes column by column, without the logged-in flag; a missing `*` stopping the module,
+not the process; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; with TOTP
 off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user; SUSPENDME's refusals
 after the right password say why (its two-session minimum kept); the failed-login alert's check digit over the password
 without the TOTP token; a login by user name only (no `=nick`). Kept as GNUWorld, to ask: a FRAUD user can log in.

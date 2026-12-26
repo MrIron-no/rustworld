@@ -18,7 +18,8 @@ delivery at a time, so `&mut self` needs no locking, but a long `await` in `hand
 Anything slow belongs in a spawned task that holds a cloned `Ctx`.
 
 A panic or a failing `init` ends the instance (`Failed`); it is not restarted by itself. An `Err` from `handle` is
-only logged. The other modules and the core carry on.
+only logged, except `ModuleError::Fatal`: a module that cannot go on returns it from `handle` to stop itself (see
+[Stopping itself](#stopping-itself-moduleerrorfatal)). The other modules and the core carry on.
 
 ## The `Module` trait
 
@@ -42,10 +43,20 @@ pub trait Module: Send + 'static {
 |---|---|---|
 | `manifest` | Once on load, before anything else | Declares presence, subscription and wanted scopes |
 | `init` | Once, after `manifest`, before the first event | An `Err` fails the instance |
-| `handle` | Per delivery | An `Err` is logged; the instance keeps running |
+| `handle` | Per delivery | An `Err` is logged; the instance keeps running. `ModuleError::Fatal` stops it |
 | `save_state` / `restore_state` | Hot upgrade | See [Hot upgrade](#hot-upgrade-save_state-and-restore_state) |
 | `routes` | After load | HTTP routes, see [Routes](#routes) |
 | `reload_config` | `REHASH`, `rustworld ctl reload-config`, `SIGHUP` | Re-reads the module's own file in place, between two deliveries |
+
+### Stopping itself: `ModuleError::Fatal`
+
+A module that finds it cannot go on (data it depends on is gone) returns `Err(ModuleError::Fatal(text))` from
+`handle`. Its task ends there; the host logs `module <instance> stopped itself: <text>` at ERROR on `rustworld::host`,
+marks the instance `Failed` (not restarted; `rustworld_module_failures_total` with reason `other`), quits its
+pseudo-user with `<text>` as the quit reason and drops its timers, routes and pool, as for a panic. The other modules
+keep running; when no module is left running the daemon exits, as after any failure (below). There is no `Shutdown`
+delivery first: send any last words before returning the error. From `init`, `Fatal` is a failed load like any other
+error (the quit reason is `init failed: <text>`).
 
 ### Construction: the factory
 
