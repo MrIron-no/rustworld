@@ -143,7 +143,7 @@ the text.
 | `CLEARMODE <#channel>` | Level 400: X clears the channel's modes |
 | `JOIN <#channel>`, `PART <#channel>` | Level 450 (JOIN) or 500 (PART): X joins or leaves the channel. AUTOJOIN is not changed, so a channel X left by PART is joined again at the next start |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
-| `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); `=nick` logs in as the user that nick is logged in as |
+| `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); the user by name only (`=nick` is an unknown user) |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password, as GNUWorld; the account's other sessions are told who changed it |
 | `SUSPENDME <password>` | With the right password and at least one other session logged in to the account, suspends the account globally (its sessions stay logged in, their account flags show the suspension); a wrong password (and a client at the cap below) is told `Self-suspension failed.`, and after the right password a single session or an account already suspended is told why (`Self-suspension failed: you must be logged in from at least two clients.`, `Self-suspension failed: your account is already suspended.`); a wrong password counts as a failed login of the account and of the client, and a client at LOGIN's cap (`MAX_FAILED_LOGINS`) is refused without its password checked |
 | `HELLO <user> <email> <email>` | With `allow_hello` only: a new account (2 to 12 letters and digits, an e-mail address not in use) with a generated password, told in a notice; one account per IP address (an IPv6 one by its /64) per `hello_block_period`, kept in memory |
@@ -640,7 +640,7 @@ relay line without the password; writes column by column, without the logged-in 
 stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail check and its INSERT fixed; with TOTP
 off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user; SUSPENDME's refusals
 after the right password say why (its two-session minimum kept); the failed-login alert's check digit over the password
-without the TOTP token. Kept as GNUWorld, to ask: a FRAUD user can log in.
+without the TOTP token; a login by user name only (no `=nick`). Kept as GNUWorld, to ask: a FRAUD user can log in.
 
 Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the
 coder-role answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory

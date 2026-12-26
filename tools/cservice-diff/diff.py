@@ -1173,11 +1173,15 @@ def login_scenarios():
     A(Scn("client-over-max-failed-logins", ["lg_cap"],
           [L("c1", "lg_cap", "w1"), L("c1", "lg_cap", "w2"), L("c1", "lg_cap", wait=31), L("c1", "lg_cap", "w3", wait=1)]))
     # --- =nick, and LOGIN while logged in
-    A(Scn("equals-nick", ["lg_eq"],
+    # R29 (the user's decision of 2026-12-26): X2 takes no `=nick` at LOGIN (an unknown user), X logs in as the user
+    # the nick is logged in as (cservice.cc 1443-1456): the replies, relay lines and mesh accounts of those steps differ.
+    R29 = {"all": lambda kind, g, r: "R29"}
+    A(Scn("equals-nick (R29)", ["lg_eq"],
           [L("c1", "lg_eq", mesh=True), ("c2", "LOGIN =<<c1>>", dict(mesh=True)), ("c3", "LOGIN =<<nobody>>"),
-           ("c4", "LOGIN =<<c3>>")]))
-    A(Scn("equals-nick-with-password", ["lg_eq2"],
-          [L("c1", "lg_eq2"), ("c2", f"LOGIN =<<c1>> {P('lg_eq2')}", dict(mesh=True)), ("c3", "LOGIN =<<c1>> wrong")]))
+           ("c4", "LOGIN =<<c3>>")], expect=R29))
+    A(Scn("equals-nick-with-password (R29)", ["lg_eq2"],
+          [L("c1", "lg_eq2"), ("c2", f"LOGIN =<<c1>> {P('lg_eq2')}", dict(mesh=True)), ("c3", "LOGIN =<<c1>> wrong")],
+          expect=R29))
     A(Scn("login-while-logged-in", ["lg_again"],
           [L("c1", "lg_again"), L("c1", "lg_again", mesh=True)]))
     A(Scn("login-while-logged-in-as-another", ["lg_again", "lg_u0"],

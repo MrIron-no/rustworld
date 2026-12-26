@@ -49,7 +49,7 @@ pub enum AuthKind {
 pub struct AuthRequest {
     /// How it comes.
     pub kind: AuthKind,
-    /// The user name as given (`=nick` looks the nick up).
+    /// The user name as given (no `=nick` lookup, R29).
     pub username: String,
     /// The password and token words as given (LOGIN's `st.assemble(2)`).
     pub password: String,
@@ -244,10 +244,11 @@ impl Cservice {
                 return fail(AuthResult::FailExceeded, None);
             }
         }
-        // 3 (7045-7052).
+        // 3 (7045-7052). R29 (the user's decision of 2026-12-26): by user name only; GNUWorld's `getUserRecord` also
+        // takes `=nick` (cs:1443-1456), the user the nick is logged in as, which is meant for looking up a target.
         let Some(user) = self
             .cache
-            .user_record(&req.username, net)
+            .user_by_name(&req.username)
             .map(|u| u.record.clone())
         else {
             return fail(AuthResult::UnknownUser, None);

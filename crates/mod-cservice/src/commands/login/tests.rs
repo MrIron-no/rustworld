@@ -147,8 +147,7 @@ async fn notices_to_skipping_account(
 }
 
 /// A second session (8396-8408, 8472-8501): the one already bound gets the warning (cut at 511 bytes, counted for its
-/// output flood); the new one gets the list of the others (180-182) after its success notice. `LOGIN =bob` is the
-/// user bob's session is logged in as (`getUserRecord`, 1443-1456).
+/// output flood); the new one gets the list of the others (180-182) after its success notice.
 #[tokio::test]
 async fn a_second_session_warns_the_first() {
     let setup = passwords("UPDATE users SET maxlogins = 2 WHERE user_name = 'alice';");
@@ -158,7 +157,7 @@ async fn a_second_session_warns_the_first() {
     let alice = user_id(&m, "alice");
     assert!(m.cache.bind(BOB, alice, 1));
     let before = m.flood().client(BOB).output;
-    secure(&mut m, &ctx, &net, ALICE, "LOGIN =bob alicepass").await;
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN alice alicepass").await;
     let warning = "alice!~al@host.example has just authenticated as you (alice). If this is not you, your account \
                    may have been compromised. If you wish to suspend all your access as a precautionary measure, \
                    type '\u{2}/msg X@test.member suspendme <password>'\u{2} and contact a CService representative \
@@ -189,6 +188,27 @@ async fn a_second_session_warns_the_first() {
     let long = "é".repeat(400);
     assert_eq!(cut(&long, NOTICE_ALL_ROOM).len(), 510);
     assert_eq!(cut("short", NOTICE_ALL_ROOM), "short");
+}
+
+/// R29 (the user's decision of 2026-12-26): LOGIN takes no `=nick` (GNUWorld's `getUserRecord`, cs:1443-1456, logs
+/// in as the user the nick is logged in as): `LOGIN =bob` with the password of the user bob is logged in as is an
+/// unknown user, with LOGIN's text for one.
+#[tokio::test]
+async fn login_takes_no_nick_lookup() {
+    let setup = passwords("UPDATE users SET maxlogins = 2 WHERE user_name = 'alice';");
+    let Some((mut m, ctx, log, net, _db)) = module_started("login_eq_nick", "", &setup).await
+    else {
+        return;
+    };
+    let alice = user_id(&m, "alice");
+    assert!(m.cache.bind(BOB, alice, 1));
+    secure(&mut m, &ctx, &net, ALICE, "LOGIN =bob alicepass").await;
+    assert_eq!(
+        sent(&log).await,
+        [Sent::ToUser(ALICE, "I don't know who =bob is.".into())]
+    );
+    assert_eq!(m.cache().user(alice).unwrap().rt.sessions, [BOB]);
+    assert_eq!(m.cache().bound_user(ALICE), None);
 }
 
 /// The admin relay lines (8503-8526): level 1 and 899 to `relay_channel` (`logAdminMessage`), 900 to

@@ -59,7 +59,7 @@ pub async fn login(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
     }
     let refused_name = m
         .cache
-        .user_record(name, net)
+        .user_by_name(name)
         .is_some_and(|u| !mesh_account_ok(&u.record.user_name));
     if client.account.is_some() || refused_name {
         m.notice(ctx, req.from, &auth_error(name));
