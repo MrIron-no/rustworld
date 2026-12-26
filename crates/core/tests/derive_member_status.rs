@@ -351,6 +351,33 @@ fn pseudo_act_names_the_pseudo_user() {
     }
 }
 
+/// A service's mode with the channel's timestamp (rules 2 `ModeTs`, `OpModeTs`) credits the pseudo-user as its plain
+/// `Mode` and `OpMode` do, and the server for a server's act.
+#[test]
+fn mode_with_a_timestamp_credits_as_a_mode() {
+    let old = users().member("#c", 2, false, false).build();
+    let new = users().member("#c", 2, true, false).build();
+    for by in [Some(3), None] {
+        for act in [
+            ServiceAct::ModeTs {
+                channel: "#c".into(),
+                changes: vec![op(2, true)],
+                ts: 1,
+            },
+            ServiceAct::OpModeTs {
+                channel: "#c".into(),
+                changes: vec![op(2, true)],
+                ts: 0,
+            },
+        ] {
+            assert_eq!(
+                statuses(&old, &new, &[service_act(1, by, act)]),
+                [(sid(2), true, false, by.map(sid), false, false)]
+            );
+        }
+    }
+}
+
 /// `-o+o` in one update changes nothing, so no event, as before.
 #[test]
 fn deop_then_op_gives_no_event() {

@@ -87,12 +87,20 @@ its hubs; nobody dials it. What it may do is exactly its grant in the **signed n
 described in ircu3's `docs/operating.md`, section "Service members" (in the ircu3 repository), and how RustWorld maps
 onto the `ircu3-service` API is in [ircu3-interface-contract.md](ircu3-interface-contract.md).
 
-**Protocol version.** This build is pinned to ircu3 `16b9b068`, which speaks mesh protocols 1 to 3 (ircu3 renumbered
-its protocol at `c9a9f0f5`; 1 is links with echoes and link reports plus in-band renegotiation after a hot upgrade).
-It links to a network of protocol 1 builds as it is, and to newer networks of protocols 2 and 3. It is the last ircu3
-build that speaks 1: a later pin cannot link to a protocol 1 network, so move the network first. It cannot link to
+**Protocol version.** This build is pinned to ircu3 `1d128923`, which speaks mesh protocols 2 and 3 (ircu3 renumbered
+its protocol at `c9a9f0f5`; 2 adds each server's version to its topology report, 3 a joining node's message
+positions). It links to networks of protocols 2 and 3 and no longer to a member that speaks only protocol 1: move the
+network to ircu3 `16b9b068` or later (the last build that speaks 1 to 3) first, then RustWorld. It cannot link to
 builds of the old numbering (3, 4 or 5 before `c9a9f0f5`): a hub of such a network closes the link after the preamble
-and RustWorld never becomes ready. The rules version (1) and the replicated encodings are unchanged.
+and RustWorld never becomes ready.
+
+**Rules version.** This build runs rules versions 1 and 2. A network starts on 1 and activates 2 by itself, one-way,
+once every server advertises it; service members do not count towards activation, so upgrade RustWorld (and every
+other service member) **before** the hubs: a RustWorld on an earlier pin halts (`unsupported rules version 2`) when the
+network activates 2, and so does one held at `max_rules_version = 1`. To keep the network on rules 1, set
+`max_rules_version = 1` on a server, not on RustWorld. Rules 2 adds the scopes `channel.ts` and
+`user.tls.fingerprint`, which no module uses yet, and lets a `user.opmode` grant list no `oper_classes`; put the new
+scopes in the signed config only once every member runs a build that knows them.
 
 What the network operator must add to the signed network config:
 
@@ -144,8 +152,9 @@ On the RustWorld side:
 6. `rustworld check-config`, then `rustworld run`.
 
 Upgrade services **before** the hubs when ircu3 releases a new rules version: a service never holds activation back,
-and halts on a rules version it does not support. Set `max_rules_version` to hold it back deliberately, and
-`allow_unreleased_rules` only on test networks.
+and halts on a rules version it does not support. To hold the network back, set `max_rules_version` on a server:
+on RustWorld it only makes RustWorld halt when the network moves on. Set `allow_unreleased_rules` only on test
+networks.
 
 `GET /readyz` is `503` until the mesh is linked and the first state has arrived.
 

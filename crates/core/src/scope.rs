@@ -100,11 +100,17 @@ pub enum Scope {
     /// `account.lookup`: an `AccountLookup` (an account's name and ID from the network's policy backend);
     /// [`Ctx::account_id`](crate::Ctx::account_id) uses it.
     AccountLookup,
+    /// `channel.ts`: reserved. In ircu3 (rules version 2) a `ModeTs` or `OpModeTs` with a non-zero timestamp needs it
+    /// with `channel.mode` or `channel.opmode`; no RustWorld action requires it yet.
+    ChannelTs,
+    /// `user.tls.fingerprint`: reserved. In ircu3 (rules version 2) `ServiceCore::tls_fingerprint` needs it to read a
+    /// user's TLS client certificate fingerprint; no RustWorld query uses it yet.
+    UserTlsFingerprint,
 }
 
 impl Scope {
     /// Every scope.
-    pub const ALL: [Scope; 25] = [
+    pub const ALL: [Scope; 27] = [
         Scope::Pseudo,
         Scope::ChannelMode,
         Scope::ChannelOpmode,
@@ -130,6 +136,8 @@ impl Scope {
         Scope::ChannelBurstTs,
         Scope::QueryXquery,
         Scope::AccountLookup,
+        Scope::ChannelTs,
+        Scope::UserTlsFingerprint,
     ];
 
     /// The ircu3 scope string.
@@ -160,6 +168,8 @@ impl Scope {
             Scope::ChannelBurstTs => "channel.burst.ts",
             Scope::QueryXquery => "query.xquery",
             Scope::AccountLookup => "account.lookup",
+            Scope::ChannelTs => "channel.ts",
+            Scope::UserTlsFingerprint => "user.tls.fingerprint",
         }
     }
 }

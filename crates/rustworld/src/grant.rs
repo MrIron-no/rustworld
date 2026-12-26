@@ -40,7 +40,8 @@ pub fn run(path: &Path, json: bool) -> anyhow::Result<()> {
         })
         .collect();
     let member = &loaded.core.member;
-    let mut grant = grant::merge(&member.name, &needs);
+    // The highest version the member runs: the network may run a lower one until every server advertises it.
+    let mut grant = grant::merge(&member.name, &needs, member.highest_rules_version());
     let enabled: Vec<&str> = loaded
         .modules
         .iter()

@@ -110,7 +110,9 @@ impl Footprint {
             | Payload::HydraDetach { session, .. }
             | Payload::HydraPromote { session, .. }
             | Payload::HydraRekey { session, .. }
-            | Payload::HydraIntroduce { session, .. } => self.session(*session),
+            | Payload::HydraIntroduce { session, .. }
+            // A fingerprint is no part of what derive compares; admitting its user is the conservative choice.
+            | Payload::UserTlsFingerprint { session, .. } => self.session(*session),
             Payload::UserKill { target, .. } => self.session(*target),
             Payload::ChannelJoin {
                 session, channel, ..
@@ -151,6 +153,9 @@ impl Footprint {
                 } => self.member(channel, *target),
                 ServiceAct::Mode { channel, .. }
                 | ServiceAct::OpMode { channel, .. }
+                // An older timestamp becomes the channel's without a wipe: only the channel's modes and status.
+                | ServiceAct::ModeTs { channel, .. }
+                | ServiceAct::OpModeTs { channel, .. }
                 | ServiceAct::ClearMode { channel, .. }
                 | ServiceAct::Topic { channel, .. } => self.channel(channel),
                 // A join, the channel's modes and (an older TS) every member's status.
@@ -258,6 +263,33 @@ mod tests {
         assert!(!fp.admits(&quit));
         fp.all = true;
         assert!(fp.admits(&quit));
+    }
+
+    /// Rules 2's payloads: a fingerprint admits its user, a timestamped service mode its channel.
+    #[test]
+    fn rules_2_payloads_widen_the_footprint() {
+        let mut fp = Footprint::default();
+        fp.add(&Payload::UserTlsFingerprint {
+            session: sid(1),
+            fingerprint: Some("0f".repeat(32)),
+        });
+        assert_eq!(fp.sessions, BTreeSet::from([sid(1)]));
+        for act in [
+            ServiceAct::ModeTs {
+                channel: "#A".into(),
+                changes: Vec::new(),
+                ts: 1,
+            },
+            ServiceAct::OpModeTs {
+                channel: "#B".into(),
+                changes: Vec::new(),
+                ts: 1,
+            },
+        ] {
+            fp.add(&Payload::ServiceAct { act, by: None });
+        }
+        assert_eq!(fp.channels, BTreeSet::from(["#a".into(), "#b".into()]));
+        assert!(!fp.all);
     }
 
     #[test]

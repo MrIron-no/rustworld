@@ -112,6 +112,16 @@ fn defaults_apply() {
     assert!(!loaded.core.member.allow_unreleased_rules);
     assert_eq!(loaded.core.member.network_admin_key, None);
     assert_eq!(loaded.core.member.max_rules_version, None);
+    let mut member = loaded.core.member.clone();
+    assert_eq!(
+        member.highest_rules_version(),
+        ircu3_core::rules::SUPPORTED_MAX_RULES
+    );
+    member.allow_unreleased_rules = true;
+    assert_eq!(
+        member.highest_rules_version(),
+        ircu3_core::rules::UNRELEASED_MAX_RULES
+    );
     assert!(loaded.core.member.peer.is_empty());
     assert!(loaded.core.logging.is_empty());
     assert_eq!(loaded.core.api.bind, "127.0.0.1:8095");
@@ -167,6 +177,7 @@ fn member_ircu3_fields_parse() {
         Some("0707070707070707070707070707070707070707070707070707070707070707")
     );
     assert_eq!(member.max_rules_version, Some(1));
+    assert_eq!(member.highest_rules_version(), 1);
     assert_eq!(member.peer.len(), 2);
     assert_eq!(member.peer[0].name, "hub1.undernet.org");
     assert_eq!(member.peer[0].address, "hub1.undernet.org:7000");

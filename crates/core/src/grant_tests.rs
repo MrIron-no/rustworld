@@ -22,6 +22,10 @@ fn manifest(presence: Presence, scopes: &[Scope], network: NetworkNeeds) -> Mani
 }
 
 fn grant(modules: &[(&str, &Manifest)]) -> Grant {
+    grant_at(modules, ircu3_core::rules::SUPPORTED_MAX_RULES)
+}
+
+fn grant_at(modules: &[(&str, &Manifest)], rules_version: u16) -> Grant {
     let needs: Vec<ModuleNeeds<'_>> = modules
         .iter()
         .map(|(instance, m)| ModuleNeeds {
@@ -30,7 +34,7 @@ fn grant(modules: &[(&str, &Manifest)]) -> Grant {
             manifest: m,
         })
         .collect();
-    merge("svc.example", &needs)
+    merge("svc.example", &needs, rules_version)
 }
 
 fn values(items: &[Item]) -> Vec<&str> {
@@ -81,6 +85,7 @@ fn only_the_scopes_a_module_holds_count() {
             scopes: &held,
             manifest: &m,
         }],
+        ircu3_core::rules::SUPPORTED_MAX_RULES,
     );
     assert_eq!(values(&g.scopes), ["gline"]);
 }
@@ -308,13 +313,32 @@ fn oper_classes_only_with_user_opmode() {
     m.scopes.clear();
     assert!(grant(&[("a", &m)]).oper_classes.is_empty());
     let none = opmode(&[]);
-    let g = grant(&[("a", &none)]);
+    let g = grant_at(&[("a", &none)], ircu3_core::rules::INITIAL_RULES);
     assert!(g.oper_classes.is_empty());
     assert!(
         g.warnings[0].contains("names no operator class"),
         "{:?}",
         g.warnings
     );
+}
+
+/// From rules version 2 ircu3 accepts a `user.opmode` grant without operator classes (`+x` and `-o` only), so a
+/// module naming none is no longer warned about; below it the grant is refused, and the warning says so.
+#[test]
+fn user_opmode_without_classes_depends_on_the_rules_version() {
+    use ircu3_core::rules::{INITIAL_RULES, OPMODE_WITHOUT_CLASS_RULES};
+    let none = opmode(&[]);
+    let old = grant_at(&[("a", &none)], INITIAL_RULES);
+    assert_eq!(old.warnings.len(), 1, "{:?}", old.warnings);
+    assert!(
+        old.warnings[0].contains(&format!("rules version {OPMODE_WITHOUT_CLASS_RULES}")),
+        "{:?}",
+        old.warnings
+    );
+    let new = grant_at(&[("a", &none)], OPMODE_WITHOUT_CLASS_RULES);
+    assert!(new.oper_classes.is_empty());
+    assert!(new.warnings.is_empty(), "{:?}", new.warnings);
+    assert!(new.scopes.iter().any(|i| i.value == "user.opmode"));
 }
 
 #[test]

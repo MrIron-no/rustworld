@@ -522,7 +522,9 @@ mesh, and then every ircu3 server checks it again against the signed network con
 | `sline` | Reserved: in ircu3 it makes the member the network's spam filter, which RustWorld is not; no action requires it |
 | `account.lookup` | `AccountLookup`: an account's ID from the network's policy backend; [`ctx.account_id`](#account-ids) uses it |
 | `query.xquery` | `XQuery`: an `XQUERY` to a server, whose reply lines come back; [`ctx.account_id`](#account-ids) uses it to ask the channel service |
-| `user.opmode` | `UserOpMode` (from the member's server): make a user an operator, remove its operator status, hide its host. `Oper { class }` gives a class of the grant's `oper_classes` (`None`: its first) and re-classes a user this member opered; a class the grant does not list is refused (`operator class not granted`) |
+| `user.opmode` | `UserOpMode` (from the member's server): make a user an operator, remove its operator status, hide its host. `Oper { class }` gives a class of the grant's `oper_classes` (`None`: its first) and re-classes a user this member opered; a class the grant does not list is refused (`operator class not granted`). From rules version 2 the grant may list no `oper_classes`: then `Deoper` and `HideHost` work and every `Oper` is refused |
+| `channel.ts` | Reserved (rules version 2): in ircu3 a service's `MODE`/`OPMODE` with the channel's timestamp; no action requires it yet |
+| `user.tls.fingerprint` | Reserved (rules version 2): in ircu3 reading a user's TLS client certificate fingerprint; nothing in RustWorld reads it yet |
 
 Details that surprise people:
 
@@ -530,7 +532,7 @@ Details that surprise people:
   (`channel.register`, then `channel.mode`, the order ircu3 checks).
 - `Source::Pseudo` messages, joins and so on need only `pseudo`; the same action as `Source::Server` or
   `Source::PseudoAct` needs the more specific scope. `Kill` and `Gline` need theirs from every source.
-- `channel.join`, `user.mode`, `sasl.answer` and `sline` are valid scope names (you can grant them in config, and the signed network
+- `channel.join`, `user.mode`, `sasl.answer`, `sline`, `channel.ts` and `user.tls.fingerprint` are valid scope names (you can grant them in config, and the signed network
   config knows them), but no `Action` requires them yet. `Action::required_scope_name` is authoritative.
 
 ### Choosing the source

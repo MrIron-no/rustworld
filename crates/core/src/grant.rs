@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ircu3_core::regcheck::{
     CheckHold, CheckKind, DEFAULT_TIMEOUT_MS, MAX_CHECK_NAME, OnUnreachable,
 };
+use ircu3_core::rules::{self, OPMODE_WITHOUT_CLASS_RULES};
 use ircu3_core::service::{GRANTABLE_UMODES, MAX_PSEUDO_USERS};
 use rustworld_util::irc::casefold;
 
@@ -215,8 +216,10 @@ fn check_name(instance: &str) -> String {
     }
 }
 
-/// The grant `member` needs for `modules`, in instance order (see the module documentation).
-pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
+/// The grant `member` needs for `modules`, in instance order (see the module documentation), on a network at rules
+/// version `rules_version`: below [`OPMODE_WITHOUT_CLASS_RULES`] ircu3 refuses a `user.opmode` grant without
+/// operator classes, so a module naming none is warned about.
+pub fn merge(member: &str, modules: &[ModuleNeeds<'_>], rules_version: u16) -> Grant {
     let mut scopes = BTreeMap::new();
     let mut nicks = BTreeMap::new();
     let mut nick_spellings = BTreeMap::new();
@@ -341,10 +344,12 @@ pub fn merge(member: &str, modules: &[ModuleNeeds<'_>]) -> Grant {
 
         if m.scopes.contains(&Scope::UserOpmode) {
             if needs.oper_classes.is_empty() {
-                warnings.push(format!(
-                    "{inst}: needs user.opmode but names no operator class; ircu3 requires at least one in \
-                     oper_classes"
-                ));
+                if !rules::opmode_without_class(rules_version) {
+                    warnings.push(format!(
+                        "{inst}: needs user.opmode but names no operator class; below rules version \
+                         {OPMODE_WITHOUT_CLASS_RULES} ircu3 requires at least one in oper_classes"
+                    ));
+                }
             } else if let Some(first) = oper_classes.first()
                 && first.value != needs.oper_classes[0]
             {

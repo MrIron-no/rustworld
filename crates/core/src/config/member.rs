@@ -71,6 +71,19 @@ impl MemberConfig {
     pub fn network_cache_path(&self, base_dir: &Path) -> Option<PathBuf> {
         self.network_cache.as_deref().map(|p| base_dir.join(p))
     }
+
+    /// The highest rules version this member runs: `max_rules_version`, else the highest ircu3 can run
+    /// (`SUPPORTED_MAX_RULES`, or with `allow_unreleased_rules` `UNRELEASED_MAX_RULES`), as the ircu3 backend
+    /// configures its node. A service member does not hold the network's activation back: the network runs a
+    /// version once every server advertises it, and a member whose highest is lower then halts.
+    pub fn highest_rules_version(&self) -> u16 {
+        self.max_rules_version
+            .unwrap_or(if self.allow_unreleased_rules {
+                ircu3_core::rules::UNRELEASED_MAX_RULES
+            } else {
+                ircu3_core::rules::SUPPORTED_MAX_RULES
+            })
+    }
 }
 
 /// `[[member.peer]]`.

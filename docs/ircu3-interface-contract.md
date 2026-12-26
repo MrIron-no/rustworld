@@ -7,7 +7,7 @@ The `Ircu3Mesh` adapter (`crates/mesh-ircu3`) is the only RustWorld code that to
 RustWorld sees only `Action`, `MeshUpdate` and `MeshCommand`. RustWorld does not modify ircu3.
 
 - **Version.** The ircu3 crates are pinned by git commit in the workspace `Cargo.toml`. This document describes the
-  API at that pin, ircu3 commit `16b9b068`, which speaks mesh protocols 1 to 3. ircu3 items are named by type or function (`ServiceCore::reply_check`)
+  API at that pin, ircu3 commit `1d128923`, which speaks mesh protocols 2 and 3 and runs rules versions 1 and 2. ircu3 items are named by type or function (`ServiceCore::reply_check`)
   rather than by file and line, because line numbers move.
 - **Two event types.** `ircu3_service::Event` is the **service** event: `Ready`, `StateChanged`, `Message`,
   `Directed` and so on. RustWorld's own `Event` (re-exported in `types.rs`) is the **log** event `ircu3_core::event::Event`, which
@@ -176,7 +176,7 @@ parsed into `Vec<ModeChange>` by `mapping.rs`, which resolves nicks to `SessionI
 | `Quit` | `quit(now, session, reason)` | none | `RequestId` |
 | `Message` from a pseudo-user to a user | `send(now, s, MsgTarget::User(u), kind, text)` | none | at once |
 | `Message` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), ..)` | none (ordinary `+n` and `+m` rules) | at once |
-| `Message` of `MsgKind::Wallchops` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), MsgKind::Wallchops, text)`. Every server delivers `:<pseudo-user> NOTICE @<chan> :@ <text>` to its own channel operators that are not `+d` (`irc/src/server/delivery.rs`). At pin `16b9b068` (as at `5f40bb69`) ircu3 asks neither membership nor op of the sender (`irc/src/server/service.rs` `ServiceInput::Send` checks ownership, scope and `msg_shape_ok` only) | none (`msg_shape_ok`: a `Channel` target only, `node/src/io.rs`) | at once |
+| `Message` of `MsgKind::Wallchops` from a pseudo-user to a channel | `send(now, s, MsgTarget::Channel(casefold(c)), MsgKind::Wallchops, text)`. Every server delivers `:<pseudo-user> NOTICE @<chan> :@ <text>` to its own channel operators that are not `+d` (`irc/src/server/delivery.rs`). At pin `1d128923` (as at `5f40bb69`) ircu3 asks neither membership nor op of the sender (`irc/src/server/service.rs` `ServiceInput::Send` checks ownership, scope and `msg_shape_ok` only) | none (`msg_shape_ok`: a `Channel` target only, `node/src/io.rs`) | at once |
 | `Message` from a pseudo-user, broadcast notice | `send(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
 | `Message` from the server to a user | `send_as_server(.., MsgTarget::User(u), ..)` | `server.notice` | at once |
 | `Message` from the server, broadcast | `send_as_server(.., MsgTarget::Broadcast, Notice, ..)` | `broadcast` | at once |
@@ -284,13 +284,14 @@ routing is `rw<ActionId>`, unique among the member's open queries.
 
 ## Scopes
 
-RustWorld uses ircu3's scope names verbatim, with no mapping table. The 25 names are listed in
+RustWorld uses ircu3's scope names verbatim, with no mapping table. The 27 names are listed in
 [modules.md](modules.md#scopes) and come from ircu3's `Scope::name()`. Parsing a scope name (an old `scopes` key of a
 `[[module]]` entry) uses `Scope::from_name`.
 
 **Reading the grant.** `ServiceCore::grant()` returns the member's `ServiceGrant`: `scopes`, `nicks`,
 `max_pseudo_users`, `umodes`, `gline_max_ms` and `oper_classes` (the operator classes `user.opmode`'s `Oper` may give,
-the first the default; ircu3's config check requires at least one with that scope). It reads the live state's network config. On `Ready` the adapter logs
+the first the default; below rules version 2 ircu3's config check requires at least one with that scope, from rules 2
+it may be empty and then `Oper` is refused). It reads the live state's network config. On `Ready` the adapter logs
 the grant at INFO and, at WARN, every module scope the grant lacks. Grant changes arrive as `Payload::NetworkConfig`
 hints of `Event::StateChanged`, and the adapter repeats the check after each `Live` it sends.
 
@@ -322,7 +323,8 @@ once more on apply. RustWorld's local check is deliberately coarser where ircu3'
 | `XQuery` | `query.xquery` | same, plus a known, linked `target` and a free routing |
 | `DirectedReply` | none | none |
 
-`user.mode` has no RustWorld `Action`. `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
+`user.mode` has no RustWorld `Action`. `channel.ts` and `user.tls.fingerprint` (rules 2) are recognised in grants, but
+no `Action` needs them yet. `sasl.answer` is refused (next section). `sline` is reserved: it makes a member
 the network's spam filter (`Event::Spam`, `ServiceCore::reply_spam`), which RustWorld is not; no `Action` needs it.
 
 ## Registration checks and SASL
@@ -424,10 +426,13 @@ does not finish within `[upgrade] max_freeze_ms`, as fatal: the old process shut
 
 ## Rules versions
 
-ircu3 has one released rules version. A higher, unreleased one exists only so that rules activation stays exercised,
-and only `allow_unreleased_rules` (test networks only) lets a member advertise it. Readiness does not depend on a rules
+ircu3 has released rules versions 1 and 2 (the changes of 2 are in [the pin's section](#changes-from-ircu3-16b9b068-to-1d128923)).
+A higher, unreleased version exists only when ircu3 is preparing one, and only `allow_unreleased_rules` (test networks
+only) lets a member advertise it. The network activates a version by itself once every server advertises it; service
+members do not count, so RustWorld never holds activation back. Readiness does not depend on a rules
 version: `ServiceCore::is_ready()` is `node().ready() && is_service()`, and no user of an earlier incarnation of the
-member is left in the state. The adapter never names a rules number. When
+member is left in the state. The adapter never names a rules number; outside the adapter only `rustworld grant` does
+(`MemberConfig::highest_rules_version`, for the `user.opmode` warning). When
 `[member].max_rules_version` is unset it uses `runnable_max_rules()`. A member that cannot run the version the network
 activates halts.
 
@@ -507,6 +512,20 @@ What moved in the service API and the replicated state between the two pins, and
 |---|---|
 | A nick collision kills as ircu2's `ms_nick` does; the guest-nick rename is gone. Same second: both users are killed; otherwise the newer when user name or IP differ, the older when they match. Rules v1's encoding changes (a cold restart of the network) | The introduction still checks the live state first and refuses a nick in use, so the module fails with that reason (no fallback nick); on `Ready` it still checks `pseudo_users()` before introducing again. Only a race (two introductions in flight, or a remote user taking the nick in the same beacon) now ends in a kill instead of a guest nick |
 | Account flags (ircu2 `acc_flags`) are carried: `UserIntroduce` and `HydraIntroduce` gain `account_flags`, `InjectOp::Introduce` gains `account_id` and `account_flags`, the policy backend's `set.account.flags` is optional and a SASL reply may be `OK name:id:flags` | The live state is ircu3's, so `account_meta.flags` arrives with nothing to map. Pseudo-users are introduced with `account_id: 0` and `account_flags: 0`, as before |
+
+## Changes from ircu3 `16b9b068` to `1d128923`
+
+| ircu3 change | Effect on RustWorld | Code |
+|---|---|---|
+| Mesh protocol 1 retired: the build speaks protocols 2 and 3 only, so it cannot link to a member that speaks only 1 (any build before `5f40bb69`'s successor `16b9b068`). No change to the service API | None in code. The network must run `16b9b068` or later before RustWorld moves to this pin; operating.md says so | |
+| Rules version 2 released (`rules::SUPPORTED_MAX_RULES = 2`, advertised by default). The network activates it by itself, one-way, once every server advertises it; service members do not count and a service member that does not support the active version halts, so services are upgraded first. On rules 1 nothing changes on the wire or in the encodings | A member with no `max_rules_version` now runs up to 2 (`NodeConfig::runnable_max_rules`, unchanged code). `MemberConfig::highest_rules_version` gives that version to `rustworld grant` | `config/member.rs` |
+| Rules 2: users' TLS client certificate fingerprints are replicated (`Payload::UserTlsFingerprint`, event 47; `State::tls_fingerprints`; `P10Op::TlsFingerprint`), readable by a service member through `ServiceCore::tls_fingerprint(session)` with the new scope `user.tls.fingerprint` (bit 26). `InjectOp::Introduce` gains `tls_fingerprint`, refused from a service member; new `InjectOp::TlsFingerprint` | `Scope::UserTlsFingerprint` is recognised in a grant and in a module's `scopes`; nothing reads fingerprints yet. Pseudo-users are introduced with `tls_fingerprint: None`. The live-update footprint admits the user of a `UserTlsFingerprint` hint (derive compares no fingerprint, so it adds nothing) | `scope.rs`, `footprint.rs`, `workarounds::introduce_op` |
+| Rules 2: `ServiceAct::ModeTs` and `OpModeTs { channel, changes, ts }`, a service's `MODE`/`OPMODE` with the channel's timestamp (GNUWorld's `Mode(chan, modes, channelTS)`): an older `ts` becomes the channel's without a wipe, an equal one applies, a newer one is refused (`Refusal::NewerTs`), 0 is a plain `Mode`. A non-zero `ts` needs the new scope `channel.ts` (bit 25) with `channel.mode`/`channel.opmode`; below rules 2 the act is refused (`Refusal::Rules`). Shown to clients as `Mode`/`OpMode` | `Scope::ChannelTs` is recognised; RustWorld submits neither act yet. Another member's `ModeTs`/`OpModeTs` is classified as its `Mode`/`OpMode` is: it widens the footprint to the channel and credits its op and voice changes to the pseudo-user (or the server) as `MemberStatus::by` | `scope.rs`, `footprint.rs`, `derive/hints.rs` |
+| Rules 2: a heal compares channel timestamps in whole seconds (`rules::channel_ts_in_seconds`), as ircu2's `BURST`; the gateway sends a channel TS lowered outside a net junction as a `MODE` with the timestamp instead of a `BURST` | None: apply-side; the live state arrives already merged | |
+| Rules 2: a `[[service]]` grant with `user.opmode` may list no `oper_classes` (`rules::OPMODE_WITHOUT_CLASS_RULES = 2`, `rules::opmode_without_class`): `HideHost` and `Deoper` are allowed, `Oper` is refused (`Refusal::OperClass`, "service: operator class not granted"). On rules 1 a signed config with such a grant is refused, as before. `service::check_all(config, rules_version)` and `NetConfig::check_at(rules_version)` check it at a version; `NetConfig::check` is `check_at(INITIAL_RULES)` | `grant::merge` takes the rules version and warns about a module that needs `user.opmode` but names no operator class only below rules 2; `rustworld grant` passes the member's highest version (`MemberConfig::highest_rules_version`). mod.ccontrol's auto_op stays inert on a grant without classes, since it gives `+o`. The fake mesh already refused only `Oper` without a class | `grant.rs`, `rustworld/src/grant.rs` |
+| `netconfig::accepts`, `accepts_signed`, `verify_chain`, `verify_chain_rooted`, `merge_chains` and `merge_configs` take a trailing `rules_version: u16`; new `netverify::verify_at` | None: RustWorld calls none of them (the node verifies and applies the chain). The adapter's tests call `NetConfig::check`, unchanged | |
+| `service::Refusal` gains `Rules(u16)` and `NewerTs`; `service::SCOPES` has 27 entries | Refusals reach modules as their text, as before; `Scope::ALL` matches `SCOPES` (tests `scopes_are_exactly_ircu3s`, `scope_strings_are_exactly_ircu3s`) | |
+| `MAP` draws the P10 tree as ircu2 does; Hydra clients resume with a standby's token; Docker images report their commit. No service API change | None | |
 
 ## Changes from ircu3 `5f40bb69` to `16b9b068`
 
@@ -588,8 +607,8 @@ applied; ircu3 now confirms every submission exactly once and reports a missing 
 restart, `Ready` no longer comes while the previous incarnation's pseudo-users still hold their nicks. `Frozen` now
 carries the runner's clock and pending timers.
 
-Known on the ircu3 side and not worked around: rate limits per grant, a `channel.join` override and an older
-`ChannelTs`, service-to-service messages, directed SASL routing, and link fd and kTLS handover as a library.
+Known on the ircu3 side and not worked around: rate limits per grant, a `channel.join` override, a service
+`MODE` with an older channel timestamp (`ModeTs`, rules 2, not submitted by RustWorld yet), service-to-service messages, directed SASL routing, and link fd and kTLS handover as a library.
 
 To raise with ircu3: the pinned commit locks `heapless` 0.7 (through `postcard`), which has open RustSec advisories.
 They are not ignored in `.cargo/audit.toml`, so `cargo audit` reports them until ircu3 moves to a fixed `postcard` and

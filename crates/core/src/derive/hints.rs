@@ -313,7 +313,14 @@ impl Hints {
                 } => h.user_wipe(old, new, channel, *session, modes),
                 Payload::ServiceAct {
                     act:
-                        ServiceAct::Mode { channel, changes } | ServiceAct::OpMode { channel, changes },
+                        ServiceAct::Mode { channel, changes }
+                        | ServiceAct::OpMode { channel, changes }
+                        | ServiceAct::ModeTs {
+                            channel, changes, ..
+                        }
+                        | ServiceAct::OpModeTs {
+                            channel, changes, ..
+                        },
                     by,
                 } => h.mode(old, new, channel, *by, true, changes),
                 Payload::ServiceAct {

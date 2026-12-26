@@ -194,6 +194,8 @@ pub(crate) fn introduce_op(spec: &PseudoSpec, modes: ParsedUmodes) -> InjectOp {
         hydra: None,
         account_id: 0,
         account_flags: 0,
+        // ircu3 refuses a fingerprint from a service member: a pseudo-user has no client certificate.
+        tls_fingerprint: None,
     }
 }
 
