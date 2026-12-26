@@ -230,10 +230,10 @@ fn stale_ip_points_are_pruned() {
     assert_eq!(f.client(SessionId(3)).points, 4);
 }
 
-/// As GNUWorld (2251-2254): the expiry clears the flag of the client the ignore was set for only; another client
-/// ignored on the same mask stays ignored.
+/// P13 (the user's decision of 2026-12-26): when an ignore expires, every client ignored by its mask is freed, not
+/// only the one it was set for (GNUWorld clears that one's flag alone, 2251-2254).
 #[test]
-fn a_second_client_on_the_same_mask_stays_ignored() {
+fn every_client_ignored_by_an_expired_mask_is_freed() {
     let mut f = Flood::default();
     let a = alice();
     let a2 = Sender {
@@ -246,9 +246,59 @@ fn a_second_client_on_the_same_mask_stays_ignored() {
         f.charge(s.session, None, 31, 0);
         f.has_flooded(s, "X", LIMITS, 1, 1).unwrap();
     }
+    assert_eq!(f.ignores().len(), 1, "one mask");
     f.expire(3602);
     assert!(!f.client(a.session).ignored);
-    assert!(f.client(a2.session).ignored);
+    assert!(!f.client(a2.session).ignored);
+    assert!(!f.is_ignored(a2.session, a2.nick_user_host));
+    assert!(f.ignored_by.is_empty());
+}
+
+/// P13: a client also ignored by another mask still live stays ignored when the first expires, and is freed when
+/// the last one does.
+#[test]
+fn a_client_another_live_ignore_covers_stays_ignored() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, None, 31, 0);
+    f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap();
+    // The same client, now known by another host, ignored again later under its new mask.
+    let hidden = Sender {
+        nick_user_host: "alice!~al@alice.users.undernet.org",
+        ..a
+    };
+    f.charge(a.session, None, 31, 2);
+    f.has_flooded(&hidden, "X", LIMITS, 3, 100).unwrap();
+    assert_eq!(f.ignores().len(), 2);
+    f.expire(3602);
+    assert_eq!(f.ignores().len(), 1);
+    assert!(
+        f.client(a.session).ignored,
+        "the later ignore still covers it"
+    );
+    f.expire(3702);
+    assert!(!f.client(a.session).ignored);
+    assert!(f.ignores().is_empty());
+}
+
+/// The masks a client was ignored by go with it when it leaves.
+#[test]
+fn the_ignoring_masks_go_with_the_client() {
+    let mut f = Flood::default();
+    let a = alice();
+    let b = Sender {
+        session: SessionId(2),
+        ..alice()
+    };
+    for s in [&a, &b] {
+        f.has_flooded(s, "X", LIMITS, 0, 0);
+        f.charge(s.session, None, 31, 0);
+        f.has_flooded(s, "X", LIMITS, 1, 1).unwrap();
+    }
+    f.forget(a.session);
+    f.retain_sessions(|s| *s != b.session);
+    assert!(f.ignored_by.is_empty());
 }
 
 /// R9: the relay line of a flood names only the command word of LOGIN, NEWPASS and SUSPENDME (GNUWorld's comment,

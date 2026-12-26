@@ -161,7 +161,9 @@ unknown command 3; a CTCP 5), counted per client and per IP address (an IPv6 add
 five times that, or above `output_flood` bytes, is told so (`Flood me will you? I'm not going to listen to you
 anymore.` and GNUWorld's two others) and ignored: its ban mask (`*!ident@host`, `*!~*@host` for an unverified ident) is
 added to the ignore list for an hour, lifted by the expiry timer after that, and nothing from the client or from any
-client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. With `FLOOD_MESSAGES` 1 in the `variables`
+client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. When an ignore is lifted, every client it
+ignored is heard again, unless another ignore still in force ignored it too (GNUWorld frees only the client the
+ignore was set for). With `FLOOD_MESSAGES` 1 in the `variables`
 table, `relay_channel` gets `[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`; for LOGIN, NEWPASS and SUSPENDME
 the line names the command word only (GNUWorld's second word would be the password). A client logged in to an
 admin (a level above 0 on `*`, not suspended there, not NOADMIN, ALUMNI or globally suspended) is exempt from the
@@ -616,9 +618,10 @@ the answer.
 All of them, with GNUWorld's source and their status, are in
 [`specs/cservice-deviations.md`](../../specs/cservice-deviations.md). The ones phase 1 shows: MOTD and the other
 commands not ported are unknown commands, though their help rows are still in GNUWorld's `help` table and HELP shows
-them; no SILENCE is set on the network (X drops an ignored mask's messages itself); the VERSION reply; HELP's English
-fallback for a client whose language lacks a topic; the texts sent as UTF-8; the command log as a text line only;
-every config key has a default; `chanfix_servername` unset by default.
+them; no SILENCE is set on the network (X drops an ignored mask's messages itself); an expired ignore frees every
+client it ignored; the VERSION reply; HELP's English fallback for a client whose language lacks a topic; the texts
+sent as UTF-8; the command log as a text line only; every config key has a default; `chanfix_servername` unset by
+default.
 
 Phase 2's are listed in the deviations file's phase 2 section: deletions, purges and web bans are now seen; the
 runtime fields survive a reload (GNUWorld resets the failed-login count); `deleted = 1` rows (cservice-api's soft

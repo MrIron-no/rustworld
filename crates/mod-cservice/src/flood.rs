@@ -25,10 +25,11 @@
 //! matched as a block, as ircu does). An admin is never ignored: the admin level is phase 4's (until then every
 //! client is level 0).
 //!
-//! As GNUWorld, the expiry clears the ignored flag only of the client the ignore was set for: another client that was
-//! ignored on the same mask (its own trip found the mask there) stays ignored until it leaves.
+//! When an ignore expires, every client ignored by its mask is freed (its ignored flag cleared), unless another ignore
+//! that is still live ignored it too; GNUWorld frees only the client the ignore was set for, and another client that
+//! was ignored on the same mask (its own trip found the mask there) stays ignored until it leaves (deviation P13).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use rustworld_mesh::SessionId;
@@ -126,6 +127,8 @@ pub struct Flood {
     ip_points: BTreeMap<String, (u32, i64)>,
     /// `silenceList`, by mask.
     ignores: BTreeMap<String, Ignore>,
+    /// The masks each ignored client was ignored by (P13); a client is here while its ignored flag is set by one.
+    ignored_by: BTreeMap<SessionId, BTreeSet<String>>,
 }
 
 /// The key of `ip` in the IP points: the address, an IPv6 address as its /64 (`GetNumericIP(true)`); the text as
@@ -228,6 +231,7 @@ impl Flood {
     pub fn forget(&mut self, session: SessionId) {
         self.clients.remove(&session);
         self.auth.remove(&session);
+        self.ignored_by.remove(&session);
     }
 
     /// Keeps the flood and login fields of the sessions `keep` accepts only (after a `Resync`: the sessions the
@@ -235,6 +239,7 @@ impl Flood {
     pub fn retain_sessions(&mut self, keep: impl Fn(&SessionId) -> bool) {
         self.clients.retain(|s, _| keep(s));
         self.auth.retain(|s, _| keep(s));
+        self.ignored_by.retain(|s, _| keep(s));
     }
 
     /// The login fields of `session` (all zero for a client never seen).
@@ -252,14 +257,17 @@ impl Flood {
     }
 
     /// Ignores `sender` from database time `now_db` (cservice.cc 614-624): its ban mask in the ignores, unless the
-    /// mask is there already (`std::map::insert`), and the client marked ignored.
+    /// mask is there already (`std::map::insert`), and the client marked ignored by it.
     fn ignore(&mut self, sender: &Sender<'_>, now_db: i64) {
-        self.ignores
-            .entry(ban_mask(sender.nick_user_host))
-            .or_insert(Ignore {
-                expires: now_db.saturating_add(IGNORE_SECS),
-                session: sender.session,
-            });
+        let mask = ban_mask(sender.nick_user_host);
+        self.ignores.entry(mask.clone()).or_insert(Ignore {
+            expires: now_db.saturating_add(IGNORE_SECS),
+            session: sender.session,
+        });
+        self.ignored_by
+            .entry(sender.session)
+            .or_default()
+            .insert(mask);
         self.data(sender.session).ignored = true;
     }
 
@@ -376,21 +384,29 @@ impl Flood {
     }
 
     /// GNUWorld's `expireSilence` (cservice.cc 2236-2263) at database time `now_db`: lifts every ignore that ended
-    /// before it, clearing the ignored flag of its client.
+    /// before it, clearing the ignored flag of every client it ignored that no live ignore still ignores (P13).
     pub fn expire(&mut self, now_db: i64) {
-        let ended: Vec<String> = self
+        let ended: BTreeSet<String> = self
             .ignores
             .iter()
             .filter(|(_, i)| i.expires < now_db)
             .map(|(mask, _)| mask.clone())
             .collect();
-        for mask in ended {
-            if let Some(ignore) = self.ignores.remove(&mask)
-                && let Some(data) = self.clients.get_mut(&ignore.session)
-            {
+        if ended.is_empty() {
+            return;
+        }
+        self.ignores.retain(|mask, _| !ended.contains(mask));
+        let clients = &mut self.clients;
+        self.ignored_by.retain(|session, masks| {
+            masks.retain(|m| !ended.contains(m));
+            if !masks.is_empty() {
+                return true;
+            }
+            if let Some(data) = clients.get_mut(session) {
                 data.ignored = false;
             }
-        }
+            false
+        });
     }
 }
 
