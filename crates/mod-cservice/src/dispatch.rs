@@ -431,7 +431,11 @@ fn sender_of(net: &State, msg: &InboundMessage) -> (String, Option<String>, bool
         net.users.get(&msg.from),
         crate::commands::common::nick_user_host(net, msg.from),
     ) {
-        (Some(u), Some(mask)) => (mask, Some(u.ip.clone()), u.oper.is_some()),
+        (Some(u), Some(mask)) => (
+            mask,
+            Some(u.ip.clone()),
+            crate::commands::common::is_oper(u),
+        ),
         _ => (msg.from_nick.clone(), None, false),
     }
 }

@@ -13,7 +13,7 @@ use rustworld_mesh::State;
 
 use crate::Cservice;
 use crate::cache::records::user_flags;
-use crate::commands::common::nick_user_host;
+use crate::commands::common::{is_oper, nick_user_host};
 use crate::dispatch::Request;
 use crate::store::texts::{Arg, fill};
 
@@ -141,7 +141,7 @@ pub async fn verify(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
         m.notice(ctx, req.from, &text);
         return false;
     }
-    let oper = target.oper.is_some();
+    let oper = is_oper(target);
     let extra = if oper {
         m.texts()
             .response(lang, IS_ALSO_AN_IRCOP, " and an IRC operator")

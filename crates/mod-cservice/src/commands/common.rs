@@ -20,6 +20,12 @@ pub const CHANNELS: i32 = 46;
 /// `outputChannelAccesses`' flush: a line is sent before it would reach 450 bytes (cservice.cc 8868).
 pub const CHANNELS_FLUSH: usize = 450;
 
+/// GNUWorld's `isOper()` (include/iClient.h 495): the client is shown as an operator (`+o`), by an operator grant or as a
+/// pseudo-user shown as an operator (`pseudo_oper`, S17). The one oper test of the module.
+pub fn is_oper(user: &rustworld_mesh::User) -> bool {
+    user.shows_oper()
+}
+
 /// `nick!ident@host` of `session` as ircu shows it (`getNickUserHost()`, iClient.h 186-188: the hidden host of a
 /// `+x` client with an account), if it is on the network.
 pub fn nick_user_host(net: &State, session: SessionId) -> Option<String> {

@@ -436,3 +436,21 @@ async fn the_privileged_relay_warning_is_spelt_right() {
         ["Unable to locate privileged relay channel #nowhere on network!"]
     );
 }
+
+/// The sender's oper test is GNUWorld's `isOper()`, any `+o` client (S17): an operator grant, or a pseudo-user shown
+/// as an operator (`pseudo_oper`); a client with neither is not one.
+#[test]
+fn sender_oper_is_any_plus_o_client() {
+    use rustworld_mesh::testkit::{StateBuilder, sid};
+    let net = StateBuilder::new()
+        .user(1, "alice", "al", "a.example", "192.0.2.1")
+        .user(2, "bob", "bob", "b.example", "192.0.2.2")
+        .oper(2, "admin")
+        .user(3, "bot", "bot", "c.example", "192.0.2.3")
+        .umodes(3, "+o")
+        .build();
+    let oper_of = |n: u128| sender_of(&net, &privmsg(sid(n), "x", false)).2;
+    assert!(!oper_of(1), "no +o");
+    assert!(oper_of(2), "an operator grant");
+    assert!(oper_of(3), "a pseudo-user shown as an operator");
+}

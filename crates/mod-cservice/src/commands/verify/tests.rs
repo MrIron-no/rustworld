@@ -24,6 +24,8 @@ fn network() -> Arc<State> {
             .umodes(3, "+x")
             .user(4, "svc", "svc", "services.example", "10.0.0.2")
             .umodes(4, "+k")
+            .user(5, "opbot", "op", "bot.example", "10.0.0.3")
+            .umodes(5, "+o")
             .member("#coder-com", 2, false, false)
             .build(),
     )
@@ -85,6 +87,11 @@ async fn verify_before_the_levels() {
     assert_eq!(
         ask(&mut m, "VERIFY bob").await,
         ["bob!bob@oper.example is an IRC operator"]
+    );
+    assert_eq!(
+        ask(&mut m, "VERIFY opbot").await,
+        ["opbot!op@bot.example is an IRC operator"],
+        "a pseudo-user shown as an operator is one (S17)"
     );
     assert!(m.cache.bind(BOB, user_id(&m, "bob"), 1));
     assert!(m.cache.bind(CAROL, user_id(&m, "carol"), 1));
