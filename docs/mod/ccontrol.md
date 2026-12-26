@@ -561,6 +561,10 @@ Only these, each decided by the user; everything else follows GNUWorld's code an
   account only); the ID is left out when the network does not know it.
 - **WHOIS names the operator class** of an IRC operator: `<nick> is an IRCoperator (class <class>)`, the class of its
   operator grant (GNUWorld's line has no class; the user's request of 2026-12-26).
+- **WHOIS shows P10 numerics only for P10 users.** A user on the P10 side keeps GNUWorld's `Numeric: <YYXXX>,
+  UserModes: <modes>, Server Numeric: <YY> (<server>)`, its P10 server's numeric and name. A native mesh user has no
+  real P10 numeric (only the numnick the border gives it), so its line is `UserModes: <modes>, Server: <server>` (the
+  user's request of 2026-12-26).
 - **CONFIG `-GBCount` and `-GBInterval`** refuse 0: the network's pacing sends at least one G-line per interval of at
   least a second.
 - **Not ported:** passwords, notes, opernews, exceptions, the comlog table (the audit log replaces it), the `GetLAG` and

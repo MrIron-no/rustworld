@@ -112,9 +112,9 @@ const CHANNELS_MAX: usize = 410;
 
 /// The WHOIS reply for `nick` in `state`, ages relative to `now` (unix ms), as WHOISCommand.cc:40-190 gives it, a TLS
 /// user's certificate fingerprint taken from `fingerprint` (`None`: not readable, or none). GNUWorld shows the real
-/// host of a `+x` `+r` user too; the state has none. A user without a P10 numeric (no P10 border) shows `unknown` for
-/// its numerics, and one whose connect time ircu3 does not know gets a line saying so; an IRC operator's line names
-/// its operator class.
+/// host of a `+x` `+r` user too; the state has none. Only a P10 user has the P10 numerics GNUWorld shows: a mesh
+/// user's line names its modes and server alone. A user whose connect time ircu3 does not know gets a line saying
+/// so; an IRC operator's line names its operator class.
 pub(crate) fn whois_lines(
     state: &State,
     nick: &str,
@@ -162,13 +162,28 @@ pub(crate) fn whois_lines(
             out.push(format!("   Flags: {flags}"));
         }
     }
-    let (numeric, server_numeric) =
-        numeric_of(state, session).unwrap_or_else(|| ("unknown".to_owned(), "unknown".to_owned()));
-    out.push(format!(
-        "Numeric: {numeric}, UserModes: {}, Server Numeric: {server_numeric} ({})",
-        user_modes(u),
-        server_name(state, u.owner.server)
-    ));
+    // GNUWorld's line is a P10 user's: its numerics and its P10 server's name. A mesh user's numnick exists only for
+    // the P10 side, so the user asked to leave the numerics out for it (2026-12-26).
+    let foreign = state.p10.user(session).and_then(|f| {
+        let (numeric, server_numeric) = numeric_of(state, session)?;
+        let server = state
+            .p10
+            .servers
+            .get(&f.server)
+            .map_or_else(|| server_name(state, u.owner.server), |s| sanitize(&s.name));
+        Some((numeric, server_numeric, server))
+    });
+    out.push(match foreign {
+        Some((numeric, server_numeric, server)) => format!(
+            "Numeric: {numeric}, UserModes: {}, Server Numeric: {server_numeric} ({server})",
+            user_modes(u)
+        ),
+        None => format!(
+            "UserModes: {}, Server: {}",
+            user_modes(u),
+            server_name(state, u.owner.server)
+        ),
+    });
     if u.umodes.tls {
         out.push(format!("{n} is connected using TLS"));
         // WHOISCommand.cc:115-116, in GNUWorld's `compactToCanonical` form (uppercase, colon-separated).
@@ -577,8 +592,7 @@ mod tests {
     }
 
     /// WHOISCommand.cc:58-190: the nick as typed, `has been connected for <age> [since <unix time>]`, the account and
-    /// GNUWorld's account flag names, the numerics (unknown without a P10 border) with the modes and server, TLS with the
-    /// fingerprint,
+    /// GNUWorld's account flag names, the modes and server (no numerics for a mesh user), TLS with the fingerprint,
     /// `is an IRCoperator` with the class, the channels split past 410 characters with both footers.
     #[test]
     fn whois_shows_everything() {
@@ -590,8 +604,7 @@ mod tests {
                 format!("ALICE has been connected for 1d2h1m1s [since {connected}]"),
                 "ALICE is authed as [alice] (ID 7)".to_owned(),
                 "   Flags: TOTP_REQ_IPR SUSPENDED FRAUD CERTONLY ".to_owned(),
-                "Numeric: unknown, UserModes: +owz, Server Numeric: unknown (hub.example.net)"
-                    .to_owned(),
+                "UserModes: +owz, Server: hub.example.net".to_owned(),
                 "ALICE is connected using TLS".to_owned(),
                 "   Fingerprint: 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"
                     .to_owned(),
@@ -610,7 +623,7 @@ mod tests {
             strs(&[
                 "bob is bob!~bob@b.example [10.0.0.2]",
                 "bob's connect time is unknown",
-                "Numeric: unknown, UserModes: +, Server Numeric: unknown (hub.example.net)",
+                "UserModes: +, Server: hub.example.net",
                 "On channels: #pub",
                 "* - Channel contains control codes",
                 "! - Channel is +s or +p",
@@ -620,7 +633,7 @@ mod tests {
         let svc = whois(&state(), "svc");
         assert_eq!(
             svc.last().unwrap(),
-            "Numeric: unknown, UserModes: +k, Server Numeric: unknown (hub.example.net)"
+            "UserModes: +k, Server: hub.example.net"
         );
     }
 
@@ -670,6 +683,81 @@ mod tests {
         );
     }
 
+    /// WHOISCommand.cc:105-108: a P10 user shows its numeric and its P10 server's numeric and name, as GNUWorld; a
+    /// mesh user next to it, which has a numnick only for the P10 side, shows neither.
+    #[test]
+    fn whois_shows_numerics_of_p10_users_only() {
+        use ircu3_core::numnick::{NumnickHome, Numnicks};
+        use ircu3_core::p10::{
+            ClientNumeric, ForeignServer, ForeignUser, P10Config, ServerFlags, ServerNumeric,
+        };
+        let mut s = state();
+        s.network.as_mut().unwrap().p10 = Some(Box::new(P10Config {
+            name: "mesh.example.net".to_owned(),
+            numeric: ServerNumeric(10),
+            description: "mesh".to_owned(),
+            gateway: "hub.example.net".to_owned(),
+            oper_class: "oper".to_owned(),
+            uworld: Vec::new(),
+            servers: Vec::new(),
+            uplinks: Vec::new(),
+            network_features: false,
+            network_time: false,
+        }));
+        s.numnicks = Numnicks::default();
+        s.numnicks.sync(
+            SessionId(1),
+            NumnickHome::Member(rustworld_mesh::ServerId(1)),
+        );
+        s.p10.servers.insert(
+            ServerNumeric(5),
+            ForeignServer {
+                name: "irc.p10.example".to_owned(),
+                uplink: ServerNumeric(10),
+                hops: 1,
+                start_ts: 0,
+                link_ts: 0,
+                protocol: 10,
+                bursting: false,
+                flags: ServerFlags::default(),
+                description: "P10".to_owned(),
+            },
+        );
+        s.p10.users.insert(
+            SessionId(2),
+            ForeignUser {
+                server: ServerNumeric(5),
+                numeric: ClientNumeric(7),
+            },
+        );
+        assert_eq!(
+            whois(&s, "bob")[2],
+            "Numeric: AFAAH, UserModes: +, Server Numeric: AF (irc.p10.example)"
+        );
+        assert_eq!(
+            whois(&s, "alice")[4],
+            "UserModes: +owz, Server: hub.example.net"
+        );
+    }
+
+    /// WHOISCommand.cc:150-167: control codes in a channel name are shown as `^<value>` between \x16 and the entry is
+    /// marked with `*`; 160 is a negative C char.
+    #[test]
+    fn whois_marks_channels_with_control_codes() {
+        assert_eq!(
+            mark_control_codes("#a\u{2}b"),
+            ("*#a\u{16}^2\u{16}b".to_owned(), true)
+        );
+        assert_eq!(
+            mark_control_codes("#a\u{a0}"),
+            // U+00A0 is the bytes 0xC2 0xA0: only 0xA0 is marked, the lone 0xC2 is no longer UTF-8.
+            ("*#a\u{fffd}\u{16}^-96\u{16}".to_owned(), true)
+        );
+        assert_eq!(mark_control_codes("@#plain"), ("@#plain".to_owned(), false));
+        assert_eq!(account_flags(0x1 | 0x20 | 0x40), "TOTP (DISABLE=WEB,CERT) ");
+        assert_eq!(account_flags(0), "");
+    }
+
     #[test]
     fn whois_hydra_and_unknown_server() {
         let s = StateBuilder::new()
@@ -685,10 +773,7 @@ mod tests {
             )
             .build();
         let lines = whois(&s, "h");
-        assert_eq!(
-            lines[3],
-            "Numeric: unknown, UserModes: +, Server Numeric: unknown (9)"
-        );
+        assert_eq!(lines[3], "UserModes: +, Server: 9");
     }
 
     #[test]
