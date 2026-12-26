@@ -140,6 +140,12 @@ impl StateBuilder {
         self
     }
 
+    /// Sets the user's SILENCE list to `masks`, as given.
+    pub fn silence(mut self, session: u128, masks: &[String]) -> Self {
+        self.user_mut(session, "silence").silence = masks.to_vec();
+        self
+    }
+
     /// Makes the user an operator of `class`, as a services grant (`OperGrant::Service`, class scope).
     pub fn oper(mut self, session: u128, class: &str) -> Self {
         self.user_mut(session, "oper").oper = Some(OperGrant::Service {

@@ -74,8 +74,8 @@ pub use answers::NO_POLICY_BACKEND;
 
 use crate::types::{
     Action, ActionId, Event, InboundMessage, InboundQuery, MESH_CHANNEL_CAPACITY, MeshCommand,
-    MeshHandle, MeshUpdate, Outcome, PseudoSpec, ServerId, SessionId, Source, Stamp, State,
-    UserOpMode, gline_mask_kind,
+    MeshHandle, MeshUpdate, Outcome, PseudoSpec, SERVER_SILENCE, ServerId, SessionId,
+    SilenceChange, Source, Stamp, State, UserOpMode, gline_mask_kind, silence_refusal,
 };
 
 /// First pseudo-user session handed out by `MeshCommand::NewSession` (ircu3-service's `SESSION_BASE`).
@@ -610,6 +610,11 @@ fn apply(
             source: Source::Server,
             ..
         } => return Err("an invite needs a pseudo-user, not the server".to_owned()),
+        // As the ircu3 backend does: a server has no SILENCE list.
+        Action::Silence {
+            source: Source::Server,
+            ..
+        } => return Err(SERVER_SILENCE.to_owned()),
         Action::Introduce(_) if !inner.land_pseudo => return Ok(None),
         Action::XQuery { .. } => {
             return match inner.scripts.refusal(action) {
@@ -798,6 +803,20 @@ fn apply(
                     user.umodes.hidden_host = true;
                 }
             }
+        }
+        Action::Silence { source, changes } => {
+            let Some(user) = source.session().and_then(|s| next.users.get_mut(&s)) else {
+                return Ok(None);
+            };
+            if let Some(why) = silence_refusal(&user.silence, changes) {
+                return Err(why);
+            }
+            let changes: Vec<_> = changes.iter().map(SilenceChange::to_ircu3).collect();
+            let list = ircu3_core::silence::update(&user.silence, &changes).list;
+            if list == user.silence {
+                return Ok(None);
+            }
+            user.silence = list;
         }
         _ => return Ok(None),
     }
@@ -1360,6 +1379,73 @@ mod tests {
                 target: sid(2),
             }]
         );
+    }
+
+    /// A pseudo-user's SILENCE changes its list as ircu3 applies it; the server has none, and an addition past the
+    /// list's cap is refused, as the ircu3 backend has it.
+    #[tokio::test]
+    async fn silences_change_the_pseudo_users_list() {
+        let (mut handle, _ctl) = fake_with(network()).await;
+        let silence = |source, changes| Action::Silence { source, changes };
+        assert!(matches!(
+            act(&mut handle, 1, silence(Source::Server, vec![SilenceChange::add("*!*@h")])).await.0,
+            Outcome::Refused(r) if r.contains("pseudo-user")
+        ));
+        let (outcome, state) = act(
+            &mut handle,
+            2,
+            silence(
+                Source::Pseudo(sid(3)),
+                vec![
+                    SilenceChange::add("*!~*@victim.host"),
+                    SilenceChange::add("*!*@2001:db8::/64"),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Confirmed);
+        assert_eq!(
+            state.unwrap().users[&sid(3)].silence,
+            ["*!~*@victim.host", "*!*@2001:db8::/64"]
+        );
+        let (outcome, state) = act(
+            &mut handle,
+            3,
+            silence(
+                Source::PseudoAct(sid(3)),
+                vec![SilenceChange::remove("*!~*@victim.host")],
+            ),
+        )
+        .await;
+        assert_eq!(outcome, Outcome::Confirmed);
+        assert_eq!(state.unwrap().users[&sid(3)].silence, ["*!*@2001:db8::/64"]);
+        // Removing what is not there changes nothing.
+        let (outcome, state) = act(
+            &mut handle,
+            4,
+            silence(
+                Source::Pseudo(sid(3)),
+                vec![SilenceChange::remove("*!*@none")],
+            ),
+        )
+        .await;
+        assert_eq!((outcome, state), (Outcome::Confirmed, None));
+        let fill: Vec<SilenceChange> = (0..24)
+            .map(|i| SilenceChange::add(&format!("*!*@h{i}")))
+            .collect();
+        let (outcome, _) = act(&mut handle, 5, silence(Source::Pseudo(sid(3)), fill)).await;
+        assert_eq!(outcome, Outcome::Confirmed);
+        let (outcome, state) = act(
+            &mut handle,
+            6,
+            silence(
+                Source::Pseudo(sid(3)),
+                vec![SilenceChange::add("*!*@one.more")],
+            ),
+        )
+        .await;
+        assert!(matches!(outcome, Outcome::Refused(r) if r.contains("silence list full")));
+        assert_eq!(state, None);
     }
 
     fn user_opmode(target: u128, mode: UserOpMode) -> Action {

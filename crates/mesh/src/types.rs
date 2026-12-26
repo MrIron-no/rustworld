@@ -362,6 +362,82 @@ pub enum Action {
         /// The query text (1–450 bytes).
         query: String,
     },
+    /// Change a pseudo-user's own SILENCE list (ircu2's `SILENCE`, P10 `U`): an addition keeps every client matching
+    /// the mask from reaching the pseudo-user, a removal lifts it. The list is replicated, so the client's own server
+    /// drops its messages before they enter the mesh, and the gateway passes it to P10 as ircu2 does. Needs only
+    /// `pseudo`: a pseudo-user acting as an ordinary user. A server has no SILENCE list, so `Source::Server` is
+    /// refused; `Source::PseudoAct` is the same as `Source::Pseudo`.
+    ///
+    /// The changes apply as a local user's (ircu2's `apply_ban`): an addition an entry already covers changes nothing,
+    /// one that covers entries replaces them; a removal takes every entry it covers. The list holds at most 25 entries
+    /// and `25 * 40` bytes: an action that would add past that is refused whole ([`silence_refusal`]).
+    Silence {
+        /// Author: the pseudo-user whose list changes.
+        source: Source,
+        /// The changes, in order.
+        changes: Vec<SilenceChange>,
+    },
+}
+
+/// One change of an [`Action::Silence`]: add (`on`) or remove `mask`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SilenceChange {
+    /// The mask: `nick!user@host` (globs; the host may be an IPv4 or IPv6 CIDR), `~`-prefixed for an exception.
+    pub mask: String,
+    /// `true` adds the mask, `false` removes it.
+    pub on: bool,
+}
+
+/// Why an [`Action::Silence`] with `Source::Server` is refused (the core refuses it before the backend does).
+pub const SERVER_SILENCE: &str = "a silence needs a pseudo-user, not the server";
+
+impl SilenceChange {
+    /// The change as ircu3's.
+    pub fn to_ircu3(&self) -> ircu3_core::event::SilenceChange {
+        ircu3_core::event::SilenceChange {
+            mask: self.mask.clone(),
+            on: self.on,
+        }
+    }
+
+    /// Adds `mask`.
+    pub fn add(mask: &str) -> Self {
+        SilenceChange {
+            mask: mask.to_owned(),
+            on: true,
+        }
+    }
+
+    /// Removes `mask`.
+    pub fn remove(mask: &str) -> Self {
+        SilenceChange {
+            mask: mask.to_owned(),
+            on: false,
+        }
+    }
+}
+
+/// Why ircu3 would not take `changes` to the SILENCE list `list` (a pseudo-user's, as the state has it) whole, or
+/// `None` when it would: a mask that is empty or not one word (a space, a comma, CR, LF or NUL), or an addition the
+/// list's limits would drop ([`ircu3_core::silence::update`]: 25 entries, `25 * 40` bytes; ircu2's
+/// `ERR_SILELISTFULL`). ircu3 drops such an addition without a refusal, so the backend refuses the action instead.
+pub fn silence_refusal(list: &[String], changes: &[SilenceChange]) -> Option<String> {
+    if let Some(bad) = changes.iter().find(|c| {
+        let mask = c.mask.strip_prefix('~').unwrap_or(&c.mask);
+        mask.is_empty() || mask.contains([' ', ',', '\r', '\n', '\0'])
+    }) {
+        return Some(format!("invalid silence mask {:?}", bad.mask));
+    }
+    let changes: Vec<_> = changes.iter().map(SilenceChange::to_ircu3).collect();
+    let full = ircu3_core::silence::update(list, &changes).full;
+    (!full.is_empty()).then(|| {
+        format!(
+            "silence list full ({} entries, {} bytes): {}",
+            ircu3_core::rules::MAX_SILENCE,
+            ircu3_core::silence::MAX_SILENCE_LENGTH,
+            full.join(" ")
+        )
+    })
 }
 
 /// What an [`Action::UserOpMode`] does to its user.
@@ -504,7 +580,8 @@ impl Action {
             | Action::AccountSet { .. }
             | Action::UserOpMode { .. }
             | Action::DirectedReply { .. }
-            | Action::AccountLookup { .. }) => other,
+            | Action::AccountLookup { .. }
+            | Action::Silence { .. }) => other,
         }
     }
 
@@ -553,6 +630,8 @@ impl Action {
             Action::CheckReply { .. } => Some("query.answer"),
             Action::AccountLookup { .. } => Some("account.lookup"),
             Action::XQuery { .. } => Some("query.xquery"),
+            // A server has no SILENCE list: the core refuses `Source::Server` before the scope.
+            Action::Silence { .. } => Some("pseudo"),
             Action::DirectedReply { .. } => None,
         }
     }
@@ -584,6 +663,7 @@ impl Action {
             Action::DirectedReply { .. } => "directed_reply",
             Action::AccountLookup { .. } => "account_lookup",
             Action::XQuery { .. } => "xquery",
+            Action::Silence { .. } => "silence",
         }
     }
 
@@ -1197,6 +1277,20 @@ mod tests {
                 },
                 Some("user.opmode"),
             ),
+            (
+                Action::Silence {
+                    source: Source::Pseudo(s(1)),
+                    changes: vec![SilenceChange::add("*!*@h")],
+                },
+                Some("pseudo"),
+            ),
+            (
+                Action::Silence {
+                    source: Source::PseudoAct(s(1)),
+                    changes: vec![SilenceChange::remove("*!*@h")],
+                },
+                Some("pseudo"),
+            ),
         ]
     }
 
@@ -1371,6 +1465,93 @@ mod tests {
     }
 
     #[test]
+    fn silence_changes_add_and_remove() {
+        assert_eq!(
+            SilenceChange::add("*!*@h"),
+            SilenceChange {
+                mask: "*!*@h".into(),
+                on: true
+            }
+        );
+        assert_eq!(
+            SilenceChange::remove("*!*@h"),
+            SilenceChange {
+                mask: "*!*@h".into(),
+                on: false
+            }
+        );
+        let silence = Action::Silence {
+            source: Source::Pseudo(s(1)),
+            changes: vec![],
+        };
+        assert_eq!(silence.kind_name(), "silence");
+    }
+
+    fn list(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("*!*@h{i}.example")).collect()
+    }
+
+    /// ircu3 applies a pseudo-user's SILENCE as a local user's: past 25 entries an addition is dropped
+    /// (`ERR_SILELISTFULL`). The refusal names the masks it would drop.
+    #[test]
+    fn a_silence_past_the_cap_is_refused() {
+        assert_eq!(
+            silence_refusal(&list(24), &[SilenceChange::add("*!*@new")]),
+            None
+        );
+        let why = silence_refusal(&list(25), &[SilenceChange::add("*!*@new")]).unwrap();
+        assert!(why.contains("silence list full"), "{why}");
+        assert!(why.contains("*!*@new"), "{why}");
+        // A removal frees a place for an addition after it.
+        assert_eq!(
+            silence_refusal(
+                &list(25),
+                &[
+                    SilenceChange::remove("*!*@h0.example"),
+                    SilenceChange::add("*!*@new")
+                ]
+            ),
+            None
+        );
+        // Removals and an addition an entry covers drop nothing.
+        assert_eq!(
+            silence_refusal(&list(25), &[SilenceChange::remove("*!*@gone")]),
+            None
+        );
+        assert_eq!(
+            silence_refusal(&list(25), &[SilenceChange::add("*!*@h3.example")]),
+            None
+        );
+    }
+
+    /// The byte budget (`MAXSILES * AVBANLEN`) counts too.
+    #[test]
+    fn a_silence_past_the_byte_budget_is_refused() {
+        let long: Vec<String> = (0..9)
+            .map(|i| format!("*!*@{i}{}", "x".repeat(100)))
+            .collect();
+        assert!(
+            silence_refusal(
+                &long,
+                &[SilenceChange::add(&format!("*!*@{}", "y".repeat(100)))]
+            )
+            .is_some()
+        );
+    }
+
+    /// A mask goes onto one P10 line, its masks split on commas: an empty one, or one with a space, a comma or a
+    /// line-ending character, is refused.
+    #[test]
+    fn a_silence_mask_must_be_one_word() {
+        for bad in ["", "a b@h", "a,b@h", "a\rb@h", "a\nb@h", "a\0b@h", "~"] {
+            let why = silence_refusal(&[], &[SilenceChange::add(bad)]).unwrap();
+            assert!(why.contains("invalid silence mask"), "{bad:?}: {why}");
+            assert!(silence_refusal(&[], &[SilenceChange::remove(bad)]).is_some());
+        }
+        assert_eq!(silence_refusal(&[], &[SilenceChange::add("~*!*@h")]), None);
+    }
+
+    #[test]
     fn gline_mask_kinds() {
         let cases = [
             ("*@bad.host", Some(GlineMaskKind::UserHost)),
@@ -1511,6 +1692,13 @@ mod tests {
             source: Source::Server,
             channel: "#c".into(),
             target: s(3),
+        });
+        actions.push(Action::Silence {
+            source: Source::Pseudo(s(1)),
+            changes: vec![
+                SilenceChange::add("*!~*@2001:db8::/64"),
+                SilenceChange::remove("*!*@h"),
+            ],
         });
         for action in actions {
             let json = serde_json::to_string(&action).unwrap();

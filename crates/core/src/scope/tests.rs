@@ -794,3 +794,50 @@ fn a_wallchops_goes_from_a_pseudo_user_to_a_channel_only() {
         "message: a WALLCHOPS goes from a pseudo-user to a channel"
     );
 }
+
+fn silence(source: Source) -> Action {
+    Action::Silence {
+        source,
+        changes: vec![rustworld_mesh::SilenceChange::add("*!*@h")],
+    }
+}
+
+/// A SILENCE changes a pseudo-user's own list: it needs `pseudo` and a session the module owns, and a server, which
+/// has no list, is refused whatever the grant.
+#[test]
+fn a_silence_is_a_pseudo_users_own() {
+    let everything: BTreeSet<Scope> = Scope::ALL.iter().copied().collect();
+    assert_eq!(
+        check("m", &everything, &own(), &silence(Source::Server)),
+        Err(ScopeError::ServerSilence)
+    );
+    assert_eq!(
+        ScopeError::ServerSilence.to_string(),
+        format!("source: {}", rustworld_mesh::SERVER_SILENCE)
+    );
+    for source in [p(), Source::PseudoAct(OWN)] {
+        assert_eq!(
+            check(
+                "m",
+                &grant(&[Scope::Pseudo]),
+                &own(),
+                &silence(source.clone())
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            check("m", &grant(&[]), &own(), &silence(source)),
+            Err(ScopeError::NotGranted {
+                scope: Scope::Pseudo,
+                instance: "m".into()
+            })
+        );
+    }
+    assert_eq!(
+        check("m", &everything, &own(), &silence(Source::Pseudo(OTHER))),
+        Err(ScopeError::NotOwned {
+            session: OTHER,
+            instance: "m".into()
+        })
+    );
+}

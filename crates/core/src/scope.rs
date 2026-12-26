@@ -30,7 +30,8 @@
 //! for a user logged in to an account at introduce.
 //!
 //! `Source::Server` is invalid for `Introduce`, `Quit`, `Join` and `Part`; the type system enforces it, as those
-//! actions carry a pseudo-user `session` and no `Source`.
+//! actions carry a pseudo-user `session` and no `Source`. It is refused for `Invite` and `Silence` (an invite and a
+//! SILENCE list are a user's) and for a `WALLCHOPS` message.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -222,6 +223,10 @@ pub enum ScopeError {
     /// service member's), so a module invites as its pseudo-user (`Source::PseudoAct` or `Source::Pseudo`).
     #[error("source: an invite needs a pseudo-user, not the server")]
     ServerInvite,
+    /// A `Silence` with `Source::Server`: a SILENCE list is a user's (ircu2 refuses a server's `SILENCE`), so a module
+    /// changes its pseudo-user's (`Source::Pseudo` or `Source::PseudoAct`).
+    #[error("source: a silence needs a pseudo-user, not the server")]
+    ServerSilence,
     /// A `Message` of `MsgKind::Wallchops` from the server or to a target that is not a channel: a `WALLCHOPS` goes
     /// to a channel's operators, and ircu3 sends it from a pseudo-user only (it refuses a server's).
     #[error("message: a WALLCHOPS goes from a pseudo-user to a channel")]
@@ -273,7 +278,8 @@ fn actor(action: &Action) -> Option<SessionId> {
         | Action::Jupe { source, .. }
         | Action::Unjupe { source, .. }
         | Action::Invite { source, .. }
-        | Action::Wallops { source, .. } => source.session(),
+        | Action::Wallops { source, .. }
+        | Action::Silence { source, .. } => source.session(),
         Action::Introduce(_)
         | Action::AccountSet { .. }
         | Action::UserOpMode { .. }
@@ -299,6 +305,10 @@ pub fn check(
             source: Source::Server,
             ..
         } => return Err(ScopeError::ServerInvite),
+        Action::Silence {
+            source: Source::Server,
+            ..
+        } => return Err(ScopeError::ServerSilence),
         Action::Message {
             source,
             target,

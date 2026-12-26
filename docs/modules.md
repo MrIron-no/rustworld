@@ -498,7 +498,7 @@ mesh, and then every ircu3 server checks it again against the signed network con
 
 | Scope | Allows |
 |---|---|
-| `pseudo` | Everything a pseudo-user does as itself: `Join`, `Part`, `Quit`, and `Message`, `Mode`, `Kick`, `Topic`, `Invite` with `Source::Pseudo`; a `Message` (`MsgKind::Wallchops` included) with `Source::PseudoAct`; also introducing and acting as [pool users](#user-pools) |
+| `pseudo` | Everything a pseudo-user does as itself: `Join`, `Part`, `Quit`, and `Message`, `Mode`, `Kick`, `Topic`, `Invite` with `Source::Pseudo`; a `Message` (`MsgKind::Wallchops` included) and a `Silence` with `Source::Pseudo` or `Source::PseudoAct`; also introducing and acting as [pool users](#user-pools) |
 | `channel.mode` | `Mode` with `Source::Server` or `Source::PseudoAct` |
 | `channel.opmode` | `OpMode` |
 | `channel.clearmode` | `ClearMode` |
@@ -560,6 +560,16 @@ operators, which clients see as `NOTICE @#chan :@ <text>` from your pseudo-user.
 or `PseudoAct`, scope `pseudo`) to a `MsgTarget::Channel` only; the pseudo-user need not be in the channel or opped.
 RustWorld refuses it from the server or to a user or a broadcast (`ScopeError::WallchopsShape`), as ircu3 does. It is
 outbound only: an inbound message never has this kind.
+
+A `Silence` is ircu2's `SILENCE` of your pseudo-user's own list (GNUWorld's `xClient::Silence` and `UnSilence`):
+`changes` of `SilenceChange::add(mask)` keep every client matching `mask` (`nick!user@host`, globs, an IPv4 or IPv6
+CIDR host) from reaching it, `SilenceChange::remove(mask)` lifts that. The list is replicated, so a silenced client's
+own server drops its messages before they enter the mesh, and P10 servers see the bot's `U`. It needs `pseudo`, from
+`Pseudo` or `PseudoAct` (the same here); RustWorld refuses it from the server, which has no list
+(`ScopeError::ServerSilence`). The list holds at most 25 entries (and `25 * 40` bytes): an action that would add past
+that is refused whole (`Outcome::Refused`, `silence list full ...`), as one with an empty mask or one holding a space,
+a comma or a line end. The pseudo-user's list as the network has it is `User::silence` in the snapshot, so a module can
+reconcile it after a restart or a `Resync`.
 
 A `PseudoAct` needs the pseudo-user on the network: while `ctx.my_pseudo()` is `None` (before it is introduced, after
 a nick collision took it off), use `Source::Server` instead, as mod.ccontrol does (except for an `Invite`, which has

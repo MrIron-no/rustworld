@@ -7,7 +7,10 @@ use ircu3_service::types::{
     InjectOp, MsgKind as IrcKind, MsgTarget as IrcTarget, OriginId, RequestId, ServiceAct, Time,
 };
 use ircu3_service::{ServiceCore, SubmitError};
-use rustworld_mesh::{Action, MessageId, MsgTarget, QueryId, SessionId, Source, UserOpMode};
+use rustworld_mesh::{
+    Action, MessageId, MsgTarget, QueryId, SERVER_SILENCE, SessionId, SilenceChange, Source,
+    UserOpMode, silence_refusal,
+};
 
 use crate::bounded::BoundedMap;
 use crate::mapping::{burst_modes, irc_kind, parse_channel_modes};
@@ -305,6 +308,15 @@ pub(crate) fn dispatch(
             // An invite comes from a user: ircu3 refuses a service member's server invite, as ircu2 does.
             Source::Server => return Err(Undispatched::Refused(SERVER_INVITE.to_owned())),
         }),
+        Action::Silence { source, changes } => match source {
+            // A SILENCE list is a user's own: on the grant's authority it is the same.
+            Source::Pseudo(session) | Source::PseudoAct(session) => {
+                let op = silence_op(core.state(), session, &changes)?;
+                pending(core.submit(now, op))
+            }
+            // A server has no SILENCE list (ircu2 takes none from a server).
+            Source::Server => Err(Undispatched::Refused(SERVER_SILENCE.to_owned())),
+        },
         Action::Wallops { source, text } => now_done(match source {
             Source::Pseudo(s) | Source::PseudoAct(s) => {
                 core.send(now, s, IrcTarget::Broadcast, IrcKind::Wallops, &text)
@@ -350,6 +362,27 @@ pub(crate) fn dispatch(
             now_done(core.reply_directed(now, from, request, known))
         }
     }
+}
+
+/// The pseudo-user `session`'s `SILENCE` of `changes`, unless [`silence_refusal`] refuses them against its list in
+/// `state`: ircu3 drops an addition past the list's cap (25 entries, `25 * 40` bytes) without a refusal, so it is
+/// refused here, whole, and the module hears of it. ircu3 checks that the session is the member's own.
+fn silence_op(
+    state: &ircu3_core::state::State,
+    session: SessionId,
+    changes: &[SilenceChange],
+) -> Result<InjectOp, String> {
+    let list = state
+        .users
+        .get(&session)
+        .map_or(&[][..], |u| u.silence.as_slice());
+    if let Some(why) = silence_refusal(list, changes) {
+        return Err(why);
+    }
+    Ok(InjectOp::Silence {
+        session,
+        changes: changes.iter().map(SilenceChange::to_ircu3).collect(),
+    })
 }
 
 /// RustWorld's user `OPMODE` → ircu3's, with the operator class `Oper` names (`None`: the grant's default). ircu3
@@ -843,6 +876,53 @@ mod tests {
             target: S,
         });
         assert!(matches!(got, Err(Undispatched::Refused(r)) if r == SERVER_INVITE));
+    }
+
+    /// A silence from the server is refused before ircu3 (which has no server list either); one from a pseudo-user
+    /// reaches ircu3 from either pseudo source.
+    #[test]
+    fn a_silence_is_a_pseudo_users() {
+        let silence = |source| Action::Silence {
+            source,
+            changes: vec![SilenceChange::add("*!*@h")],
+        };
+        let got = run(silence(Source::Server));
+        assert!(matches!(got, Err(Undispatched::Refused(r)) if r == SERVER_SILENCE));
+        for source in [Source::Pseudo(S), Source::PseudoAct(S)] {
+            assert!(matches!(
+                run(silence(source.clone())),
+                Err(Undispatched::NotReady)
+            ));
+        }
+    }
+
+    /// The pseudo-user's own `SILENCE`, unless ircu3 would drop an addition for the list's cap (25 entries): ircu3
+    /// applies it without a refusal, so the adapter refuses it whole, naming the masks.
+    #[test]
+    fn a_silence_past_the_cap_is_refused_before_ircu3() {
+        let mut builder =
+            rustworld_mesh::testkit::StateBuilder::new().user(7, "X", "c", "h", "10.0.0.1");
+        let state = builder.clone().build();
+        let changes = vec![SilenceChange::add("*!*@new")];
+        assert_eq!(
+            silence_op(&state, S, &changes),
+            Ok(InjectOp::Silence {
+                session: S,
+                changes: vec![ircu3_core::event::SilenceChange {
+                    mask: "*!*@new".into(),
+                    on: true
+                }],
+            })
+        );
+        builder = builder.silence(7, &(0..25).map(|i| format!("*!*@h{i}")).collect::<Vec<_>>());
+        let full = builder.build();
+        let why = silence_op(&full, S, &changes).expect_err("past the cap");
+        assert!(
+            why.contains("silence list full") && why.contains("*!*@new"),
+            "{why}"
+        );
+        // A removal is never past the cap.
+        assert!(silence_op(&full, S, &[SilenceChange::remove("*!*@h0")]).is_ok());
     }
 
     /// Every server-sourced act reaches ircu3: an unlinked core answers `NotReady`, never a local refusal.
