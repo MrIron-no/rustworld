@@ -61,9 +61,9 @@ type AccessColumns = (
     Option<Vec<u8>>,
 );
 
-/// ACCESS's query (ACCESSCommand.cc 51-59, 214-227): the levels of channel `channel_id` whose user has a
-/// `users_lastseen` row (an inner join: a user without one is left out, S10(c)), `min` and `max` applied when not 0,
-/// highest first.
+/// ACCESS's query (ACCESSCommand.cc 51-59, 214-227): the levels of channel `channel_id`, `min` and `max` applied
+/// when not 0, highest first. A user without a `users_lastseen` row is in it with a `last_seen` of 0 (a left join;
+/// GNUWorld's inner join leaves the user out, S10(c)).
 pub async fn access_rows(
     pool: &PgPool,
     channel_id: i32,
@@ -73,8 +73,8 @@ pub async fn access_rows(
     let mut sql = format!(
         "SELECT {}, {}, levels.access, levels.flags::int4, users_lastseen.last_seen, levels.suspend_expires, \
          levels.last_modif, {}, levels.suspend_level, {} \
-         FROM levels, channels, users, users_lastseen \
-         WHERE levels.channel_id = channels.id AND levels.user_id = users.id AND users.id = users_lastseen.user_id ",
+         FROM levels JOIN channels ON levels.channel_id = channels.id JOIN users ON levels.user_id = users.id \
+         LEFT JOIN users_lastseen ON users_lastseen.user_id = users.id WHERE TRUE ",
         raw!("channels.name"),
         raw!("users.user_name"),
         raw!("levels.last_modif_by"),
@@ -109,15 +109,16 @@ pub async fn access_rows(
         .collect())
 }
 
-/// CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695): the users with access 500 on channel `channel_id` and a
-/// `users_lastseen` row, with their `last_seen`, by user name (S11).
+/// CHANINFO's owners (CHANINFOCommand.cc 52-56, 677-695): the users with access 500 on channel `channel_id`, with
+/// their `last_seen` (0 without a `users_lastseen` row: a left join, where GNUWorld's inner join leaves the user out,
+/// S10(c)), by user name (S11).
 pub async fn owners(pool: &PgPool, channel_id: i32) -> Result<Vec<(String, i64)>, sqlx::Error> {
     let rows: Vec<(Option<Vec<u8>>, Option<i32>)> = sqlx::query_as(concat!(
         "SELECT ",
         raw!("users.user_name"),
-        ", users_lastseen.last_seen FROM levels, channels, users, users_lastseen \
-         WHERE levels.channel_id = channels.id AND users.id = users_lastseen.user_id AND levels.access = 500 \
-         AND levels.user_id = users.id AND levels.channel_id = $1 ORDER BY users.user_name"
+        ", users_lastseen.last_seen FROM levels JOIN channels ON levels.channel_id = channels.id \
+         JOIN users ON levels.user_id = users.id LEFT JOIN users_lastseen ON users_lastseen.user_id = users.id \
+         WHERE levels.access = 500 AND levels.channel_id = $1 ORDER BY users.user_name"
     ))
     .bind(channel_id)
     .fetch_all(pool)

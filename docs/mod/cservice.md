@@ -129,8 +129,8 @@ the text.
 |---|---|
 | `HELP [command]` | The help of the topic (HELP without one) from the `help` table, a SET option also without SET; else `There is no help available for that topic.` |
 | `SHOWCOMMANDS [#channel]` | The level-0 commands; to an IRC operator also the (empty) operators' line. With a registered channel, from a logged-in client, first the lines of its effective level on the channel and of its admin level, as GNUWorld lists them (commands of later phases included) |
-| `ACCESS <channel> <pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]` | The levels of the channel whose user name matches the pattern (`=nick` for the user a nick is logged in as), highest first: user, level and `L` when the user is logged in now; the automode; a suspension or an unsuspension reason; the last seen time; with `-modif` the last change. At most 15 (`-all` lifts it, for admins). Admins may name a purged channel (the history search); `*` is for admins only. Users without a `users_lastseen` row are left out, as GNUWorld |
-| `CHANINFO <#channel>`, `INFO <user>` | One command: a `#` anywhere names a channel. A user's view (the details by viewer: see [Access levels](#access-levels)), or a channel's owners, description, keywords, URL, welcome and flags; for admins the suspension and comment of a channel and, for one not registered, its last purge. The application view of an unregistered channel lands with the judge (phase 12) |
+| `ACCESS <channel> <pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]` | The levels of the channel whose user name matches the pattern (`=nick` for the user a nick is logged in as), highest first: user, level and `L` when the user is logged in now; the automode; a suspension or an unsuspension reason; the last seen time; with `-modif` the last change. At most 15 (`-all` lifts it, for admins). Admins may name a purged channel (the history search); `*` is for admins only. A user without a `users_lastseen` row is shown, last seen `Never` (GNUWorld leaves such users out) |
+| `CHANINFO <#channel>`, `INFO <user>` | One command: a `#` anywhere names a channel. A user's view (the details by viewer: see [Access levels](#access-levels)), or a channel's owners (one never seen shown as last seen `Never`), description, keywords, URL, welcome and flags; for admins the suspension and comment of a channel and, for one not registered, its last purge. The application view of an unregistered channel lands with the judge (phase 12) |
 | `STATUS <#channel>`, `STATUS *` | The channel's members, modes, flags, flood and limit settings, the logged-in users with their levels and, for admins, the forced levels; `*` for admins and coders: the service's counts and the `variables` |
 | `ISREG <#channel>` | `<channel> is registered.` or `<channel> is not registered.`; no login needed |
 | `VERIFY <nick>` | Whether the client is logged in and as whom, a service, an IRC operator (any `+o` client: an operator grant, or a pseudo-user shown as an operator, as for the sender of every command), an admin (Representative 1-500, Administrator 501-949, Developer 950-1000, Alumni) or a coder on `coder_channel` (Representative 1-199, Contributer 200-399, Developer 400-498, Senior 499 and above); no login needed |
@@ -637,16 +637,16 @@ stopping X; an empty TOTP key an error; HELLO's generated passwords, its e-mail 
 off, TOTP users IP-checked; SCRAM iteration counts bounded; an IP restriction pass kept per user. Kept as GNUWorld, to
 ask: SUSPENDME's single text and two-session minimum; a FRAUD user can log in; the check digit over the token too.
 
-Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the coder-role
-answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory lines, the
-uptime and command rate from the load, 0.00% for an empty total, the variables by name); a missing coder channel
-logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and the
-welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
-`Never` without a userlog row; equal levels ordered by user name; the mode line without `+A` and `+U` (the mesh has
-none); an unknown language shown as its id. Kept as GNUWorld, to ask: soft-deleted levels count; FORCE memory only;
-users without `users_lastseen` left out; ACCESS's cut at exactly 15, `ACCESS #chan` a usage error, the pattern the
-third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported commands; a second FORCE
-keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
+Phase 4's are in the deviations file's phase 4 section (S1-S17): ACCESS's `L` marks a user logged in now; the
+coder-role answers of VERIFY on levels.h's thresholds; `STATUS *` with RustWorld's counts (no cache hit-rate or memory
+lines, the uptime and command rate from the load, 0.00% for an empty total, the variables by name); a missing coder
+channel logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and
+the welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
+`Never` without a userlog row; users without `users_lastseen` shown in ACCESS and the owners; equal levels ordered by
+user name; the mode line without `+A` and `+U` (the mesh has none); an unknown language shown as its id. Kept as
+GNUWorld, to ask: soft-deleted levels count; FORCE memory only; ACCESS's cut at exactly 15, `ACCESS #chan` a usage
+error, the pattern the third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported
+commands; a second FORCE keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
 
 Phase 5's are in the deviations file's phase 5 section (T1-T29): the core changes it needed (the member status actor,
 `WALLCHOPS`, and a server mode with a TS still to come: until then `+R` goes without the registration TS); NOVOICE

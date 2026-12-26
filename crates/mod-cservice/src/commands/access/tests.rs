@@ -162,7 +162,8 @@ async fn access_options() {
 }
 
 /// The suspended line with the time left computed exactly (S10(a)) and the reason (321-328), the unsuspended line
-/// of a reason with no expiry (329-334), and a user without a `users_lastseen` row left out (S10(c)).
+/// of a reason with no expiry (329-334), and a user without a `users_lastseen` row shown, last seen `Never` as a time
+/// of 0 (S10(c): GNUWorld's inner join leaves the user out; S12's text).
 #[tokio::test]
 async fn access_suspensions_and_missing_lastseen() {
     let extra = format!(
@@ -192,6 +193,9 @@ async fn access_suspensions_and_missing_lastseen() {
             "** SUSPENDED ** - Expires in 0 days, 01:00:05 (Level 100)".into(),
             "Reason: bad".into(),
             c2,
+            "USER: Admin ACCESS: 75 ".into(),
+            "CHANNEL: #cs-a -- AUTOMODE: None".into(),
+            "LAST SEEN: Never ago.".into(),
             "End of access list".into(),
         ]
     );
