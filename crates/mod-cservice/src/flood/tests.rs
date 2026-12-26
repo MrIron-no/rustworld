@@ -349,3 +349,97 @@ fn fields_of_vanished_sessions_are_dropped() {
     assert_eq!(f.client(bob().session), ClientData::default());
     assert_eq!(f.auth(bob().session), SessionAuth::default());
 }
+
+/// P3 withdrawn: each trip names the mask GNUWorld SILENCEs (`createBanMask`, 616-618, 645-647, 740-742), an IPv6
+/// host by its /64.
+#[test]
+fn a_trip_names_the_mask_to_silence() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, a.ip, 31, 0);
+    assert_eq!(
+        f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap().mask,
+        "*!~*@host.example"
+    );
+    let v6 = Sender {
+        session: SessionId(5),
+        nick_user_host: "v6!v6@2001:db8:1:2:3:4:5:6",
+        ip: Some("2001:db8:1:2:3:4:5:6"),
+        admin_level: 0,
+    };
+    f.has_output_flooded(&v6, LIMITS, 0, 0);
+    f.sent(v6.session, 20481);
+    assert_eq!(
+        f.has_output_flooded(&v6, LIMITS, 1, 1).unwrap().mask,
+        "*!v6@2001:db8:1:2::/64"
+    );
+    // The IP rule's trip too (645-647).
+    let b = bob();
+    f.has_flooded(&b, "X", LIMITS, 0, 0);
+    f.charge(a.session, a.ip, 120, 0);
+    assert_eq!(
+        f.has_flooded(&b, "X", LIMITS, 1, 1).unwrap().mask,
+        "*!bob@other.example"
+    );
+}
+
+/// `expireSilence` UnSilences each mask it lifts (2243-2244): the expiry gives them.
+#[test]
+fn the_expiry_gives_the_masks_it_lifts() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, a.ip, 31, 0);
+    f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap();
+    assert!(f.expire(3601).is_empty());
+    assert_eq!(f.expire(3602), ["*!~*@host.example"]);
+    assert!(f.expire(3603).is_empty());
+}
+
+/// After a restart or a `Resync` X's SILENCE list on the network is made the ignores' masks: an entry no ignore has
+/// goes, an ignore's mask the list lacks is added. An addition an entry already covers is no change, so none is
+/// asked for.
+#[test]
+fn the_silence_list_is_reconciled_with_the_ignores() {
+    let mut f = Flood::default();
+    let a = alice();
+    f.has_flooded(&a, "X", LIMITS, 0, 0);
+    f.charge(a.session, None, 31, 0);
+    f.has_flooded(&a, "X", LIMITS, 1, 1).unwrap();
+    let b = bob();
+    f.has_flooded(&b, "X", LIMITS, 0, 0);
+    f.charge(b.session, None, 31, 0);
+    f.has_flooded(&b, "X", LIMITS, 1, 1).unwrap();
+    let list = [
+        "*!*@stale.example".to_owned(),
+        "*!bob@other.example".to_owned(),
+    ];
+    let (removals, additions) = f.silence_changes(&list);
+    assert_eq!(removals, ["*!*@stale.example"]);
+    assert_eq!(additions, ["*!~*@host.example"]);
+    // In step: nothing to do.
+    let list = [
+        "*!~*@host.example".to_owned(),
+        "*!bob@other.example".to_owned(),
+    ];
+    assert_eq!(f.silence_changes(&list), (vec![], vec![]));
+    // A wider entry covers alice's mask, and is not an ignore's: it goes, and alice's is added.
+    let list = ["*!*@*.example".to_owned()];
+    let (removals, additions) = f.silence_changes(&list);
+    assert_eq!(removals, ["*!*@*.example"]);
+    assert_eq!(additions, ["*!bob@other.example", "*!~*@host.example"]);
+    // Two ignores, one covering the other: the list holds the wider one only (ircu's `apply_ban`), which is in step.
+    f.ignores.insert(
+        "*!*@host.example".to_owned(),
+        Ignore {
+            expires: 3601,
+            session: a.session,
+        },
+    );
+    let list = [
+        "*!*@host.example".to_owned(),
+        "*!bob@other.example".to_owned(),
+    ];
+    assert_eq!(f.silence_changes(&list), (vec![], vec![]));
+}

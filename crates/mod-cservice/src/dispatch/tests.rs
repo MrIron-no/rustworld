@@ -3,8 +3,9 @@
 use super::*;
 use crate::testkit::{
     ALICE, BOB, CAROL, CAROL_HIDDEN, Sent, logged, module, module_with_db, notices_to, privmsg,
-    send, sent,
+    send, sent, silences,
 };
+use rustworld_mesh::SilenceChange;
 
 /// Every kept command's flood points as GNUWorld registers it (cservice.cc 181-264).
 #[test]
@@ -453,4 +454,122 @@ fn sender_oper_is_any_plus_o_client() {
     assert!(!oper_of(1), "no +o");
     assert!(oper_of(2), "an operator grant");
     assert!(oper_of(3), "a pseudo-user shown as an operator");
+}
+
+/// P3 withdrawn: a trip SILENCEs the client's ban mask from X (`Silence(theClient, silenceMask)`, 616-618), and the
+/// expiry UnSilences it (2243-2244). X also keeps dropping the client itself.
+#[tokio::test]
+async fn a_flooding_client_is_silenced_until_the_expiry() {
+    let (mut m, ctx, log, net) = module("");
+    for _ in 0..12 {
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
+    }
+    assert_eq!(
+        silences(&log).await,
+        [vec![SilenceChange::add("*!~*@host.example")]]
+    );
+    assert!(m.flood.is_ignored(ALICE, "alice!~al@host.example"));
+    m.on_expire(&ctx, 100 + 3600);
+    assert!(silences(&log).await.is_empty());
+    m.on_expire(&ctx, 100 + 3601);
+    assert_eq!(
+        silences(&log).await,
+        [vec![SilenceChange::remove("*!~*@host.example")]]
+    );
+}
+
+/// The output flood and the CTCP flood SILENCE too (740-742; `OnCTCP` through `hasFlooded`).
+#[tokio::test]
+async fn output_and_ctcp_floods_are_silenced() {
+    let (mut m, ctx, log, net) = module("output_flood = 30");
+    send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "", 100).await;
+    send(&mut m, &ctx, &net, ALICE, "FOO", 101).await;
+    assert!(m.flood().client(ALICE).ignored);
+    assert_eq!(
+        silences(&log).await,
+        [vec![SilenceChange::add("*!~*@host.example")]]
+    );
+    let (mut m, ctx, log, net) = module("");
+    for _ in 0..8 {
+        send(&mut m, &ctx, &net, BOB, "\u{1}PING 1\u{1}", 100).await;
+    }
+    assert_eq!(
+        silences(&log).await,
+        [vec![SilenceChange::add("*!bob@oper.example")]]
+    );
+}
+
+/// A SILENCE the network refuses (here the list's cap) is logged once, at WARN, and changes nothing else: the
+/// client is still ignored, and X still drops it.
+#[tokio::test]
+async fn a_refused_silence_is_logged_once() {
+    let (mut m, ctx, _log, net) =
+        crate::testkit::module_on("", crate::testkit::network(), |a: &Action| match a {
+            Action::Silence { .. } => Outcome::Refused(
+                "silence list full (25 entries, 1000 bytes): *!~*@host.example".into(),
+            ),
+            _ => Outcome::Confirmed,
+        });
+    let _ = logged();
+    for _ in 0..14 {
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
+    }
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let warned: Vec<String> = logged()
+        .into_iter()
+        .map(|(_, t)| t)
+        .filter(|t| t.contains("SILENCE"))
+        .collect();
+    assert_eq!(
+        warned,
+        [
+            "SILENCE +*!~*@host.example refused: silence list full (25 entries, 1000 bytes): *!~*@host.example"
+        ]
+    );
+    assert!(m.flood.is_ignored(ALICE, "alice!~al@host.example"));
+}
+
+/// After a restart or a `Resync`, X's SILENCE list on the network is reconciled with its ignores: an entry no ignore
+/// has is removed, an ignore's mask missing is added; in step, nothing is sent.
+#[tokio::test]
+async fn the_silence_list_is_reconciled_with_the_ignores() {
+    let stale = std::sync::Arc::new(
+        rustworld_mesh::testkit::StateBuilder::new()
+            .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
+            .silence(1000, &["*!*@stale.example".to_owned()])
+            .user(1, "alice", "~al", "host.example", "192.0.2.1")
+            .build(),
+    );
+    let (mut m, ctx, log, net) =
+        crate::testkit::module_on("", stale, |_: &Action| Outcome::Confirmed);
+    m.reconcile_silences(&ctx, &net);
+    assert_eq!(
+        silences(&log).await,
+        [vec![SilenceChange::remove("*!*@stale.example")]]
+    );
+    for _ in 0..12 {
+        send(&mut m, &ctx, &net, ALICE, "FOO", 100).await;
+    }
+    let _ = silences(&log).await;
+    m.reconcile_silences(&ctx, &net);
+    assert_eq!(
+        silences(&log).await,
+        [
+            vec![SilenceChange::remove("*!*@stale.example")],
+            vec![SilenceChange::add("*!~*@host.example")]
+        ]
+    );
+    let in_step = rustworld_mesh::testkit::StateBuilder::new()
+        .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
+        .silence(1000, &["*!~*@host.example".to_owned()])
+        .build();
+    m.reconcile_silences(&ctx, &in_step);
+    assert!(silences(&log).await.is_empty());
+    // X off the network: nothing to reconcile.
+    m.reconcile_silences(&ctx, &State::default());
+    assert!(silences(&log).await.is_empty());
 }

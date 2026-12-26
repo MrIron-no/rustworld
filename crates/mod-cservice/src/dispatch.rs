@@ -29,7 +29,10 @@
 //! starts a new notice, and a line too long for one is continued at a space.
 
 use rustworld_core::{BoxFuture, Ctx};
-use rustworld_mesh::{InboundMessage, InboundTarget, MsgKind, MsgTarget, SessionId, Source, State};
+use rustworld_mesh::{
+    Action, InboundMessage, InboundTarget, MsgKind, MsgTarget, Outcome, SessionId, SilenceChange,
+    Source, State,
+};
 use tracing::Level;
 
 use crate::Cservice;
@@ -507,11 +510,67 @@ impl Cservice {
         }
     }
 
-    /// Tells an ignored client why and relays it when `FLOOD_MESSAGES` is 1 (cservice.cc 611-638, 649-670, 734-753).
+    /// Tells an ignored client why, SILENCEs its ban mask from X, and relays it when `FLOOD_MESSAGES` is 1
+    /// (cservice.cc 611-638, 645-670, 734-753).
     fn tripped(&mut self, ctx: &Ctx, net: &State, to: SessionId, trip: &Trip) {
         self.notice(ctx, to, trip.notice);
+        self.silence(ctx, vec![SilenceChange::add(&trip.mask)]);
         if self.texts().variable_int("FLOOD_MESSAGES") == 1 {
             self.log_admin_message(ctx, net, &trip.log);
+        }
+    }
+
+    /// GNUWorld's `Silence` and `UnSilence` (src/client.cc 519-528): `changes` to X's own SILENCE list, from X. Not
+    /// sent while X is off the network (GNUWorld's need it connected). A refusal (the list's cap, 25 entries until
+    /// ircu3's rules version 3 lifts it for services) or no outcome is logged once, at WARN, and nothing else changes:
+    /// X still drops the messages of a client its ignores match ([`crate::flood::Flood::is_ignored`]).
+    pub(crate) fn silence(&self, ctx: &Ctx, changes: Vec<SilenceChange>) {
+        let Some(me) = ctx.my_pseudo() else {
+            return;
+        };
+        let what = changes
+            .iter()
+            .map(|c| format!("{}{}", if c.on { '+' } else { '-' }, c.mask))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let outcome = ctx.submit_with_outcome(
+            Action::Silence {
+                source: Source::Pseudo(me),
+                changes,
+            },
+            None,
+        );
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            let why = match outcome.await {
+                Outcome::Confirmed => return,
+                Outcome::Refused(why) => format!("refused: {why}"),
+                Outcome::TimedOut => "got no outcome".to_owned(),
+            };
+            ctx.log_event(Level::WARN, None, &format!("SILENCE {what} {why}"));
+        });
+    }
+
+    /// Makes X's SILENCE list on the network, as `net` has it, the ignores' masks: after a restart, a reload or a
+    /// `Resync` it may hold masks X no longer ignores, or lack ones it does (X introduced again). The entries to remove
+    /// go in one SILENCE, each mask to add in its own, so one the cap refuses does not hold back the rest.
+    pub(crate) fn reconcile_silences(&self, ctx: &Ctx, net: &State) {
+        let Some(list) = ctx
+            .my_pseudo()
+            .and_then(|me| net.users.get(&me))
+            .map(|u| u.silence.as_slice())
+        else {
+            return;
+        };
+        let (removals, additions) = self.flood.silence_changes(list);
+        if !removals.is_empty() {
+            self.silence(
+                ctx,
+                removals.iter().map(|m| SilenceChange::remove(m)).collect(),
+            );
+        }
+        for mask in additions {
+            self.silence(ctx, vec![SilenceChange::add(&mask)]);
         }
     }
 

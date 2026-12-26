@@ -19,10 +19,12 @@
 //! after a trip without charging the IP, whose friends' IP check then sees fewer points (deviation P15).
 //!
 //! An ignore lasts one hour (`currentTime() + 3600`, 620, 652, 744) and is lifted by the expiry timer
-//! ([`Flood::expire`], `expireSilence` 2236-2263), so it ends up to `expire_interval` later. GNUWorld also sets a
-//! SILENCE of the client's ban mask, which keeps any client matching it from reaching X; the mesh has no SILENCE, so
-//! X drops the messages of a client that matches an ignore mask itself ([`Flood::is_ignored`]; an IPv6 mask's /64
-//! matched as a block, as ircu does). An admin is never ignored: the admin level is phase 4's (until then every
+//! ([`Flood::expire`], `expireSilence` 2236-2263), so it ends up to `expire_interval` later. As GNUWorld, X also
+//! SILENCEs the client's ban mask ([`Trip::mask`]) from its pseudo-user, which keeps any client matching it from
+//! reaching X, and removes it with the ignore; X's SILENCE list on the network is reconciled with the ignores after a
+//! `Resync` ([`Flood::silence_changes`]). X still drops the messages of a client that matches an ignore mask itself
+//! ([`Flood::is_ignored`]; an IPv6 mask's /64 matched as a block, as ircu does), so a SILENCE the network refused (its
+//! 25-entry cap) leaves X protected. An admin is never ignored: the admin level is phase 4's (until then every
 //! client is level 0).
 //!
 //! When an ignore expires, every client ignored by its mask is freed (its ignored flag cleared), unless another ignore
@@ -32,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
-use rustworld_mesh::SessionId;
+use rustworld_mesh::{SessionId, SilenceChange, silence_list_after};
 use rustworld_util::ip::Cidr;
 use rustworld_util::mask::glob_match;
 
@@ -91,6 +93,8 @@ pub struct Trip {
     pub notice: &'static str,
     /// The relay line, without GNUWorld's `[X] ` prefix.
     pub log: String,
+    /// The client's ban mask, which X SILENCEs (cservice.cc 616-618, 645-647, 740-742).
+    pub mask: String,
 }
 
 /// A client as the flood control sees it.
@@ -218,7 +222,7 @@ impl Flood {
     }
 
     /// Whether messages from the client are dropped (cservice.cc 768-769): it is ignored (`isIgnored`, 560-569), or
-    /// its `nick!ident@host` matches an ignore mask (what GNUWorld's SILENCE does on the network).
+    /// its `nick!ident@host` matches an ignore mask (what the SILENCE does on the network; kept as a backstop).
     pub fn is_ignored(&self, session: SessionId, nick_user_host: &str) -> bool {
         self.client(session).ignored
             || self
@@ -258,7 +262,8 @@ impl Flood {
 
     /// Ignores `sender` from database time `now_db` (cservice.cc 614-624): its ban mask in the ignores, unless the
     /// mask is there already (`std::map::insert`), and the client marked ignored by it.
-    fn ignore(&mut self, sender: &Sender<'_>, now_db: i64) {
+    /// The mask, which X SILENCEs.
+    fn ignore(&mut self, sender: &Sender<'_>, now_db: i64) -> String {
         let mask = ban_mask(sender.nick_user_host);
         self.ignores.entry(mask.clone()).or_insert(Ignore {
             expires: now_db.saturating_add(IGNORE_SECS),
@@ -267,8 +272,9 @@ impl Flood {
         self.ignored_by
             .entry(sender.session)
             .or_default()
-            .insert(mask);
+            .insert(mask.clone());
         self.data(sender.session).ignored = true;
+        mask
     }
 
     /// GNUWorld's `hasFlooded(theClient, kind)` (cservice.cc 582-676) at `now` (local unix seconds) and `now_db`
@@ -298,7 +304,7 @@ impl Flood {
             }
             data.points = 0;
             data.window_start = now;
-            self.ignore(sender, now_db);
+            let mask = self.ignore(sender, now_db);
             return Some(Trip {
                 notice: MSG_FLOOD_NOTICE,
                 log: format!(
@@ -306,6 +312,7 @@ impl Flood {
                     sender.nick_user_host,
                     comment(kind)
                 ),
+                mask,
             });
         }
         let ip_points = key
@@ -314,7 +321,7 @@ impl Flood {
             .map_or(0, |(p, _)| *p);
         if key.is_some() && ip_points > limits.input_flood.saturating_mul(5) {
             data.window_start = now;
-            self.ignore(sender, now_db);
+            let mask = self.ignore(sender, now_db);
             return Some(Trip {
                 notice: IP_FLOOD_NOTICE,
                 log: format!(
@@ -322,6 +329,7 @@ impl Flood {
                     sender.nick_user_host,
                     comment(kind)
                 ),
+                mask,
             });
         }
         None
@@ -348,10 +356,11 @@ impl Flood {
             }
             data.output = 0;
             data.window_start = now;
-            self.ignore(sender, now_db);
+            let mask = self.ignore(sender, now_db);
             return Some(Trip {
                 notice: OUTPUT_FLOOD_NOTICE,
                 log: format!("OUTPUT-FLOOD from {}", sender.nick_user_host),
+                mask,
             });
         }
         None
@@ -384,8 +393,9 @@ impl Flood {
     }
 
     /// GNUWorld's `expireSilence` (cservice.cc 2236-2263) at database time `now_db`: lifts every ignore that ended
-    /// before it, clearing the ignored flag of every client it ignored that no live ignore still ignores (P13).
-    pub fn expire(&mut self, now_db: i64) {
+    /// before it, clearing the ignored flag of every client it ignored that no live ignore still ignores (P13). The
+    /// masks lifted, in order, which X UnSilences (2243-2244).
+    pub fn expire(&mut self, now_db: i64) -> Vec<String> {
         let ended: BTreeSet<String> = self
             .ignores
             .iter()
@@ -393,7 +403,7 @@ impl Flood {
             .map(|(mask, _)| mask.clone())
             .collect();
         if ended.is_empty() {
-            return;
+            return Vec::new();
         }
         self.ignores.retain(|mask, _| !ended.contains(mask));
         let clients = &mut self.clients;
@@ -407,6 +417,27 @@ impl Flood {
             }
             false
         });
+        ended.into_iter().collect()
+    }
+
+    /// What makes X's SILENCE list on the network, `list`, the ignores' masks (after a restart or a `Resync`, when
+    /// they may differ): the entries to remove (no ignore has them), then the masks to add (an ignore's that the
+    /// list, without those entries, neither holds nor covers: ircu's `apply_ban` keeps the wider of two masks).
+    pub fn silence_changes(&self, list: &[String]) -> (Vec<String>, Vec<String>) {
+        let removals: Vec<String> = list
+            .iter()
+            .filter(|e| !self.ignores.contains_key(*e))
+            .cloned()
+            .collect();
+        let gone: Vec<SilenceChange> = removals.iter().map(|m| SilenceChange::remove(m)).collect();
+        let kept = silence_list_after(list, &gone);
+        let additions = self
+            .ignores
+            .keys()
+            .filter(|mask| silence_list_after(&kept, &[SilenceChange::add(mask)]) != kept)
+            .cloned()
+            .collect();
+        (removals, additions)
     }
 }
 

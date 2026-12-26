@@ -325,7 +325,9 @@ impl Cservice {
     /// The expiry timer (`scheduleExpireCheck`, cservice.cc 2944-2953): the ended ignores lifted, the stale IP points
     /// dropped, the timer armed again.
     fn on_expire(&mut self, ctx: &Ctx, now: i64) {
-        self.flood.expire(self.current_time(now));
+        for mask in self.flood.expire(self.current_time(now)) {
+            self.silence(ctx, vec![rustworld_mesh::SilenceChange::remove(&mask)]);
+        }
         let flood_duration =
             i64::try_from(self.config.flood_duration.as_secs()).unwrap_or(i64::MAX);
         self.flood.prune_ip_points(now, flood_duration);
@@ -419,6 +421,10 @@ impl Module for Cservice {
                     self.on_user_connected(ctx, &d.snapshot, *session, *kind, now_ms, now_db)
                         .await;
                     self.burst_on_connect(ctx, &d.snapshot, *session, now_db);
+                    if ctx.my_pseudo() == Some(*session) {
+                        // X (introduced again) has an empty SILENCE list.
+                        self.reconcile_silences(ctx, &d.snapshot);
+                    }
                 }
                 NetEvent::AccountChange { session, account } => {
                     let account = account.as_deref();
@@ -481,12 +487,14 @@ impl Module for Cservice {
                     let now_db =
                         self.current_time(i64::try_from(now_ms / 1000).unwrap_or(i64::MAX));
                     self.burst_on_ready(ctx, &d.snapshot, now_ms, now_db);
+                    self.reconcile_silences(ctx, &d.snapshot);
                 }
                 NetEvent::Resync => {
                     self.reconcile(ctx, &d.snapshot).await;
                     self.bind_all(ctx, &d.snapshot, Cservice::now());
                     self.flood
                         .retain_sessions(|s| d.snapshot.users.contains_key(s));
+                    self.reconcile_silences(ctx, &d.snapshot);
                     // Member status events may have been dropped with the inbox: enforce again.
                     let now_ms = rustworld_util::time::now_unix_ms();
                     let now_db =

@@ -161,7 +161,11 @@ unknown command 3; a CTCP 5), counted per client and per IP address (an IPv6 add
 five times that, or above `output_flood` bytes, is told so (`Flood me will you? I'm not going to listen to you
 anymore.` and GNUWorld's two others) and ignored: its ban mask (`*!ident@host`, `*!~*@host` for an unverified ident) is
 added to the ignore list for an hour, lifted by the expiry timer after that, and nothing from the client or from any
-client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. When an ignore is lifted, every client it
+client matching the mask (an IPv6 mask's /64 as a block) is read meanwhile. The mask is also SILENCEd from X on the
+network, so the client's own server drops its messages to X, and the SILENCE is removed with the ignore. X keeps
+dropping a matching client's messages itself as well, so an ignore whose SILENCE the network refused still holds: until
+ircu3's rules version 3 lifts it for services, X's SILENCE list holds at most 25 entries, and a refusal is logged once at
+WARN. After a restart, a reload, a resync or a relink, X's list on the network is made the ignores' masks again. When an ignore is lifted, every client it
 ignored is heard again, unless another ignore still in force ignored it too (GNUWorld frees only the client the
 ignore was set for). With `FLOOD_MESSAGES` 1 in the `variables`
 table, `relay_channel` gets `[X] MSG-FLOOD from …`, `IP-FLOOD` or `OUTPUT-FLOOD`; for LOGIN, NEWPASS and SUSPENDME
@@ -618,7 +622,7 @@ the answer.
 All of them, with GNUWorld's source and their status, are in
 [`specs/cservice-deviations.md`](../../specs/cservice-deviations.md). The ones phase 1 shows: MOTD and the other
 commands not ported are unknown commands, though their help rows are still in GNUWorld's `help` table and HELP shows
-them; no SILENCE is set on the network (X drops an ignored mask's messages itself); an expired ignore frees every
+them; an expired ignore frees every
 client it ignored; the VERSION reply; HELP's English fallback for a client whose language lacks a topic; the texts
 sent as UTF-8; the command log as a text line only; every config key has a default; `chanfix_servername` unset by
 default.

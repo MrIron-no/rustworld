@@ -186,12 +186,29 @@ pub(crate) enum Sent {
     Account(SessionId, String, u64, u64),
 }
 
-/// The notices sent since the last call.
+/// The changes of each SILENCE X sent since the last call (anything else sent is dropped).
+pub(crate) async fn silences(log: &HostLog) -> Vec<Vec<rustworld_mesh::SilenceChange>> {
+    log.take()
+        .await
+        .0
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::Silence {
+                source: Source::Pseudo(ME),
+                changes,
+            } => Some(changes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The notices sent since the last call; X's SILENCEs, which a flood brings, are left out ([`silences`]).
 pub(crate) async fn sent(log: &HostLog) -> Vec<Sent> {
     log.take()
         .await
         .0
         .into_iter()
+        .filter(|a| !matches!(a, Action::Silence { .. }))
         .map(|a| match a {
             Action::Message {
                 source: Source::Pseudo(ME),
