@@ -202,7 +202,8 @@ fn floodpro_variants() {
     assert_eq!(floodpro_line(&chan, &rt), format!(" FLOODPRO{tail}"));
     chan.flags = channel_flags::F_NOTAKE;
     chan.no_take = 0;
-    assert_eq!(status_flags(&chan, 500, false), "NOTAKE (\u{2}REV:\u{2}");
+    // S12 fixed (the user's decision of 2026-12-26): closed for a revenge outside 1-3 (GNUWorld leaves it open).
+    assert_eq!(status_flags(&chan, 500, false), "NOTAKE (\u{2}REV:\u{2})");
     assert_eq!(percent(1, 3), "33.33");
     assert_eq!(percent(1, 0), "0.00");
 }

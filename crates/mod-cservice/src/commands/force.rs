@@ -74,12 +74,15 @@ pub async fn force(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
         m.notice(ctx, req.from, &fill(&text, &[Arg::Str(name)]));
         return false;
     }
-    // `std::map::insert` keeps an entry already there (S12): a second FORCE keeps the first level.
-    if let Some(c) = m.cache.channel_mut(chan.id) {
-        c.rt.force
-            .entry(user.id)
-            .or_insert((u16::try_from(adm).unwrap_or(0), user.user_name.clone()));
-    }
+    // `std::map::insert` keeps an entry already there: a second FORCE keeps the first level, and tells it (S12 fixed,
+    // the user's decision of 2026-12-26: GNUWorld tells the new one, FORCECommand.cc 95-106).
+    let kept = m.cache.channel_mut(chan.id).map_or(adm, |c| {
+        let entry =
+            c.rt.force
+                .entry(user.id)
+                .or_insert((u16::try_from(adm).unwrap_or(0), user.user_name.clone()));
+        i32::from(entry.0)
+    });
     let nick = net
         .users
         .get(&req.from)
@@ -95,14 +98,15 @@ pub async fn force(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) 
         TEMP_INC_ACCESS,
         "Temporarily increased your access on channel %s to %i",
     );
-    let text = fill(&text, &[Arg::Str(&chan.name), Arg::Int(i64::from(adm))]);
+    let text = fill(&text, &[Arg::Str(&chan.name), Arg::Int(i64::from(kept))]);
     m.notice(ctx, req.from, &text);
     m.write_channel_log(ctx, net, chan.id, req.from, EV_FORCE, "", req.now_db)
         .await;
     true
 }
 
-/// UNFORCE `<channel>`: no `#` check; the level told is the current admin level, not the one forced (S12).
+/// UNFORCE `<channel>`: no `#` check; the level told is the one forced (S12 fixed, the user's decision of 2026-12-26:
+/// GNUWorld tells the current admin level, UNFORCECommand.cc 80-85).
 pub async fn unforce(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_>) -> bool {
     let Some(name) = req.words.get(1).copied() else {
         m.notice(ctx, req.from, &req.command.usage());
@@ -129,15 +133,14 @@ pub async fn unforce(m: &mut Cservice, ctx: &Ctx, _net: &State, req: &Request<'_
     let removed = m
         .cache
         .channel_mut(chan.id)
-        .and_then(|c| c.rt.force.remove(&user.id))
-        .is_some();
-    let text = if removed {
+        .and_then(|c| c.rt.force.remove(&user.id));
+    let text = if let Some((forced, _)) = removed {
         let t = m.texts().response(
             lang,
             REM_TEMP_ACCESS,
             "Removed your temporary access of %i from channel %s",
         );
-        fill(&t, &[Arg::Int(i64::from(adm)), Arg::Str(&chan.name)])
+        fill(&t, &[Arg::Int(i64::from(forced)), Arg::Str(&chan.name)])
     } else {
         let t = m.texts().response(
             lang,

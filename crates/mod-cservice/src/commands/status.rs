@@ -43,7 +43,8 @@ pub const LEVEL_SET_NOTAKE: i32 = 500;
 pub const AUTH_FLUSH: usize = 400;
 
 /// STATUS' flags (STATUSCommand.cc 146-197): those for admins first, then those anyone sees, OPLOG and NOTAKE by
-/// level, NOTAKE with its revenge (its parenthesis left open for another value, S12).
+/// level, NOTAKE with its revenge (the parenthesis closed with nothing in it for another value: S12 fixed, the user's
+/// decision of 2026-12-26; GNUWorld leaves it open, STATUSCommand.cc 189-196).
 pub fn status_flags(chan: &Channel, level: i32, admin: bool) -> String {
     let mut f = String::new();
     let mut add = |flag: u32, name: &str| {
@@ -79,7 +80,7 @@ pub fn status_flags(chan: &Channel, level: i32, admin: bool) -> String {
             1 => "NONE)",
             2 => "BAN)",
             3 => "SUSPEND)",
-            _ => "",
+            _ => ")",
         });
     }
     f

@@ -304,7 +304,8 @@ async fn chaninfo_of_registered_channels() {
 }
 
 /// CHANINFO's owners include an owner without a `users_lastseen` row, last seen `Never` as a time of 0 (S10(c):
-/// GNUWorld's inner join, CHANINFOCommand.cc 52-56, leaves the owner out).
+/// GNUWorld's inner join, CHANINFOCommand.cc 52-56, leaves the owner out); INFO tells it `LAST SEEN: Never.` (S12
+/// fixed, the user's decision of 2026-12-26: GNUWorld's `Never ago`).
 #[tokio::test]
 async fn chaninfo_shows_an_owner_without_lastseen() {
     let extra = "DELETE FROM users_lastseen WHERE user_id = (SELECT id FROM users WHERE user_name = 'alice');";
@@ -315,8 +316,10 @@ async fn chaninfo_shows_an_owner_without_lastseen() {
     let lines = answer(&mut m, &ctx, &log, &net, ALICE, "CHANINFO #CS-A").await;
     assert_eq!(
         lines[..2],
-        ["#CS-A is registered by:", "alice - last seen: Never ago"]
+        ["#CS-A is registered by:", "alice - last seen: Never"]
     );
+    let lines = answer(&mut m, &ctx, &log, &net, ALICE, "INFO alice").await;
+    assert!(lines.contains(&"LAST SEEN: Never.".to_owned()), "{lines:?}");
 }
 
 /// CHANINFO of a channel that is not registered (CHANINFOCommand.cc 655-674; the application view is S8's later):

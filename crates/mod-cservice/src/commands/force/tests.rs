@@ -91,7 +91,8 @@ async fn force_refusals() {
 
 /// FORCE (FORCECommand.cc 86-106): the relay line, the notice, the `EV_FORCE` channellog row (`writeChannelLog`, the
 /// displayed mask, an empty message after the user); the forced level is the effective level; a second FORCE keeps
-/// the first entry (`map::insert`) but tells the new level (S12).
+/// the first entry (`map::insert`) and tells the level kept (S12 fixed, the user's decision of 2026-12-26: GNUWorld
+/// tells the new one).
 #[tokio::test]
 async fn force_gives_the_admin_level() {
     let Some((mut m, ctx, log, net, db)) = module_started("force_ok", "", ADMIN_IPR).await else {
@@ -138,7 +139,7 @@ async fn force_gives_the_admin_level() {
         notices[1],
         Sent::ToUser(
             CAROL,
-            "Temporarily increased your access on channel #cs-a to 600".into()
+            "Temporarily increased your access on channel #cs-a to 1000".into()
         )
     );
     assert_eq!(m.effective_access_level(&ctx, 1, cs_a, false, NOW), 1000);
@@ -148,8 +149,9 @@ async fn force_gives_the_admin_level() {
     );
 }
 
-/// UNFORCE (UNFORCECommand.cc 31-97): no `#` check, the channel must be registered, the entry removed and the
-/// current admin level told (S12), or 145 when there is none; both succeed.
+/// UNFORCE (UNFORCECommand.cc 31-97): no `#` check, the channel must be registered, the entry removed and its forced
+/// level told (S12 fixed, the user's decision of 2026-12-26: GNUWorld tells the current admin level), or 145 when
+/// there is none; both succeed.
 #[tokio::test]
 async fn unforce_removes_the_entry() {
     let Some((mut m, ctx, log, net, _db)) = module_started("unforce", "", ADMIN_IPR).await else {
@@ -169,7 +171,7 @@ async fn unforce_removes_the_entry() {
     say(&mut m, &ctx, &net, BOB, "UNFORCE #CS-A").await;
     assert_eq!(
         one(&log, BOB).await,
-        "Removed your temporary access of 700 from channel #cs-a"
+        "Removed your temporary access of 1000 from channel #cs-a"
     );
     say(&mut m, &ctx, &net, BOB, "UNFORCE #cs-a").await;
     assert_eq!(

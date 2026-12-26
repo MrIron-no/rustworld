@@ -23,7 +23,7 @@ use crate::cache::records::level_flags;
 use crate::commands::force::CHAN_NOT_REG;
 use crate::dispatch::Request;
 use crate::store::reads::{AccessRow, access_rows};
-use crate::store::texts::{Arg, atoi, fill};
+use crate::store::texts::{Arg, Texts, atoi, fill};
 use crate::text::{gnuworld_match, pretty_duration};
 
 /// `MAX_ACCESS_RESULTS` (cservice_config.h 37).
@@ -42,6 +42,9 @@ pub const LAST_MOD: i32 = 28;
 pub const SUSPEND_EXPIRES_IN: i32 = 29;
 /// `language::last_seen` (responses.h 62).
 pub const LAST_SEEN: i32 = 30;
+/// ACCESS's and INFO's last-seen line for a time of 0 (S12 fixed, the user's decision of 2026-12-26: GNUWorld fills
+/// [`LAST_SEEN`] with `prettyDuration`'s `Never`, `LAST SEEN: Never ago.`).
+pub const LAST_SEEN_NEVER: &str = "LAST SEEN: Never.";
 /// `language::more_than_max` (responses.h 63).
 pub const MORE_THAN_MAX: i32 = 31;
 /// `language::restrict_query` (responses.h 64).
@@ -225,18 +228,22 @@ pub async fn access(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>)
     if history {
         m.notice(ctx, req.from, HISTORY_HEADER);
     }
+    // S12 fixed (the user's decision of 2026-12-26): "more than 15" only when a 16th entry matches; GNUWorld tells it
+    // at exactly 15 (ACCESSCommand.cc 344-353).
     let mut results = 0usize;
+    let mut more = false;
     for row in &rows {
         if gnuworld_match(&wanted, &row.user_name) && automode_shown(&opts, row.flags) {
+            if results >= MAX_ACCESS_RESULTS && !opts.show_all {
+                more = true;
+                break;
+            }
             results += 1;
             m.access_entry(ctx, req, lang, row, opts.modif);
         }
-        if results >= MAX_ACCESS_RESULTS && !opts.show_all {
-            break;
-        }
     }
     let texts = m.texts();
-    let lines = if results >= MAX_ACCESS_RESULTS && !opts.show_all {
+    let lines = if more {
         let more = texts.response(lang, MORE_THAN_MAX, "");
         vec![
             fill(&more, &[Arg::Int(MAX_ACCESS_RESULTS as i64)]),
@@ -312,10 +319,7 @@ impl Cservice {
                 &[Arg::Str(&row.suspend_reason)],
             ));
         }
-        lines.push(fill(
-            &texts.response(lang, LAST_SEEN, ""),
-            &[Arg::Str(&pretty_duration(row.last_seen, req.now))],
-        ));
+        lines.push(last_seen_line(texts, lang, "", row.last_seen, req.now));
         if modif {
             lines.push(fill(
                 &texts.response(lang, LAST_MOD, ""),
@@ -334,3 +338,21 @@ impl Cservice {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests;
+
+/// The last-seen line of ACCESS and INFO for `ts` at local time `now`: [`LAST_SEEN`] in language `lang` (`default`
+/// when no language has it), or [`LAST_SEEN_NEVER`] for 0.
+pub fn last_seen_line(
+    texts: &Texts,
+    lang: Option<i32>,
+    default: &str,
+    ts: i64,
+    now: i64,
+) -> String {
+    if ts == 0 {
+        return LAST_SEEN_NEVER.to_owned();
+    }
+    fill(
+        &texts.response(lang, LAST_SEEN, default),
+        &[Arg::Str(&pretty_duration(ts, now))],
+    )
+}

@@ -7,7 +7,7 @@ database holds (`adminlog`, `channellog`) and the relay-channel lines. It reuses
 
 - the scenarios (`read_scenarios()`): who logs in as which seed user (`seedgen.READ_*`) and what each client sends;
 - the normalisation of the replies (`read_normalise`): times (`prettyDuration`'s clock part), then the expected
-  differences, each tagged with its row of specs/cservice-deviations.md (S2, S7, S9, S11). J5 (channel presence
+  differences, each tagged with its row of specs/cservice-deviations.md (S2, S7, S9, S11, S12). J5 (channel presence
   X had and X2 lacked) was removed with phase 5: the two now report the same.
 """
 import os
@@ -211,7 +211,27 @@ def rule_s4(cmd, g, r):
     return (ng, nr) if hit else None
 
 
-TAG_RULES = [("D19", rule_d19), ("S4", rule_s4), ("S2", rule_s2), ("S11", rule_s11), ("S9", rule_s9), ("S7", rule_s7)]
+def rule_s12(cmd, g, r):
+    """S12's fixed part (the user's decision of 2026-12-26): X2 tells a last-seen time of 0 `LAST SEEN: Never.` (ACCESS,
+    INFO) and `<user> - last seen: Never` (CHANINFO's owners) where X adds ` ago`; ACCESS with exactly 15 entries ends
+    with `End of access list` where X says "more than 15" (ACCESSCommand.cc 344-353). X's lines are put in X2's form;
+    the STATUS and FORCE / UNFORCE fixes need a revenge outside 1-3 or a changed admin level, which the seed has not."""
+    if cmd not in ("ACCESS", "INFO", "CHANINFO"):
+        return None
+    ng = [re.sub(r"(NOTICE LAST SEEN: Never) ago\.$", r"\1.", l) for l in g]
+    ng = [re.sub(r"( - last seen: Never) ago$", r"\1", l) for l in ng]
+    more = [i for i, l in enumerate(ng) if re.search(r"NOTICE There are more than 15 matching entries\.$", l)]
+    shown = sum(1 for l in ng if re.search(r"USER: \S+ ACCESS: \d+", l))
+    if cmd == "ACCESS" and len(more) == 1 and shown == 15 and more[0] + 1 < len(ng) \
+            and re.search(r"NOTICE Please restrict your query\.$", ng[more[0] + 1]):
+        end = [l for l in r if re.search(r"NOTICE End of access list$", l)]
+        if end:
+            ng = ng[:more[0]] + end[:1] + ng[more[0] + 2:]
+    return (ng, r) if ng != g else None
+
+
+TAG_RULES = [("D19", rule_d19), ("S4", rule_s4), ("S2", rule_s2), ("S11", rule_s11), ("S9", rule_s9), ("S7", rule_s7),
+             ("S12", rule_s12)]
 
 
 def read_normalise(step_text, gw, rw):

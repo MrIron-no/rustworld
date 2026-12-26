@@ -163,7 +163,8 @@ async fn access_options() {
 
 /// The suspended line with the time left computed exactly (S10(a)) and the reason (321-328), the unsuspended line
 /// of a reason with no expiry (329-334), and a user without a `users_lastseen` row shown, last seen `Never` as a time
-/// of 0 (S10(c): GNUWorld's inner join leaves the user out; S12's text).
+/// of 0 (S10(c): GNUWorld's inner join leaves the user out), told `Never.` (S12 fixed, the user's decision of
+/// 2026-12-26: GNUWorld's `Never ago.`).
 #[tokio::test]
 async fn access_suspensions_and_missing_lastseen() {
     let extra = format!(
@@ -195,14 +196,14 @@ async fn access_suspensions_and_missing_lastseen() {
             c2,
             "USER: Admin ACCESS: 75 ".into(),
             "CHANNEL: #cs-a -- AUTOMODE: None".into(),
-            "LAST SEEN: Never ago.".into(),
+            "LAST SEEN: Never.".into(),
             "End of access list".into(),
         ]
     );
 }
 
-/// The cut at 15 (344-353): at 16 and at exactly 15 GNUWorld's two lines (S12); at 14 the end line; `-all` lifts it
-/// for an admin only.
+/// The cut at 15 (344-353): at 16 GNUWorld's two lines; at exactly 15 and at 14 the end line (S12 fixed, the user's
+/// decision of 2026-12-26: GNUWorld tells "more than 15" at exactly 15); `-all` lifts it for an admin only.
 #[tokio::test]
 async fn access_stops_at_fifteen() {
     let extra = "INSERT INTO users (user_name, password, language_id, last_updated) \
@@ -237,7 +238,10 @@ async fn access_stops_at_fifteen() {
     .await
     .unwrap();
     let lines = answer(&mut m, &ctx, &log, &net, ALICE, "ACCESS #many *").await;
-    assert_eq!((lines.len(), &lines[45..]), (47, &more[..]));
+    assert_eq!(
+        (lines.len(), lines[45].as_str()),
+        (46, "End of access list")
+    );
     sqlx::query(
         "DELETE FROM levels WHERE user_id = (SELECT id FROM users WHERE user_name = 'many15')",
     )

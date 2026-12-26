@@ -129,7 +129,7 @@ the text.
 |---|---|
 | `HELP [command]` | The help of the topic (HELP without one) from the `help` table, a SET option also without SET; else `There is no help available for that topic.` |
 | `SHOWCOMMANDS [#channel]` | The level-0 commands; to an IRC operator also the (empty) operators' line. With a registered channel, from a logged-in client, first the lines of its effective level on the channel and of its admin level, as GNUWorld lists them (commands of later phases included) |
-| `ACCESS <channel> <pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]` | The levels of the channel whose user name matches the pattern (`=nick` for the user a nick is logged in as), highest first: user, level and `L` when the user is logged in now; the automode; a suspension or an unsuspension reason; the last seen time; with `-modif` the last change. At most 15 (`-all` lifts it, for admins). Admins may name a purged channel (the history search); `*` is for admins only. A user without a `users_lastseen` row is shown, last seen `Never` (GNUWorld leaves such users out) |
+| `ACCESS <channel> <pattern> [-min n] [-max n] [-op] [-voice] [-none] [-modif] [-all]` | The levels of the channel whose user name matches the pattern (`=nick` for the user a nick is logged in as), highest first: user, level and `L` when the user is logged in now; the automode; a suspension or an unsuspension reason; the last seen time; with `-modif` the last change. At most 15 (`-all` lifts it, for admins); "more than 15" is told only when there are more. Admins may name a purged channel (the history search); `*` is for admins only. A user without a `users_lastseen` row is shown, last seen `Never` (GNUWorld leaves such users out); a time of 0 is `LAST SEEN: Never.` |
 | `CHANINFO <#channel>`, `INFO <user>` | One command: a `#` anywhere names a channel. A user's view (the details by viewer: see [Access levels](#access-levels)), or a channel's owners (one never seen shown as last seen `Never`), description, keywords, URL, welcome and flags; for admins the suspension and comment of a channel and, for one not registered, its last purge. The application view of an unregistered channel lands with the judge (phase 12) |
 | `STATUS <#channel>`, `STATUS *` | The channel's members, modes, flags, flood and limit settings, the logged-in users with their levels and, for admins, the forced levels; `*` for admins and coders: the service's counts and the `variables` |
 | `ISREG <#channel>` | `<channel> is registered.` or `<channel> is not registered.`; no login needed |
@@ -207,8 +207,8 @@ missing) are added. An invisible user is shown to others in one line.
 `FORCE <#channel>` gives an admin (admin level 1 or more) its admin level on a registered channel until the cache timer
 (`cache_interval`) clears every channel's forced levels, or `UNFORCE`. A NOFORCE channel needs admin level 1000. FORCE
 tells `relay_channel` `<nick> (<user>) is getting access on <channel>` and writes a `channellog` row (event 6). A
-second FORCE keeps the first level, and UNFORCE tells the current admin level, as GNUWorld. The forced levels are kept
-in memory only: a reload of the module (until phase 13) drops them.
+second FORCE keeps the first level, as GNUWorld, and tells that level; UNFORCE tells the forced level it removed. The
+forced levels are kept in memory only: a reload of the module (until phase 13) drops them.
 
 ### The admin log
 
@@ -648,10 +648,11 @@ lines, the uptime and command rate from the load, 0.00% for an empty total, the 
 channel logged; the adminlog texts cut to 255 bytes; the purge history, USERFLAGS and saved texts sent as written, and
 the welcome line with its channel; ACCESS's suspension time computed exactly; times in UTC; INFO's suspension time
 `Never` without a userlog row; users without `users_lastseen` shown in ACCESS and the owners; equal levels ordered by
-user name; the mode line without `+A` and `+U` (the mesh has none); an unknown language shown as its id. Kept as
-GNUWorld, to ask: soft-deleted levels count; FORCE memory only; ACCESS's cut at exactly 15, `ACCESS #chan` a usage
-error, the pattern the third word only; NOVOICE in STATUS and its unclosed NOTAKE; SHOWCOMMANDS listing unported
-commands; a second FORCE keeps the first; UNFORCE's level; the channellog mask; `LAST SEEN: Never ago.`.
+user name; the mode line without `+A` and `+U` (the mesh has none); an unknown language shown as its id. ACCESS's "more than 15" only past 15;
+STATUS's NOTAKE closed; FORCE and UNFORCE telling the level kept and removed; `LAST SEEN: Never.` for a time of 0. Kept
+as GNUWorld, to ask: soft-deleted levels count; FORCE memory only; `ACCESS #chan` a usage error, the pattern the third
+word only; NOVOICE in STATUS; SHOWCOMMANDS listing unported commands; a second FORCE keeps the first; the channellog
+mask.
 
 Phase 5's are in the deviations file's phase 5 section (T1-T29): the core changes it needed (the member status actor,
 `WALLCHOPS`, and a server mode with a TS still to come: until then `+R` goes without the registration TS); NOVOICE

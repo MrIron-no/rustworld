@@ -363,12 +363,12 @@ impl Cservice {
         lines.extend(special_lines(user.id));
         lines.extend(session_lines(net, &sessions, hide));
         lines.push(flags_line);
-        let seen = self
-            .texts()
-            .response(lang, crate::commands::access::LAST_SEEN, "Last Seen: %s");
-        lines.push(fill(
-            &seen,
-            &[Arg::Str(&pretty_duration(last_seen, req.now))],
+        lines.push(crate::commands::access::last_seen_line(
+            self.texts(),
+            lang,
+            "Last Seen: %s",
+            last_seen,
+            req.now,
         ));
         if admin != 0
             && let Some(p) = &pool
@@ -448,10 +448,15 @@ impl Cservice {
         };
         let seen = texts.response(lang, LAST_SEEN_INFO, "%s - last seen: %s ago");
         for (owner, ts) in owners {
-            lines.push(fill(
-                &seen,
-                &[Arg::Str(&owner), Arg::Str(&pretty_duration(ts, req.now))],
-            ));
+            // S12 fixed (the user's decision of 2026-12-26): GNUWorld's `<owner> - last seen: Never ago` for 0.
+            lines.push(if ts == 0 {
+                format!("{owner} - last seen: Never")
+            } else {
+                fill(
+                    &seen,
+                    &[Arg::Str(&owner), Arg::Str(&pretty_duration(ts, req.now))],
+                )
+            });
         }
         for line in lines.drain(..) {
             self.notice(ctx, req.from, &line);
