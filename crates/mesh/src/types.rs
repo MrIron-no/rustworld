@@ -417,6 +417,14 @@ impl SilenceChange {
     }
 }
 
+/// The SILENCE list `list` after `changes`, as ircu3 applies them to a pseudo-user's list
+/// ([`ircu3_core::silence::update`], ircu2's `apply_ban`): an addition an entry covers changes nothing, one covering
+/// entries replaces them, a removal takes every entry it covers; an addition past the list's limits is dropped.
+pub fn silence_list_after(list: &[String], changes: &[SilenceChange]) -> Vec<String> {
+    let changes: Vec<_> = changes.iter().map(SilenceChange::to_ircu3).collect();
+    ircu3_core::silence::update(list, &changes).list
+}
+
 /// Why ircu3 would not take `changes` to the SILENCE list `list` (a pseudo-user's, as the state has it) whole, or
 /// `None` when it would: a mask that is empty or not one word (a space, a comma, CR, LF or NUL), or an addition the
 /// list's limits would drop ([`ircu3_core::silence::update`]: 25 entries, `25 * 40` bytes; ircu2's
@@ -1521,6 +1529,28 @@ mod tests {
         assert_eq!(
             silence_refusal(&list(25), &[SilenceChange::add("*!*@h3.example")]),
             None
+        );
+    }
+
+    #[test]
+    fn a_silence_list_changes_as_ircu3_applies_it() {
+        let one = vec!["*!~*@h".to_owned()];
+        assert_eq!(
+            silence_list_after(&one, &[SilenceChange::add("*!*@h")]),
+            ["*!*@h"]
+        );
+        assert_eq!(
+            silence_list_after(&one, &[SilenceChange::add("*!~*@h")]),
+            one
+        );
+        assert_eq!(
+            silence_list_after(&["*!*@h".to_owned()], &[SilenceChange::add("*!~*@h")]),
+            ["*!*@h"]
+        );
+        assert!(silence_list_after(&one, &[SilenceChange::remove("*!*@*")]).is_empty());
+        assert_eq!(
+            silence_list_after(&list(25), &[SilenceChange::add("*!*@x")]),
+            list(25)
         );
     }
 

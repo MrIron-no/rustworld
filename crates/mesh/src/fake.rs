@@ -74,8 +74,8 @@ pub use answers::NO_POLICY_BACKEND;
 
 use crate::types::{
     Action, ActionId, Event, InboundMessage, InboundQuery, MESH_CHANNEL_CAPACITY, MeshCommand,
-    MeshHandle, MeshUpdate, Outcome, PseudoSpec, SERVER_SILENCE, ServerId, SessionId,
-    SilenceChange, Source, Stamp, State, UserOpMode, gline_mask_kind, silence_refusal,
+    MeshHandle, MeshUpdate, Outcome, PseudoSpec, SERVER_SILENCE, ServerId, SessionId, Source,
+    Stamp, State, UserOpMode, gline_mask_kind, silence_list_after, silence_refusal,
 };
 
 /// First pseudo-user session handed out by `MeshCommand::NewSession` (ircu3-service's `SESSION_BASE`).
@@ -811,8 +811,7 @@ fn apply(
             if let Some(why) = silence_refusal(&user.silence, changes) {
                 return Err(why);
             }
-            let changes: Vec<_> = changes.iter().map(SilenceChange::to_ircu3).collect();
-            let list = ircu3_core::silence::update(&user.silence, &changes).list;
+            let list = silence_list_after(&user.silence, changes);
             if list == user.silence {
                 return Ok(None);
             }
@@ -937,7 +936,7 @@ mod tests {
 
     use super::*;
     use crate::testkit::{StateBuilder, sid};
-    use crate::types::Source;
+    use crate::types::{SilenceChange, Source};
 
     /// A fake with `state` as its state, and the core's handle drained of the seeding snapshot.
     async fn fake_with(state: State) -> (MeshHandle, FakeControl) {
