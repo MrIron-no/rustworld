@@ -279,7 +279,7 @@ def rule_p9_floatlim(g, r):
 
 
 def rule_f1_topic(g, r):
-    """F1 (a finding, no deviation row): GNUWorld's `BurstChannels` calls `doTheRightThing` with the channel looked up before
+    """T38 (was finding F1; kept, agreed 2026-12-25): GNUWorld's `BurstChannels` calls `doTheRightThing` with the channel looked up before
     X's own join, a null for a channel that did not exist, so it does nothing and the auto-topic waits for the first client's
     join; X2 sets it at its burst. Every topic line (331-333, TOPIC, LIST's text) is left out of both sides."""
     pat = re.compile(r"^\S+: (?:\S+ (?:331|332|333) |\S+ TOPIC |\S+ 322 \S+ #\S+ \d+ :)")
@@ -310,7 +310,7 @@ def rule_ord(g, r):
 
 
 def rule_f3_reop_source(g, r):
-    """F3 (a finding): X deopped by an operator. GNUWorld's `xClient::Op(chan, me)` is refused (X has no op), so its reop is
+    """T39 (was finding F3; kept, agreed 2026-12-25): X deopped by an operator. GNUWorld's `xClient::Op(chan, me)` is refused (X has no op), so its reop is
     the reop pass's, up to `connection_check_frequency` later and from the server (`*.testnet`); X2 ops itself at once with
     X as the source. The scenario waits for both; the two sources are compared as one."""
     pat = re.compile(r"^(\S+: )(?:\*\.testnet|X) (MODE #\S+ \+o X)$")
@@ -319,7 +319,7 @@ def rule_f3_reop_source(g, r):
     return (ng, nr) if (ng != g or nr != r) else None
 
 
-RULES = [("B2", rule_b2_topic), ("T11", rule_t11_notices), ("P9", rule_p9_floatlim), ("T11", rule_t11), ("T13", rule_t13), ("ORD", rule_ord), ("F3", rule_f3_reop_source), ("F1", rule_f1_topic)]
+RULES = [("B2", rule_b2_topic), ("T11", rule_t11_notices), ("P9", rule_p9_floatlim), ("T11", rule_t11), ("T13", rule_t13), ("ORD", rule_ord), ("T39", rule_f3_reop_source), ("T38", rule_f1_topic)]
 
 # The scenarios' own tags, from `Scn.expect`-like callbacks, are added where a difference is understood (see run()).
 
