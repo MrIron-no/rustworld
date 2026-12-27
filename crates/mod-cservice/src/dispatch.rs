@@ -38,7 +38,7 @@ use tracing::Level;
 use crate::Cservice;
 use crate::commands::{
     access, account, addcomment, adduser, chaninfo, force, info, invite, joinpart, kick, login,
-    mode, modinfo, op, remuser, status, topic, verify,
+    mode, modinfo, op, remuser, status, suspend, topic, verify,
 };
 use crate::flood::{Limits, Sender, Trip};
 
@@ -254,13 +254,20 @@ pub static COMMANDS: &[CommandInfo] = &[
         async_handler!(kick::kick),
     ),
     landed("STATUS", "<#channel>", 4, 4, async_handler!(status::status)),
-    c(
+    landed(
         "SUSPEND",
         "<#channel> <username> <duration> [level] [reason]",
         5,
         6,
+        async_handler!(suspend::suspend),
     ),
-    c("UNSUSPEND", "<#channel> <username>", 5, 6),
+    landed(
+        "UNSUSPEND",
+        "<#channel> <username>",
+        5,
+        6,
+        async_handler!(suspend::unsuspend),
+    ),
     c(
         "BAN",
         "<#channel> <nicks | *!*user@*.host> [duration] [level] [reason]",
