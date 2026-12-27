@@ -28,11 +28,15 @@ read commands ACCESS, CHANINFO, INFO, STATUS (with `STATUS *`), ISREG and VERIFY
 SHOWCOMMANDS' per-channel view, and the `adminlog` row of every successful command of an admin
 ([The admin log](#the-admin-log)).
 
-**Phase 5** (this state): X in its registered channels ([Channel presence](#channel-presence)): it joins its
+**Phase 5**: X in its registered channels ([Channel presence](#channel-presence)): it joins its
 AUTOJOIN channels when it appears on the network, keeps itself opped, enforces NOOP, STRICTOP and SUSPEND, sets the
 auto-topic, ops and voices users when they join and when they log in, invites at login, and leaves channels that have
 been idle for `part_idle_chan`; and the commands OP, DEOP, VOICE, DEVOICE, INVITE, TOPIC, MODE, KICK, CLEARMODE, JOIN
 and PART.
+
+**Phase 6** (this state): the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND and ADDCOMMENT
+([Access-list commands](#access-list-commands)), with the notes they leave the user and the channel's managers
+([Notes to users](#notes-to-users)).
 
 ## Setup
 
@@ -143,6 +147,12 @@ the text.
 | `KICK <#channel> <nicks \| *!*@*.host> [reason]` | Level 50 (a mask from 200): X kicks the members, with `(<user>) <reason>` |
 | `CLEARMODE <#channel>` | Level 400: X clears the channel's modes |
 | `JOIN <#channel>`, `PART <#channel>` | Level 450 (JOIN) or 500 (PART): X joins or leaves the channel. AUTOJOIN is not changed, so a channel X left by PART is joined again at the next start |
+| `ADDUSER <#channel> <user> <access>` | Access 400 (800 on `*`): gives the user a level of 1 to 999, below the sender's ([Access-list commands](#access-list-commands)) |
+| `REMUSER <#channel> <user>` | Access 400 (800 on `*`), or anyone for themselves: removes the user's level |
+| `MODINFO <#channel> ACCESS <user> <level>`, `… AUTOMODE <user> <OP\|VOICE\|NONE>`, `… INVITE <ON\|OFF>`, `MODINFO <user> TOTP OFF` | Access 400 (800 on `*`; INVITE any level): changes a level's access, its automode, or the sender's own auto-invite; an admin of 800 turns another user's TOTP off |
+| `SUSPEND <#channel> <user> [duration] [level] [reason]`, `SUSPEND <user> <reason>` | Access 100 (600 on `*`): suspends the user's level (duration `<n>[s\|m\|h\|d]`, minutes by default, three hours without one, at most 372 days; 0 cancels); an admin of 750 suspends a user account globally |
+| `UNSUSPEND <#channel> <user> [reason]`, `UNSUSPEND <user>` | Access 100 (800 on `*`): cancels a level's suspension; an admin of 750 cancels a global suspension |
+| `ADDCOMMENT <user> [comment]` | Admin 600: a comment on the user (a `userlog` row); without a comment, a blank one |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); the user by name only (`=nick` is an unknown user) |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password, as GNUWorld; the account's other sessions are told who changed it |
@@ -415,6 +425,47 @@ on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART 
 JOIN and PART leave AUTOJOIN as it is (as GNUWorld, decided 2026-12-23, T7): a channel X left by PART is joined again at the next
 start, and one it joined by JOIN is not joined at the next start unless it has AUTOJOIN. The flood points are
 GNUWorld's: OP, DEOP, VOICE and DEVOICE 3, INVITE 2, TOPIC, MODE, KICK and CLEARMODE 4, JOIN and PART 8.
+
+## Access-list commands
+
+ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND and ADDCOMMENT check, in GNUWorld's order, each refusal told in the
+sender's language: logged in; the channel registered; the sender's effective access at the command's level; the target
+known (a user name, or `=nick` for the user a nick is logged in as) and its level on the channel. X need not be in the
+channel. Each write goes to the database first, and the cache takes the row as written, so the next command sees it at
+once; a write that fails leaves both as they were. The targets and, when the sender's access is below 500, the
+channel's managers are told what was done ([Notes to users](#notes-to-users)).
+
+- **ADDUSER** (400, 800 on `*`): the access must be below the sender's (`Cannot add a user with equal or higher access
+  than your own.`) and from 1 to 999 (`Invalid access level.`); a user with a level already, or who set NOADDUSER, is
+  refused. The new level takes the channel's USERFLAGS (1: AUTOOP, 2: AUTOVOICE). A user added to `*` becomes
+  invisible (INVIS).
+- **REMUSER** (400, 800 on `*`): anyone may remove themselves, but not from `*` or a channel they own (500); another
+  user must be below the sender. Under STRICTOP the removed user is deopped; this and the managers' note follow even
+  when the removal failed.
+- **MODINFO ACCESS** (400): the target below the sender (a sender with forced access on the channel may change any
+  level), the new access from 1 to 999 and below the sender's. AUTOVOICE goes below 25, AUTOOP below 100; with USERFLAGS
+  they are added from 25 (2) or 100 (1); an unsuspension reason left on the level is cleared. **AUTOMODE** sets OP,
+  VOICE or NONE on a level below the sender's (or the sender's own); **INVITE ON|OFF** the sender's own auto-invite at
+  login (a level of any access; not on `*`). As GNUWorld, AUTOMODE and INVITE are not counted as successful commands
+  and get no adminlog row. **TOTP OFF** (admin 800) turns off another user's TOTP and pushes its account flags; it works
+  whatever `enable_totp` says.
+- **SUSPEND** on a channel (100, 600 on `*`): the target below the sender. `SUSPEND #chan user 3d reason` suspends for
+  three days; a duration is digits with one unit `s`, `m`, `h` or `d` (minutes without one, and only the last
+  character is read as the unit: `1h30` is one minute); without a duration the reason starts at once and the
+  suspension lasts three hours; a number after the duration is the suspend level (from 1 to the sender's access, at
+  most 500; else the sender's access). The reason is 2 to 300 bytes (`No reason supplied.` when none). A duration of 0
+  cancels a suspension (refused when it was set at a level above the sender's access). Under STRICTOP the target is
+  deopped at once.
+- **SUSPEND** of a user (admin 750, the target's admin level below the sender's): the account's global suspension; its
+  account flags show it at once, each of its clients is told and deopped in the registered STRICTOP channels it is
+  opped in, a `userlog` row is written and the relay channel is told `<nick> (<user>) has globally suspended <user>'s
+  user account.`.
+- **UNSUSPEND** on a channel (100, 800 on `*`): the target's access below the sender's and its suspension not set at a
+  level above it; a reason, when given, is 2 to 300 bytes and not stored. Of a user (admin 750): the global
+  suspension lifted, the flags pushed, the user told (or a saved notice), a `userlog` row and the relay line.
+- **ADDCOMMENT** (admin 600; anyone below is not answered): a `userlog` row `<comment> (By <user>)`.
+
+The flood points are GNUWorld's: ADDUSER 8, REMUSER 4, MODINFO 6, SUSPEND and UNSUSPEND 5, ADDCOMMENT 10.
 
 ## Notes to users
 
@@ -700,6 +751,15 @@ parting the channels a restart would not join. SUSPENDME has LOGIN's per-client 
   "privileged".
 - R30 and R38: the IPR alert's `FAILED_LOGINS_RATE` defaults to 900 when 0, as the wrong-password alert's, and the
   `failed IPR check` relay line is sent at most once per `FAILED_LOGINS_RATE` for a user.
+
+Phase 6's are in the deviations file's phase 6 section (U1-U8): a manager's note sent as it is (GNUWorld reads a `%`
+in a name as a printf conversion); `max_notes` read again; the cache taking a row only once it is written (a failed
+write changes nothing, and nothing is dropped or reloaded for a global suspension); the account flags pushed when the
+written row is read back; another user's saved notices no longer deleted by the trim (fixed, awaiting the user).
+Kept as GNUWorld, to ask: UNSUSPEND's two notices to a client not logged in and its unstored reason; SUSPEND with a
+duration of 0 cancelling; MODINFO INVITE and AUTOMODE not counted; TOTP OFF whatever `enable_totp` says; INVIS for a
+user added to `*`; anyone removing themselves; the hard-coded English texts; UNSUSPEND's "I don't know who %s is." for
+a target without a level.
 
 **Mode changes (T23, T40; the user's decisions of 2026-12-25 and 2026-12-26)** are parsed and filtered as GNUWorld's
 `xServer::Mode` parses and filters them, except that `Z` is accepted; see [Mode changes](#mode-changes).
