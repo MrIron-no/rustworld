@@ -1619,6 +1619,8 @@ def main():
     p.add_argument("--login-only", action="store_true", help="run only the phase 3 login stage")
     p.add_argument("--read", action="store_true", help="after the other stages, run the phase 4 read stage (README.md)")
     p.add_argument("--read-only", action="store_true", help="run only the phase 4 read stage")
+    p.add_argument("--acl", action="store_true", help="after the other stages, run the phase 6 access-list stage (README.md)")
+    p.add_argument("--acl-only", action="store_true", help="run only the phase 6 access-list stage")
     p.add_argument("--presence", action="store_true", help="after the other stages, run the phase 5 presence stage (README.md)")
     p.add_argument("--presence-only", action="store_true", help="run only the phase 5 presence stage")
     p.add_argument("--rw-dir", help="the presence stage: the directory of X2's rustworld.toml (modules/cservice.toml is rewritten for the idle half)")
@@ -1630,7 +1632,7 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only
+    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only or args.acl_only
     if not only_stage:
         r.run_cases(args.only)
     if not args.no_flood and not args.only and not only_stage:
@@ -1663,6 +1665,11 @@ def main():
         rs = readstage.ReadStage(args, r)
         bad += rs.run()
         r.results += rs.results
+    if args.acl or args.acl_only:
+        import aclstage
+        As = aclstage.AclStage(args, r)
+        bad += As.run()
+        r.results += As.results
     if args.presence or args.presence_only:
         if not args.rw_dir:
             sys.exit("--rw-dir is needed by the presence stage")
