@@ -37,10 +37,15 @@ use tracing::Level;
 
 use crate::Cservice;
 use crate::commands::{
-    access, account, chaninfo, force, info, invite, joinpart, kick, login, mode, op, status, topic,
-    verify,
+    access, account, addcomment, adduser, chaninfo, force, info, invite, joinpart, kick, login,
+    mode, op, remuser, status, topic, verify,
 };
 use crate::flood::{Limits, Sender, Trip};
+
+mod ctcp;
+mod lines;
+pub use self::ctcp::{ctcp_reply, version};
+pub use self::lines::{command_log_text, notice_lines, words};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
 pub const COMMAND_TARGET: &str = "commands";
@@ -191,8 +196,20 @@ pub static COMMANDS: &[CommandInfo] = &[
         5,
         async_handler!(op::devoice),
     ),
-    c("ADDUSER", "<#channel> <username> <access>", 8, 6),
-    c("REMUSER", "<#channel> <username>", 4, 6),
+    landed(
+        "ADDUSER",
+        "<#channel> <username> <access>",
+        8,
+        6,
+        async_handler!(adduser::adduser),
+    ),
+    landed(
+        "REMUSER",
+        "<#channel> <username>",
+        4,
+        6,
+        async_handler!(remuser::remuser),
+    ),
     c(
         "MODINFO",
         "<#channel> [ACCESS <username> <level>] [AUTOMODE <username> <NONE|OP|VOICE>] [INVITE <ON|OFF>]",
@@ -312,7 +329,13 @@ pub static COMMANDS: &[CommandInfo] = &[
     c("DO", "<#channel> <text>", 5, 10),
     c("REHASH", "[translations|help|variables|config|motd]", 5, 10),
     c("STATS", "", 8, 10),
-    c("ADDCOMMENT", "<username> <comment>", 10, 10),
+    landed(
+        "ADDCOMMENT",
+        "<username> <comment>",
+        10,
+        6,
+        async_handler!(addcomment::addcomment),
+    ),
     c("SHUTDOWN", "[reason]", 10, 10),
     landed(
         "HELLO",
@@ -364,67 +387,6 @@ pub struct Request<'a> {
     pub now: i64,
     /// The database time (GNUWorld's `currentTime()`).
     pub now_db: i64,
-}
-
-/// GNUWorld's `sendText` cut of `text` (src/server.cc 2296-2318): one piece per line, a line longer than `room` bytes
-/// broken at its last space in the second half of what fits, else at `room`, the spaces after a break dropped; empty
-/// lines are not sent.
-pub fn notice_lines(text: &str, room: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.split(['\r', '\n']) {
-        let mut line = line;
-        while !line.is_empty() {
-            let mut take = line.len().min(room);
-            while !line.is_char_boundary(take) {
-                take -= 1;
-            }
-            if take < line.len()
-                && let Some(space) = line[..take].rfind(' ')
-                && space > take / 2
-            {
-                take = space;
-            }
-            if take == 0 {
-                take = line.chars().next().map_or(line.len(), char::len_utf8);
-            }
-            out.push(line[..take].to_owned());
-            line = line[take..].trim_start_matches(' ');
-        }
-    }
-    out
-}
-
-/// The words of `line` as GNUWorld's `StringTokenizer` gives them (libgnuworld/StringTokenizer.cc 71-170): split on
-/// spaces, empty words dropped.
-pub fn words(line: &str) -> Vec<&str> {
-    line.split(' ').filter(|w| !w.is_empty()).collect()
-}
-
-/// The command log record's text (cservice.cc 883-904) of command `name` run with the line's `words` by the client
-/// shown as `nick_user_host`, whose network account is `account` (its name and id), if any:
-/// `<COMMAND> [<arguments>] by <nick!ident@host>[ (user <account>, ID <id>)]`. The arguments are the words after the
-/// command joined by one space (`assemble(1)`), left out for LOGIN, NEWPASS and SUSPENDME ([`SECURE_ONLY`]), whose
-/// lines hold a password. GNUWorld's record carries them as fields (`command_line`, `user_id`, `user_name`, `client`);
-/// the core's module log takes a text (P7).
-pub fn command_log_text(
-    name: &str,
-    words: &[&str],
-    nick_user_host: &str,
-    account: Option<(&str, u64)>,
-) -> String {
-    let mut text = name.to_owned();
-    if !SECURE_ONLY.contains(&name) {
-        for word in words.iter().skip(1) {
-            text.push(' ');
-            text.push_str(word);
-        }
-    }
-    text.push_str(" by ");
-    text.push_str(nick_user_host);
-    if let Some((account, id)) = account {
-        text.push_str(&format!(" (user {account}, ID {id})"));
-    }
-    text
 }
 
 /// The sender of `msg`: its `nick!ident@host` as ircu shows it (GNUWorld's `getNickUserHost()`, iClient.h 186-188,
@@ -772,53 +734,6 @@ impl Cservice {
         if let Some(text) = ctcp_reply(&msg.text) {
             self.send_raw(ctx, msg.from, &text);
         }
-    }
-}
-
-/// GNUWorld's VERSION answer (cservice.cc 1280-1282), with RustWorld's version where GNUWorld has its build time.
-pub fn version() -> String {
-    format!(
-        "Undernet P10 Channel Services II [RustWorld {}] Release 2.0.0B1",
-        env!("CARGO_PKG_VERSION")
-    )
-}
-
-/// `xClient::ctcpText` (src/client.cc 268-276): `\1<ctcp>[ <text>]\1`.
-fn ctcp_text(ctcp: &str, text: &str) -> String {
-    if text.is_empty() {
-        format!("\u{1}{ctcp}\u{1}")
-    } else {
-        format!("\u{1}{ctcp} {text}\u{1}")
-    }
-}
-
-/// The answer of GNUWorld's `OnCTCP` (cservice.cc 1266-1301) to the CTCP PRIVMSG `text`, or `None` for none. The CTCP
-/// and its message are cut as `msg_P` cuts them (libircu/msg_P.cc 240-265): the first piece between `\1`s, the third
-/// on.
-pub fn ctcp_reply(text: &str) -> Option<String> {
-    let pieces: Vec<&str> = text.split('\u{1}').filter(|p| !p.is_empty()).collect();
-    let ctcp = *pieces.first()?;
-    let message = pieces
-        .get(2..)
-        .map_or_else(String::new, |p| p.join("\u{1}"));
-    let command = ctcp
-        .split(' ')
-        .find(|w| !w.is_empty())?
-        .to_ascii_uppercase();
-    let answer = |t: &str| Some(ctcp_text(ctcp, t));
-    match command.as_str() {
-        "PING" | "ECHO" => answer(&message),
-        "GENDER" => answer("Tried to be a man again - there was a slip - now I'm an IT"),
-        "VERSION" => answer(&version()),
-        "PROBLEM?" => answer("Blame Bleep!"),
-        "PUSHER" => answer("Pak, Chooie, Unf."),
-        "SOUND" => answer("I'm deaf, remember?"),
-        "DCC" => answer("REJECT"),
-        "FLOOD" => None,
-        "PAGE" => answer("I'm always here, no need to page"),
-        "USERINFO" => answer("I'm a user, not an abuser"),
-        "TIME" => answer("Time you got a watch?"),
-        _ => Some(ctcp_text("ERRMSG", ctcp)),
     }
 }
 

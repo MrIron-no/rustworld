@@ -181,6 +181,8 @@ pub struct Cservice {
     login_anchor: i64,
     /// The commands run that succeeded since the load (GNUWorld's `totalCommands`, for `STATUS *`).
     total_commands: u64,
+    /// The database errors told since the load (GNUWorld's `dbErrors`, `dbErrorMessage`).
+    db_errors: u64,
     /// The local time of the load (for `STATUS *`'s uptime and rate, GNUWorld's uplink start time).
     loaded_at: i64,
     /// HELLO's blocked addresses (an IPv6 one by its /64) and until when, database time (`helloIPList`).
@@ -218,6 +220,7 @@ impl Cservice {
             login_anchor: 0,
             hello_blocks: std::collections::BTreeMap::new(),
             total_commands: 0,
+            db_errors: 0,
             loaded_at: 0,
             join_count: 0,
             bursted: false,
