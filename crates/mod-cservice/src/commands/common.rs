@@ -1,5 +1,5 @@
-//! What several commands share: `isAuthed` (cservice.cc 1419-1438), `writeChannelLog` (5888-5906) and
-//! `outputChannelAccesses` (8836-8883).
+//! What several commands share: `isAuthed` (cservice.cc 1419-1438), `writeChannelLog` (5888-5906),
+//! `outputChannelAccesses` (8836-8883), `dbErrorMessage` (5958-5962) and the access-list commands' `last_modif_by`.
 
 use rustworld_core::Ctx;
 use rustworld_mesh::{SessionId, State};
@@ -13,6 +13,15 @@ use crate::store::texts::{Arg, fill};
 
 /// `isAuthed(theClient, true)`'s notice (cservice.cc 1435-1437).
 pub const NOT_LOGGED_IN: &str = "Sorry, You must be logged in to use this command.";
+
+/// `dbErrorMessage`'s notice (cservice.cc 5959-5960).
+pub const DB_ERROR: &str = "An error occured while performing this action, the database may be unavailable. Please try again later.";
+
+/// The `added_by` and `last_modif_by` of a level the client shown as `nick_user_host` (`getNickUserHost()`), logged in as
+/// `user`, writes: `(<user>) <nick!ident@host>` (ADDUSERCommand.cc 161, MODINFOCommand.cc 273-274 and the like).
+pub fn modif_by(user: &User, nick_user_host: &str) -> String {
+    format!("({}) {nick_user_host}", user.user_name)
+}
 
 /// `language::channels` (responses.h 80).
 pub const CHANNELS: i32 = 46;
@@ -62,6 +71,13 @@ impl Cservice {
             self.notice(ctx, req.from, NOT_LOGGED_IN);
         }
         user
+    }
+
+    /// `dbErrorMessage(theClient)` (cservice.cc 5958-5962): [`DB_ERROR`] to `to`, and the database errors counted
+    /// (`dbErrors`, for STATS).
+    pub fn db_error_message(&mut self, ctx: &Ctx, to: SessionId) {
+        self.db_errors = self.db_errors.saturating_add(1);
+        self.notice(ctx, to, DB_ERROR);
     }
 
     /// `writeChannelLog(theChannel, theClient, eventType, theMessage)` (cservice.cc 5888-5906): a `channellog` row for

@@ -593,3 +593,90 @@ Status tally (W1-W47; 47 rows): same 25 (W1-W5, W7-W12, W14, W18, W19, W22, W24-
 W44), new 3 (W21, W39, W40), deviation 15 (W13, W15-W17, W20, W23, W28, W29, W31, W34, W38, W42, W43, W45, W46),
 fixed 1 (W47), later 3 (W6, W37, W41). W9, W11, W12, W19, W24, W30, W32, W33, W35 and W36 also carry a deviation or
 a fix in their status. Untested: W6, W41 (nothing ported).
+
+## Phase 6: access-list commands (2026-12-27)
+
+Spec: specs/2026-12-27-mod-cservice-phase-6.md. Deviations U1-U8 are in the deviations file's phase 6 section.
+`A` = commands::adduser::tests, `RM` = commands::remuser::tests, `MI` = commands::modinfo::tests, `SU` =
+commands::suspend::tests, `AC` = commands::addcomment::tests.
+
+### Helpers and storage (task 1)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| M1 | ADDUSERCommand.cc 52-53, 163-169 | ADDUSER's INSERT: `channel_id`, `user_id`, `access`, `flags`, `added`, `added_by`, `last_modif`, `last_modif_by`, `last_updated` (the three times `currentTime()`) | R store/levels.rs `insert_level` | store::levels::tests::insert_level_writes_adduser_s_columns | same |
+| M2 | sqlLevel.cc 109-132 | `sqlLevel::commit`: every column of the record, `last_updated` the database's time, by `(channel_id, user_id)`; a vanished row is no error (`Exec` succeeds) | R store/levels.rs `commit_level` | store::levels::tests::commit_level_writes_every_column | same |
+| M3 | REMUSERCommand.cc 56, 159-162 | REMUSER's DELETE by `(channel_id, user_id)`; none left is no error | R store/levels.rs `delete_level` | store::levels::tests::delete_level_deletes_the_key | same |
+| M4 | ADDUSERCommand.cc 184-195; REMUSERCommand.cc 180-182; the commits' in-memory change | The cache after each level write: the row read back when the write succeeds (the database's values, `last_updated` included), kept when it fails; the NOTIFY echo of X's own write changes nothing | R levels.rs `add_level`, `remove_level`, `commit_level`, `reload_level` | levels::tests (an_added_level…, a_committed_level…, a_removed_level…, the_cache_holds_the_row_as_stored) | deviation (U3) |
+| M5 | cs:6582-6602 | `NoteAllAuthedClients` online: the text (cut at 1023 bytes, the 1024-byte buffer) to every bound session in binding order, each counted towards its output (`setOutputTotal`); nothing without X on the network (`Connected && MyUplink`) or for an empty text | R notes.rs `note_all_authed_clients` | notes::tests::a_bound_user_is_told_on_every_session, notes::tests::nothing_for_an_empty_text_or_without_x | same (U5) |
+| M6 | cs:6603-6621, 6976-6977 | Offline: the trim at `max_notes` (the rows of the oldest time, one trim per note), then the insert with the database's time; `max_notes` 0 is 7; one transaction | R notes.rs; store/users.rs `save_notice`; config.rs `max_notes` | notes::tests::an_absent_user_gets_the_note_saved_trimmed_to_max_notes, notes::tests::max_notes_zero_is_seven_and_the_trim_takes_the_oldest_time, config::tests::max_notes_defaults_to_seven_and_zero_means_seven | same (U2) |
+| M7 | cs:6608-6611 | The trim's DELETE has no `user_id` in its outer condition, deleting other users' notices of the same time | `user_id = $1` added | notes::tests::the_trim_leaves_other_users_notices | fixed (U7) |
+| M8 | cs:2840-2855 | `getChannelManager`: the users with a cached level of exactly 500 (suspended or not) | R notes.rs `channel_managers` | notes::tests::the_managers_are_exactly_the_level_500_users | same (U6) |
+| M9 | cs:6642-6647 | `NoteChannelManager`: each manager noted; the text used as a printf format | The text as it is | notes::tests::the_managers_are_noted_with_the_text_as_it_is | deviation (U1) |
+| M10 | libgnuworld/misc.cc 198-219 | `IsTimeSpec`: a digit first, then digits and at most one of `smhd` (any case); the empty string passes | R text.rs `is_time_spec` | text::tests::the_time_spec_check_is_gnuworlds | same |
+| M11 | libgnuworld/misc.cc 225-249 | `extractTime`: the unit from the last character only (`1h30` is 1 in the default unit), the default 0 read as 1, `atoi` (glibc's `strtol` narrowed to `int`) times the unit in `unsigned int`, so never negative | R text.rs `extract_time` | text::tests::extract_time_is_gnuworlds | same |
+| M12 | cs:5958-5962 | `dbErrorMessage`: the text, `dbErrors` counted (for STATS) | R commands/common.rs `db_error_message`; lib.rs `db_errors` | A::a_failed_insert_is_the_database_error | same |
+
+### ADDUSER, REMUSER, ADDCOMMENT (task 2)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| M13 | ADDUSERCommand.cc 55-117 | ADDUSER's order: the usage (true), logged in, 7, 400 (800 on `*`, the word as typed) with the access notices, 35 before 36 (`atoi`), 73 (`=nick` taken) | R commands/adduser.rs | A::adduser_refusals_in_order, A::access_higher_before_the_range, A::on_star_800_and_invis | same |
+| M14 | ADDUSERCommand.cc 125-144 | A level with a non-zero access (37 with it); NOADDUSER (173 with its default) | R commands/adduser.rs | A::already_there_and_noadduser | same |
+| M15 | ADDUSERCommand.cc 150-195 | USERFLAGS 1 AUTOOP, 2 AUTOVOICE, else none; `(<user>) <nick!ident@host>`; the insert, then the cache | R commands/adduser.rs | A::the_new_level_takes_the_userflags | same |
+| M16 | ADDUSERCommand.cc 170-179, 204-215 | 38; the target noted in its language (187) unless the sender; the managers below 500; a failed insert `dbErrorMessage`; true after any insert | R commands/adduser.rs | A::the_target_is_noted_and_no_manager_at_500, A::the_managers_are_noted_below_500, A::adding_oneself_is_not_noted, A::a_failed_insert_is_the_database_error | same |
+| M17 | ADDUSERCommand.cc 200-203 | On `*` the target's INVIS set and its row written (`last_updated_by` the client's `nick!ident@host`) | R commands/adduser.rs `set_invisible` | A::on_star_800_and_invis | same (U4f; `flags` and the update columns only: R7) |
+| M18 | REMUSERCommand.cc 49-124 | REMUSER's order: the usage, logged in, 7, the target looked up before the access check (3 only for a known other target), 73, 75 | R commands/remuser.rs | RM::remuser_refusals_in_order | same (U4g) |
+| M19 | REMUSERCommand.cc 133-153 | `*` and the sender (93, the table's text), a level of 500 and the sender (94), another at or above the sender's access (93) | R commands/remuser.rs | RM::star_self_owner_self_and_equal_level, RM::anyone_removes_themselves | same (U4g) |
+| M20 | REMUSERCommand.cc 159-197 | The delete; 95; the target noted (189) unless the sender; the `*`-self line (unreachable); `dbErrorMessage`; then, success or not, the STRICTOP deop on a channel on the network and the managers below 500; true | R commands/remuser.rs | RM::anyone_removes_themselves, RM::an_offline_target_gets_the_note_saved, RM::strictop_deops_the_removed_user, RM::a_failed_delete_keeps_the_level | same (a failed delete keeps the level: U3) |
+| M21 | ADDCOMMENTCommand.cc 33-73 | ADDCOMMENT: the usage; logged in without a notice; an admin level below 600 silent (false); 73; `userlog` 5 `<comment> (By <user>)` (`writeEvent`, sqlUser.cc 286-301), empty with the name alone; the two texts; true | R commands/addcomment.rs; store/users.rs `insert_userlog` | AC::addcomment_refusals_are_silent, AC::the_comment_and_the_blank | same (U4h) |
+
+### MODINFO (task 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| M22 | MODINFOCommand.cc 44-70 | The usage (true) for fewer than four words, an unknown subcommand, ACCESS or AUTOMODE without a fifth word; then logged in | R commands/modinfo.rs `modinfo` | MI::the_short_forms_are_the_usage | same |
+| M23 | MODINFOCommand.cc 72-110 | TOTP: admin level 800, the user ("I can't find %s anywhere"), not the sender, OFF clears `F_TOTP_ENABLED` and writes the row (failure "Failed to disable totp for %s"), the flags pushed, true; already off, ON, another option false; word 1 as typed | R commands/modinfo.rs `totp` | MI::totp_off, MI::totp_off_failed | same (U4e; the push after the write: U8; R7) |
+| M24 | MODINFOCommand.cc 112-144 | The channel (7); 400, 800 on `*`, 1 for INVITE, with the access notices | R commands/modinfo.rs `modinfo` | MI::access_levels_and_targets, MI::invite | same |
+| M25 | MODINFOCommand.cc 146-190 | INVITE: no own level (a forced admin) 3; `*` the potatoes; ON/OFF `F_AUTOINVITE` committed, 178; else the usage; false throughout | R commands/modinfo.rs `invite` | MI::invite | same (U4d) |
+| M26 | MODINFOCommand.cc 196-218 | The target (73), its level (`getAccessLevel` 0: 75) | R commands/modinfo.rs `modinfo`, `Cservice::access_level` | MI::access_levels_and_targets | same |
+| M27 | MODINFOCommand.cc 224-311 | ACCESS: 76 unless forced (`isForced`), 36, 77; the access, `last_modif(_by)`, the unsuspension reason cleared, the auto-flags dropped below 25/100 and added from 25/100 by USERFLAGS 2/1; committed unchecked; 78; 188 to the target unless the sender; the managers below 500; true | R commands/modinfo.rs `access` | MI::access_refusals_and_the_forced_sender, MI::access_auto_flags_and_the_reason | same (an unchecked commit that fails: U3) |
+| M28 | MODINFOCommand.cc 313-390 | AUTOMODE: `*` the ego line; 76 above, or equal and not the sender; OP/VOICE/NONE as written, committed, 79/80/81, false; `last_modif` untouched; else the usage (true) | R commands/modinfo.rs `automode` | MI::automode | same (U4d) |
+
+### SUSPEND and UNSUSPEND (task 4)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| M29 | SUSPENDCommand.cc 43-106 | The usage; logged in; a word with neither `#` nor `*` first is a user: admin level 0 the usage (true), below 750 3 (true), 73 (true), the target's admin level at or above (135, false), already suspended (true) | R commands/suspend.rs `suspend`, `global_suspend` | SU::global::global_suspend_refusals, SU::suspend_refusals_in_order | same (U4h) |
+| M30 | SUSPENDCommand.cc 108-144 | GLOBAL_SUSPEND set and written, the flags pushed, the reply, `userlog` 1 (`assemble(2)`), each session deopped in the registered STRICTOP channels it is opped in (each channel's record looked up, so marked used) and told; the admin relay line; true | R commands/suspend.rs `global_suspend`, `set_global_suspend` | SU::global::global_suspend | same (no level dropped: U3; the push after the write: U8; a channel deopped once for all the user's sessions, as GNUWorld's own channel state gives) |
+| M31 | SUSPENDCommand.cc 147-202 | Channel: fewer than four words the usage; 7; 100 (600 on `*`); 73 (true); `getAccessLevel` 0: 75 (true); at or above the sender's access: 135 (false) | R commands/suspend.rs `channel_suspend`, `channel_preamble` | SU::suspend_refusals_in_order | same |
+| M32 | SUSPENDCommand.cc 204-237 | The duration (no time spec: the reason from word 3 and 3 hours; else `extractTime(word, 60)`), a numeric word 4 the suspend level else the reason, word 5 on the reason; over a year (negative impossible: M11) 137 (true); an empty reason "No reason supplied." | R commands/suspend.rs `parse_suspension` | SU::the_suspension_is_parsed_as_gnuworld_parses_it, SU::suspend_refusals_in_order, SU::the_reason_length | same |
+| M33 | SUSPENDCommand.cc 239-286 | A duration of 0 cancels: a higher suspend level refused, the reason's length, expiry/suspender/reason cleared, the last change; a failed commit "Error updating channel status." with the ERROR line; 138; 186 and the managers' note unless the sender | R commands/suspend.rs `cancel_suspension`, `commit_cancellation` | SU::a_duration_of_zero_cancels, SU::a_failed_cancellation | same (U4c) |
+| M34 | SUSPENDCommand.cc 288-342 | Already suspended (139, false); a reason not 2-300 bytes (192, false); the suspend level clamped to 1..min(access, 500); the expiry, `nick!ident@host`, the level, the reason, the last change, committed unchecked; the STRICTOP deop; 140 with `prettyDuration(currentTime() - duration)` (from the local clock); 185 and the managers unless the sender; true | R commands/suspend.rs `channel_suspend` | SU::a_suspension_is_written_and_deops_under_strictop, SU::the_suspend_level_is_clamped, SU::the_reason_length, SU::the_duration_text_counts_from_the_local_clock | same |
+| M35 | UNSUSPENDCommand.cc 44-56 | The usage; not logged in: two notices | R commands/suspend.rs `unsuspend` | SU::unsuspend_refusals_in_order | same (U4a) |
+| M36 | UNSUSPENDCommand.cc 65-106 | Global: below 750 the usage (true); 73 (true); not suspended (true); cleared and written, the flags pushed, the reply, the target noted (saved offline), `userlog` 2 empty, the relay line; true | R commands/suspend.rs `global_unsuspend` | SU::global::global_unsuspend | same (no `updateUserLevels`: U3; the push after the write: U8) |
+| M37 | UNSUSPENDCommand.cc 108-190 | Channel: the usage below three words; 7; 100 (800 on `*`); "I don't know who %s is" (true); no level 73 (true); 146 (false); access at or above (false); a higher suspend level (false); a reason given: 2-300 bytes (192), not stored | R commands/suspend.rs `channel_unsuspend` | SU::unsuspend_refusals_in_order | same (U4b, U4i) |
+| M38 | UNSUSPENDCommand.cc 191-220 | Expiry, suspender and reason cleared, the last change, committed (failure as SUSPEND's); 138; 186 and the managers unless the sender; true | R commands/suspend.rs `commit_cancellation` | SU::unsuspend_cancels, SU::a_failed_cancellation | same |
+
+### Dispatch and docs (tasks 2-5)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| M39 | cs:181-264 (registration) | ADDUSER (8 points), REMUSER (4), MODINFO (6), SUSPEND (5), UNSUSPEND (5) and ADDCOMMENT (10) landed with their syntax and points; ADDCOMMENT's phase moved from 10 to 6, the spec bringing it here | R dispatch.rs `COMMANDS` | commands::*::tests (the usage lines); dispatch::tests::an_unknown_command_is_silent_and_costs_three (an unlanded command now UNBAN) | same |
+| M40 | cs:862-880 | The return values decide the adminlog row and the command count: every true of an admin's command, the usage and the refusals that return true included, gets its row; INVITE and AUTOMODE (false) none | R dispatch.rs `on_message` | A::on_star_800_and_invis, AC::the_comment_and_the_blank, MI::totp_off, SU::global::global_unsuspend, SU::global::global_suspend | same (U4d) |
+
+### Notes
+
+- `dispatch.rs` was over 800 lines; its CTCP answers and its line cutting moved to `dispatch/ctcp.rs` and
+  `dispatch/lines.rs` (re-exported, no change of behaviour).
+- `insertRecord` (sqlLevel.cc 140-154) is not ported: nothing in this phase calls it (ADDUSER has its own INSERT,
+  whose `last_updated` is `currentTime()`, not the database's `now`).
+- `notices.message` is a `VARCHAR(300)`: a longer note fails to save, as GNUWorld's INSERT does; the port logs it.
+- The spec's U5 assumed the output totals wait for phase 9; phase 1's flood keeps them, so the notes are counted as
+  GNUWorld counts them.
+- **Differential stage (task 7)**: tags the tester will need: U1 (a `%` in a name: GNUWorld's note is garbled or worse);
+  U3 (a failed write, only with a database fault); U7 (a user's trim when another user has a note of the same time);
+  U8 (the account set and the replies come in the same order).
+
+Status tally (M1-M40; 40 rows): same 37 (M1-M3, M5, M6, M8, M10-M40), deviation 2 (M4, M9), fixed 1 (M7). M5, M6,
+M8, M17-M21, M23, M25, M27-M30, M33, M35-M37 and M40 also name a U row in their status. Untested: none.

@@ -5,6 +5,7 @@
 //! the only objects RustWorld adds are the notify triggers on them and its own schema ([`notify`]).
 
 pub mod channels;
+pub mod levels;
 pub mod logs;
 pub mod notify;
 pub mod reads;
