@@ -230,8 +230,38 @@ def rule_s12(cmd, g, r):
     return (ng, r) if ng != g else None
 
 
+def _access_blocks(ls):
+    """ACCESS's reply as (head, blocks, tail): each block a `USER:` line and the lines after it up to the next."""
+    idx = [i for i, l in enumerate(ls) if re.search(r"NOTICE USER: \S+ ACCESS: \d+", l)]
+    if not idx:
+        return None
+    end = idx[-1] + 1
+    while end < len(ls) and re.match(r"^\S+: NOTICE (CHANNEL:|LAST SEEN:|\*\* SUSPENDED|Reason:)", ls[end]):
+        end += 1
+    blocks = [ls[a:b] for a, b in zip(idx, idx[1:] + [end])]
+    return ls[:idx[0]], blocks, ls[end:]
+
+
+def rule_s10c(cmd, g, r):
+    """S10 (c) (the user's decision of 2026-12-26): X2 shows a level whose user has no `users_lastseen` row (`LAST SEEN:
+    Never.`, a left join); X's inner join leaves it out (ACCESSCommand.cc 56-58). X2's such blocks that X lacks are
+    dropped."""
+    if cmd != "ACCESS":
+        return None
+    pr, pg = _access_blocks(r), _access_blocks(g)
+    if not pr or not pg:
+        return None
+    users = lambda bs: {b[0].split("USER: ", 1)[1].split()[0] for b in bs}
+    gu = users(pg[1])
+    kept = [b for b in pr[1] if not (b[0].split("USER: ", 1)[1].split()[0] not in gu
+                                     and any(l.endswith("LAST SEEN: Never.") for l in b))]
+    if len(kept) == len(pr[1]):
+        return None
+    return g, pr[0] + [l for b in kept for l in b] + pr[2]
+
+
 TAG_RULES = [("D19", rule_d19), ("S4", rule_s4), ("S2", rule_s2), ("S11", rule_s11), ("S9", rule_s9), ("S7", rule_s7),
-             ("S12", rule_s12)]
+             ("S12", rule_s12), ("S10c", rule_s10c)]
 
 
 def read_normalise(step_text, gw, rw):

@@ -1340,6 +1340,11 @@ class LoginStage:
             stripped = [l.rstrip("\x00 ") for l in gw]
             if stripped != gw and stripped == rw:
                 verdict, tags = "expected", ["B2"]
+            else:
+                # and R28: X2's privileged login line has no stray `)` (cservice.cc 8512)
+                fixed = [re.sub(r"(has authenticated (?:with TOTP )?at level \d+)\)$", r"\1", l) for l in stripped]
+                if fixed != stripped and fixed == rw:
+                    verdict, tags = "expected", (["B2"] if stripped != gw else []) + ["R28"]
         if verdict == "unexpected" and not kind.endswith("-vs-source"):
             fn = sc.expect.get("all")
             tag = fn(kind, gw, rw) if fn else None
