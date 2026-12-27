@@ -87,7 +87,7 @@ its hubs; nobody dials it. What it may do is exactly its grant in the **signed n
 described in ircu3's `docs/operating.md`, section "Service members" (in the ircu3 repository), and how RustWorld maps
 onto the `ircu3-service` API is in [ircu3-interface-contract.md](ircu3-interface-contract.md).
 
-**Protocol version.** This build is pinned to ircu3 `1d128923`, which speaks mesh protocols 2 and 3 (ircu3 renumbered
+**Protocol version.** This build is pinned to ircu3 `6b852824`, which speaks mesh protocols 2 and 3 (ircu3 renumbered
 its protocol at `c9a9f0f5`; 2 adds each server's version to its topology report, 3 a joining node's message
 positions). It links to networks of protocols 2 and 3 and no longer to a member that speaks only protocol 1: move the
 network to ircu3 `16b9b068` or later (the last build that speaks 1 to 3) first, then RustWorld. It cannot link to

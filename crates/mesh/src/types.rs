@@ -369,8 +369,9 @@ pub enum Action {
     /// refused; `Source::PseudoAct` is the same as `Source::Pseudo`.
     ///
     /// The changes apply as a local user's (ircu2's `apply_ban`): an addition an entry already covers changes nothing,
-    /// one that covers entries replaces them; a removal takes every entry it covers. The list holds at most 25 entries
-    /// and `25 * 40` bytes: an action that would add past that is refused whole ([`silence_refusal`]).
+    /// one that covers entries replaces them; a removal takes every entry it covers. Below ircu3's rules version 3 the
+    /// list holds at most 25 entries and `25 * 40` bytes: an action that would add past that is refused whole
+    /// ([`silence_refusal`]). From rules 3 a service member's pseudo-user has no cap.
     Silence {
         /// Author: the pseudo-user whose list changes.
         source: Source,
@@ -429,12 +430,21 @@ pub fn silence_list_after(list: &[String], changes: &[SilenceChange]) -> Vec<Str
 /// `None` when it would: a mask that is empty or not one word (a space, a comma, CR, LF or NUL), or an addition the
 /// list's limits would drop ([`ircu3_core::silence::update`]: 25 entries, `25 * 40` bytes; ircu2's
 /// `ERR_SILELISTFULL`). ircu3 drops such an addition without a refusal, so the backend refuses the action instead.
-pub fn silence_refusal(list: &[String], changes: &[SilenceChange]) -> Option<String> {
+/// With `uncapped` (a service member's pseudo-user from ircu3's rules version 3,
+/// [`ircu3_core::rules::service_silence_uncapped`]) the list has no limits and only the masks are checked.
+pub fn silence_refusal(
+    list: &[String],
+    changes: &[SilenceChange],
+    uncapped: bool,
+) -> Option<String> {
     if let Some(bad) = changes.iter().find(|c| {
         let mask = c.mask.strip_prefix('~').unwrap_or(&c.mask);
         mask.is_empty() || mask.contains([' ', ',', '\r', '\n', '\0'])
     }) {
         return Some(format!("invalid silence mask {:?}", bad.mask));
+    }
+    if uncapped {
+        return None;
     }
     let changes: Vec<_> = changes.iter().map(SilenceChange::to_ircu3).collect();
     let full = ircu3_core::silence::update(list, &changes).full;
@@ -1504,10 +1514,10 @@ mod tests {
     #[test]
     fn a_silence_past_the_cap_is_refused() {
         assert_eq!(
-            silence_refusal(&list(24), &[SilenceChange::add("*!*@new")]),
+            silence_refusal(&list(24), &[SilenceChange::add("*!*@new")], false),
             None
         );
-        let why = silence_refusal(&list(25), &[SilenceChange::add("*!*@new")]).unwrap();
+        let why = silence_refusal(&list(25), &[SilenceChange::add("*!*@new")], false).unwrap();
         assert!(why.contains("silence list full"), "{why}");
         assert!(why.contains("*!*@new"), "{why}");
         // A removal frees a place for an addition after it.
@@ -1517,19 +1527,31 @@ mod tests {
                 &[
                     SilenceChange::remove("*!*@h0.example"),
                     SilenceChange::add("*!*@new")
-                ]
+                ],
+                false
             ),
             None
         );
         // Removals and an addition an entry covers drop nothing.
         assert_eq!(
-            silence_refusal(&list(25), &[SilenceChange::remove("*!*@gone")]),
+            silence_refusal(&list(25), &[SilenceChange::remove("*!*@gone")], false),
             None
         );
         assert_eq!(
-            silence_refusal(&list(25), &[SilenceChange::add("*!*@h3.example")]),
+            silence_refusal(&list(25), &[SilenceChange::add("*!*@h3.example")], false),
             None
         );
+    }
+
+    /// From ircu3's rules version 3 a service member's pseudo-user has no cap: nothing is refused for its size,
+    /// while a bad mask still is.
+    #[test]
+    fn an_uncapped_silence_is_refused_only_for_a_bad_mask() {
+        assert_eq!(
+            silence_refusal(&list(25), &[SilenceChange::add("*!*@new")], true),
+            None
+        );
+        assert!(silence_refusal(&list(25), &[SilenceChange::add("a b@h")], true).is_some());
     }
 
     #[test]
@@ -1563,7 +1585,8 @@ mod tests {
         assert!(
             silence_refusal(
                 &long,
-                &[SilenceChange::add(&format!("*!*@{}", "y".repeat(100)))]
+                &[SilenceChange::add(&format!("*!*@{}", "y".repeat(100)))],
+                false
             )
             .is_some()
         );
@@ -1574,11 +1597,14 @@ mod tests {
     #[test]
     fn a_silence_mask_must_be_one_word() {
         for bad in ["", "a b@h", "a,b@h", "a\rb@h", "a\nb@h", "a\0b@h", "~"] {
-            let why = silence_refusal(&[], &[SilenceChange::add(bad)]).unwrap();
+            let why = silence_refusal(&[], &[SilenceChange::add(bad)], false).unwrap();
             assert!(why.contains("invalid silence mask"), "{bad:?}: {why}");
-            assert!(silence_refusal(&[], &[SilenceChange::remove(bad)]).is_some());
+            assert!(silence_refusal(&[], &[SilenceChange::remove(bad)], false).is_some());
         }
-        assert_eq!(silence_refusal(&[], &[SilenceChange::add("~*!*@h")]), None);
+        assert_eq!(
+            silence_refusal(&[], &[SilenceChange::add("~*!*@h")], false),
+            None
+        );
     }
 
     #[test]

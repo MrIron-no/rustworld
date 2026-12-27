@@ -808,7 +808,7 @@ fn apply(
             let Some(user) = source.session().and_then(|s| next.users.get_mut(&s)) else {
                 return Ok(None);
             };
-            if let Some(why) = silence_refusal(&user.silence, changes) {
+            if let Some(why) = silence_refusal(&user.silence, changes, false) {
                 return Err(why);
             }
             let list = silence_list_after(&user.silence, changes);

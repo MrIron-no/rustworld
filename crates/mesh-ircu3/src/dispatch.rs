@@ -366,7 +366,9 @@ pub(crate) fn dispatch(
 
 /// The pseudo-user `session`'s `SILENCE` of `changes`, unless [`silence_refusal`] refuses them against its list in
 /// `state`: ircu3 drops an addition past the list's cap (25 entries, `25 * 40` bytes) without a refusal, so it is
-/// refused here, whole, and the module hears of it. ircu3 checks that the session is the member's own.
+/// refused here, whole, and the module hears of it. From rules version 3 (`rules::service_silence_uncapped`) the
+/// member's pseudo-users have no cap and only the masks are checked. ircu3 checks that the session is the member's
+/// own.
 fn silence_op(
     state: &ircu3_core::state::State,
     session: SessionId,
@@ -376,7 +378,8 @@ fn silence_op(
         .users
         .get(&session)
         .map_or(&[][..], |u| u.silence.as_slice());
-    if let Some(why) = silence_refusal(list, changes) {
+    let uncapped = ircu3_core::rules::service_silence_uncapped(state.rules_version);
+    if let Some(why) = silence_refusal(list, changes, uncapped) {
         return Err(why);
     }
     Ok(InjectOp::Silence {
