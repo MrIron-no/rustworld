@@ -1109,6 +1109,7 @@ def login_scenarios():
         """R28 (the user's decision of 2026-12-23): X2's privileged login line has no stray `)` (cservice.cc 8512)."""
         if kind != "relay":
             return None
+        g = [l.rstrip("\x00 ") for l in g]  # GNUWorld's trailing NUL or space (B2)
         return "R28" if [re.sub(r"(at level \d+)\)$", r"\1", l) for l in g] == r else None
 
     def r26(kind, g, r):
@@ -1117,7 +1118,7 @@ def login_scenarios():
         counts, but from another attempt's client and password, so its mask and check digit differ."""
         if kind != "relay":
             return None
-        strip = lambda ls: [re.sub(r"\(last attempt by [^)]*\)\.$", "(last attempt by <client>).", l) for l in ls]
+        strip = lambda ls: [re.sub(r"\(last attempt by [^)]*\)\.$", "(last attempt by <client>).", l.rstrip("\x00 ")) for l in ls]
         return "R26" if strip(g) == strip(r) else None
 
     def r38(kind, g, r):
@@ -1125,6 +1126,7 @@ def login_scenarios():
         X once per attempt (cservice.cc 7333): X's lines with the repeats of a user's IPR line dropped."""
         if kind != "relay":
             return None
+        g = [l.rstrip("\x00 ") for l in g]  # GNUWorld's trailing NUL or space (B2)
         seen, kept = set(), []
         for l in g:
             m = re.search(r"\((\S+)\) failed IPR check\.$", l)
