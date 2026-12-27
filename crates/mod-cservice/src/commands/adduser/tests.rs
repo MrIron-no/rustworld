@@ -91,7 +91,15 @@ async fn access_higher_before_the_range() {
         );
     }
     m.cache.level_mut(alice, id).unwrap().record.access = 1000;
-    for (access, text) in [("1000", HIGHER), ("0", INVAL), ("abc", INVAL)] {
+    // Out of range, glibc's atoi gives (int)LONG_MIN = 0 (refused, 36) and (int)LONG_MAX = -1 (refused, 36).
+    for (access, text) in [
+        ("1000", HIGHER),
+        ("0", INVAL),
+        ("abc", INVAL),
+        ("-99999999999999999999", INVAL),
+        ("-9223372036854775808", INVAL),
+        ("99999999999999999999", INVAL),
+    ] {
         let line = format!("ADDUSER #cs-a dan {access}");
         assert_eq!(
             run(&mut m, &ctx, &log, &net, ALICE, &line).await,

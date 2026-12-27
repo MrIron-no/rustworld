@@ -614,6 +614,13 @@ client is unbound when it quits or is killed, when its user's row is deleted, an
 (or, without an id, a name) no user has. When a user row appears, the clients with its id are bound to it; when a user
 row appears (the web makes the account after the client logged in, or makes it again after a delete), is renamed or
 goes, the clients without an id whose account is that name are bound to whoever holds the name now.
+
+**Requirement: account ids are cservice user ids.** X trusts the id alone; it does not check that the account name
+matches the user it binds to (the user's decision of 2026-12-27). Every source of accounts on the network must
+therefore set `users.id` as the account id: X's own LOGIN and SASL, GNUWorld's X during a cutover (its `AC` stamps the
+same id), and every SASL or policy backend of the mesh's servers. A backend with ids of its own binds its clients to
+whichever cservice user holds that number, with that user's access (on the differential mesh, irc-up's policy
+backend gives `alice` id 1, so X2 binds her to `Admin`). Accounts without an id (0) are bound by name.
 A client the network reports as a new connection (a mesh client's
 connect, or a P10 `NICK` from a server that had finished its burst before; the core's connect kind, as GNUWorld's
 `isBursting()`) with an account is logged in as by LOGIN, without setting the account it already has: its

@@ -1252,8 +1252,14 @@ def login_scenarios():
     A(Scn("saved-notices", ["lg_nt"], [L("c1", "lg_nt", mesh=True), L("c2", "lg_nt")]))
     A(Scn("saved-notices-admin", ["lg_nta"], [L("c1", "lg_nta", mesh=True)]))
     # --- R5: a session with an account, and an account name the mesh refuses
-    A(Scn("sasl-session-login", ["alice"],
-          [("c1", "LOGIN alice alice-secret", dict(mesh=True))], clients={"c1": {"sasl": ("alice", "alice-secret")}}))
+    # Q9: X2 binds by account id alone (the user's decision of 2026-12-27) and irc-up's policy backend gives alice
+    # id 1, which is Admin's users.id, so X2 takes the session for Admin where X (by name) takes it for alice
+    # (docs/mod/cservice.md, "Requirement: account ids are cservice user ids").
+    def q9_ids(kind, g, r):
+        return "Q9" if any("Admin" in l for l in r) or (kind.startswith("db:") and g != r) else None
+    A(Scn("sasl-session-login (Q9)", ["alice"],
+          [("c1", "LOGIN alice alice-secret", dict(mesh=True))], clients={"c1": {"sasl": ("alice", "alice-secret")}},
+          expect={"all": q9_ids}))
     A(Scn("account-name-too-long-for-the-mesh (R5)", ["lg_toolongname1"], [L("c1", "lg_toolongname1", mesh=True)],
           expect={"all": lambda kind, g, r: "R5"}))
     return S

@@ -615,7 +615,7 @@ commands::suspend::tests, `AC` = commands::addcomment::tests.
 | M9 | cs:6642-6647 | `NoteChannelManager`: each manager noted; the text used as a printf format | The text as it is | notes::tests::the_managers_are_noted_with_the_text_as_it_is | deviation (U1) |
 | M10 | libgnuworld/misc.cc 198-219 | `IsTimeSpec`: a digit first, then digits and at most one of `smhd` (any case); the empty string passes | R text.rs `is_time_spec` | text::tests::the_time_spec_check_is_gnuworlds | same |
 | M11 | libgnuworld/misc.cc 225-249 | `extractTime`: the unit from the last character only (`1h30` is 1 in the default unit), the default 0 read as 1, `atoi` (glibc's `strtol` narrowed to `int`) times the unit in `unsigned int`, so never negative | R text.rs `extract_time` | text::tests::extract_time_is_gnuworlds | same |
-| M12 | cs:5958-5962 | `dbErrorMessage`: the text, `dbErrors` counted (for STATS) | R commands/common.rs `db_error_message`; lib.rs `db_errors` | A::a_failed_insert_is_the_database_error | same |
+| M12 | cs:5958-5962 | `dbErrorMessage`: the text, `dbErrors` counted (GNUWorld never reads it) | R commands/common.rs `db_error_message`; lib.rs `db_errors` | A::a_failed_insert_is_the_database_error | same |
 
 ### ADDUSER, REMUSER, ADDCOMMENT (task 2)
 

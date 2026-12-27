@@ -74,7 +74,7 @@ impl Cservice {
     }
 
     /// `dbErrorMessage(theClient)` (cservice.cc 5958-5962): [`DB_ERROR`] to `to`, and the database errors counted
-    /// (`dbErrors`, for STATS).
+    /// (`dbErrors`: GNUWorld only counts it and never shows it).
     pub fn db_error_message(&mut self, ctx: &Ctx, to: SessionId) {
         self.db_errors = self.db_errors.saturating_add(1);
         self.notice(ctx, to, DB_ERROR);
