@@ -57,16 +57,70 @@ def j10(kind, g, r):
 
 # Tagged rules for the reply, event and row comparisons: (tag, fn(g, r) -> (g, r) or None). Filled as the run explains
 # differences; each tag names a row of specs/cservice-deviations.md.
-RULES = []
+def rule_r7(g, r):
+    """R7: GNUWorld sets F_LOGGEDIN (0x02) in `users.flags` of a user that logs in through it (and keeps it); X2 does not."""
+    def f(ls):
+        return [re.sub(r"flags=0x([0-9a-f]+)", lambda m: f"flags={int(m.group(1), 16) & ~0x02:#06x}", l) if l.split(": ", 1)[-1].startswith("flags=0x") else l
+                for l in ls]
+    ng, nr = f(g), f(r)
+    return (ng, nr) if (ng != g or nr != r) else None
 
 
-def acl_normalise(g, r):
+def rule_u7(g, r):
+    """U7: X's trim of a user's saved notices (`DELETE FROM notices WHERE last_updated IN (SELECT MIN(last_updated) ...)`, cs:6608-6611)
+    has no `user_id` in its outer condition, so it also deletes every other user's notice of that second. X's rows (and the
+    notices a later LOGIN shows) are then a subset of X2's, which keeps them: the lines X lacks are dropped from X2's side."""
+    if not g or len(g) >= len(r):
+        return None
+    it = iter(r)
+    if not all(any(l == x for x in it) for l in g):  # g is a subsequence of r
+        return None
+    return g, list(g)
+
+
+
+
+def relay_verdict(gw, rw):
+    """Relay-channel lines: B2 (GNUWorld's trailing NUL or space), R28 (the stray `)`), S6 (an adminlog INSERT of an argument
+    list over 255 bytes fails in X, which tells the relay channel; X2 cuts the arguments and writes the row)."""
+    if gw == rw:
+        return "same", []
+    tags = []
+    g = [l for l in gw if "value too long for type character varying(255)" not in l]
+    if g != gw:
+        tags.append("S6")
+    stripped = [l.rstrip("\x00 ") for l in g]
+    if stripped != g:
+        tags.append("B2")
+    fixed = [re.sub(r"(has authenticated (?:with TOTP )?at level \d+)\)$", r"\1", l) for l in stripped]
+    if fixed != stripped:
+        tags.append("R28")
+    return ("expected" if fixed == rw else "unexpected"), tags
+
+
+def rule_s6_adminlog(g, r):
+    """S6: an `adminlog` row whose arguments pass 255 bytes is lost in X (the INSERT fails) and written cut to 255 by X2."""
+    pat = re.compile(r"^(\S+): (\S+) '(.*)' by ")
+    extra = [l for l in r if l not in g]
+    cut = [l for l in extra if (m := pat.match(l)) and len(m.group(3).encode()) == 255]
+    if not cut:
+        return None
+    nr = [l for l in r if l not in cut]
+    return (g, nr) if nr == g else None
+
+
+RULES = [("R7", rule_r7), ("U7", rule_u7), ("S6", rule_s6_adminlog)]
+
+
+def acl_normalise(g, r, kind="replies", step=""):
     g = [mask_dur(l).rstrip() for l in g]
     r = [mask_dur(l).rstrip() for l in r]
     if g == r:
         return "same", [], g, r
     tags = []
     for tag, fn in RULES:
+        if tag == "U7" and not (kind == "db:notices" or (kind == "replies" and " LOGIN " in step)):
+            continue  # only the saved notices and the LOGIN that shows them
         res = fn(g, r)
         if res:
             g, r = res
@@ -413,8 +467,17 @@ class AclStage(ReadStage):
             sc.expect = {"all": j10}
             return diff.LoginStage.record(self, sc, step, kind, gw, rw, extra)
         if kind == "relay":
-            return diff.LoginStage.record(self, sc, step, kind, gw, rw, extra)
-        verdict, tags, g, r = acl_normalise(gw, rw)
+            verdict, tags = relay_verdict(gw, rw)
+            res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": verdict, "tags": tags, "gw": gw, "rw": rw}
+            self.results.append(res)
+            print(f"{verdict.upper():10s} {sc.name}: {step} ({kind}){' [' + ','.join(tags) + ']' if tags else ''}  (X {len(gw)}, X2 {len(rw)})", flush=True)
+            if verdict != "same" or self.args.verbose:
+                for l in gw:
+                    print(f"      X : {l}")
+                for l in rw:
+                    print(f"      X2: {l}")
+            return
+        verdict, tags, g, r = acl_normalise(gw, rw, kind, step)
         res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": verdict, "tags": tags, "gw": gw, "rw": rw}
         self.results.append(res)
         mark = {"same": "SAME      ", "expected": "EXPECTED  ", "unexpected": "UNEXPECTED"}[verdict]
@@ -468,3 +531,30 @@ class AclStage(ReadStage):
         print(f"\n== acl stage ==\ncompared: {sum(counts.values())}  same: {counts['same']}  expected difference: "
               f"{counts['expected']}  unexpected difference: {counts['unexpected']}  by tag: {by_tag}\nby kind: {by_kind}")
         return counts["unexpected"]
+
+
+def reeval(path):
+    """Recomputes the verdicts of a saved run's comparisons with the current rules (replies and rows)."""
+    import json
+    import difflib
+    rows = [r for r in json.load(open(path)) if r.get("group") == "acl" and (r["kind"] in ("replies", "relay") or str(r.get("kind", "")).startswith("db:"))]
+    counts, tags = {"same": 0, "expected": 0, "unexpected": 0}, {}
+    for r in rows:
+        if r["kind"] == "relay":
+            v, t = relay_verdict(r["gw"], r["rw"])
+            g, w = r["gw"], r["rw"]
+        else:
+            v, t, g, w = acl_normalise(r["gw"], r["rw"], r["kind"], r["step"])
+        counts[v] += 1
+        for x in t:
+            tags[x] = tags.get(x, 0) + 1
+        if v == "unexpected":
+            print(f"UNEXPECTED {r['case']}: {r['step']}")
+            for l in difflib.unified_diff(g, w, "X", "X2", lineterm="", n=1):
+                print("   " + l)
+    print(counts, tags)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--reeval":
+        reeval(sys.argv[2])
