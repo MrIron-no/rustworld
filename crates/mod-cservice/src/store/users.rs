@@ -184,6 +184,35 @@ pub async fn delete_notices(pool: &PgPool, user_id: i32) -> Result<(), sqlx::Err
     Ok(())
 }
 
+/// `NoteAllAuthedClients`' offline branch (cservice.cc 6603-6621) for user `user_id`: its oldest saved notices (every
+/// one with the lowest `last_updated`) deleted when it has `max_notes` or more, then `message` saved with the database's
+/// time. GNUWorld runs the two statements on their own, and its DELETE matches the oldest time of this user in every
+/// user's notices (specs/cservice-deviations.md U7); here they run in one transaction and the DELETE is this user's.
+pub async fn save_notice(
+    pool: &PgPool,
+    user_id: i32,
+    message: &str,
+    max_notes: u32,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "DELETE FROM notices WHERE user_id = $1 AND last_updated IN (SELECT MIN(last_updated) FROM notices \
+         WHERE user_id = $1 HAVING count(last_updated) >= $2)",
+    )
+    .bind(user_id)
+    .bind(i64::from(max_notes))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(&format!(
+        "INSERT INTO notices (user_id, message, last_updated) VALUES ($1, $2, {NOW})"
+    ))
+    .bind(user_id)
+    .bind(message)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 /// Whether an existing user has `email`, compared lower case on both sides (HELLOCommand.cc 137-145; GNUWorld
 /// lowers only the column, R12).
 pub async fn email_used(pool: &PgPool, email: &str) -> Result<bool, sqlx::Error> {

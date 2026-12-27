@@ -104,6 +104,7 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 | `chanfix_servername` | `chanfix_servername` | unset | The chanfix server for OPLIST (phase 12); unset or `""`: none, OPLIST inert (GNUWorld's example names `gnuworld6.undernet.org`) |
 | `max_fingerprints` | `max_fingerprints` | 10 | Fingerprints per account (phase 10) |
 | `sasl_timeout` | `sasl_timeout` | `30` | SASL session timeout (phase 11) |
+| `max_notes` | `max_notes` | 7 | The saved notices kept for a user not logged in: before one more is saved, its oldest goes when it has this many ([Notes to users](#notes-to-users)); 0 is read as 7, as GNUWorld does |
 
 ### Switches
 
@@ -115,7 +116,7 @@ GNUWorld's build switches that the port keeps are keys, off by default as in GNU
 
 These GNUWorld keys are refused, the error naming the key and why: `sql_host`, `sql_port`, `sql_db`, `sql_user`,
 `sql_pass` (the database is `[core.database]`); `nickname`, `username`, `hostname`, `userdescription`, `mode` (the
-keys above); `w_server`, `w_nick` (W is not ported); `loc_message` (login-on-connect is not ported); `max_notes`,
+keys above); `w_server`, `w_nick` (W is not ported); `loc_message` (login-on-connect is not ported);
 `note_duration`, `note_limit` (NOTE is not ported); `admin_logfile`, `command_logfile` (the file logs are not ported);
 `webrelay_interval` (web notices come by LISTEN/NOTIFY, not polled); `preload_user_days` (every account is cached); `connection_retry_total` (the core's pool reconnects); `reject_app_on_userfraud` (GNUWorld reads it nowhere); `prometheus_enable`, `prometheus_ip`,
 `prometheus_port` (metrics are the core's).
@@ -414,6 +415,15 @@ on the network (`Sorry, the channel <channel> is empty`). INVITE, JOIN and PART 
 JOIN and PART leave AUTOJOIN as it is (as GNUWorld, decided 2026-12-23, T7): a channel X left by PART is joined again at the next
 start, and one it joined by JOIN is not joined at the next start unless it has AUTOJOIN. The flood points are
 GNUWorld's: OP, DEOP, VOICE and DEVOICE 3, INVITE 2, TOPIC, MODE, KICK and CLEARMODE 4, JOIN and PART 8.
+
+## Notes to users
+
+What an access-list command does to a user's access is told to that user, and to the channel's managers (every user
+with a level of exactly 500 on it), as GNUWorld's `NoteAllAuthedClients` tells them: a notice from X on every client
+logged in to the account, in the account's language, or, when none is, a saved notice (`notices`), shown at the next
+login. Before a notice is saved, the account's oldest saved notices (those of the oldest time) are deleted when it has
+`max_notes` or more. Nothing is sent or saved while X is off the network. The text of a manager's note is sent as it
+is (GNUWorld reads a `%` in a channel or user name as a printf conversion).
 
 ## The cache and its sync
 

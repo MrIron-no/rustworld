@@ -51,7 +51,9 @@ pub mod commands;
 pub mod config;
 pub mod dispatch;
 pub mod flood;
+pub mod levels;
 pub mod metrics;
+pub mod notes;
 pub mod store;
 pub mod sync;
 #[cfg(test)]

@@ -90,9 +90,10 @@ log_to_admin_console = true             # judge lines to the admin channel, else
 
 max_fingerprints = 10                   # fingerprints per account
 sasl_timeout = "30"                     # SASL session timeout
+max_notes = 7                           # saved notices kept per user not logged in (0: 7)
 
 # Not taken from GNUWorld's file (refused, naming the key): the sql_* keys (the database is [core.database] below),
-# nickname/username/hostname/userdescription/mode (the keys above), w_server, w_nick, loc_message, max_notes,
+# nickname/username/hostname/userdescription/mode (the keys above), w_server, w_nick, loc_message,
 # note_duration, note_limit, admin_logfile, command_logfile, webrelay_interval, preload_user_days,
 # connection_retry_total, reject_app_on_userfraud and prometheus_*.
 
