@@ -3,7 +3,7 @@
 //! ([`status`]), ISREG and VERIFY ([`verify`]), FORCE and UNFORCE ([`force`]), SHOWCOMMANDS' per-channel view, and
 //! what they share ([`common`]). Phase 5: OP, DEOP, VOICE and DEVOICE ([`op`]), INVITE ([`invite`]), TOPIC
 //! ([`topic`]), MODE and CLEARMODE ([`mode`]), KICK ([`kick`]), JOIN and PART ([`joinpart`]). Phase 6: ADDUSER
-//! ([`adduser`]), REMUSER ([`remuser`]) and ADDCOMMENT ([`addcomment`]). Each is the handler of its row of
+//! ([`adduser`]), REMUSER ([`remuser`]), MODINFO ([`modinfo`]) and ADDCOMMENT ([`addcomment`]). Each is the handler of its row of
 //! [`crate::dispatch::COMMANDS`].
 
 pub mod access;
@@ -19,6 +19,7 @@ pub mod joinpart;
 pub mod kick;
 pub mod login;
 pub mod mode;
+pub mod modinfo;
 pub mod op;
 pub mod remuser;
 pub mod status;

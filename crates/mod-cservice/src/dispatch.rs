@@ -38,7 +38,7 @@ use tracing::Level;
 use crate::Cservice;
 use crate::commands::{
     access, account, addcomment, adduser, chaninfo, force, info, invite, joinpart, kick, login,
-    mode, op, remuser, status, topic, verify,
+    mode, modinfo, op, remuser, status, topic, verify,
 };
 use crate::flood::{Limits, Sender, Trip};
 
@@ -210,11 +210,12 @@ pub static COMMANDS: &[CommandInfo] = &[
         6,
         async_handler!(remuser::remuser),
     ),
-    c(
+    landed(
         "MODINFO",
         "<#channel> [ACCESS <username> <level>] [AUTOMODE <username> <NONE|OP|VOICE>] [INVITE <ON|OFF>]",
         6,
         6,
+        async_handler!(modinfo::modinfo),
     ),
     c(
         "SET",
