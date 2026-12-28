@@ -76,3 +76,25 @@ async fn the_comment_and_the_blank() {
         ]
     );
 }
+
+/// U4h: the replies are responses 1025 and 1026, in the sender's language (Admin French here, with a row of 1026;
+/// without a row of 1025 the English text shows).
+#[tokio::test]
+async fn the_replies_in_the_senders_language() {
+    let setup = format!(
+        "{SETUP} UPDATE users SET language_id = 2 WHERE id = 1; INSERT INTO translations (language_id, response_id, \
+         text, last_updated, deleted) VALUES (2, 1026, 'Commentaire ajoute pour %s', 0, 0);"
+    );
+    let Some((mut m, ctx, log, net, _id, _db)) = started("addcomment_lang", &setup).await else {
+        return;
+    };
+    m.cache.bind(ERIN, 1, 1);
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ERIN, "ADDCOMMENT dan fine").await,
+        (true, vec![notice(ERIN, "Commentaire ajoute pour dan")])
+    );
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ERIN, "ADDCOMMENT dan").await,
+        (true, vec![notice(ERIN, "Comment Blanked for dan.")])
+    );
+}

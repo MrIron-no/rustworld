@@ -9,7 +9,8 @@ use rustworld_mesh::testkit::StateBuilder;
 use crate::cache::records::channel_flags;
 use crate::commands::acltest::{ERIN, SETUP, level_row, saved};
 use crate::commands::chantest::{adminlog, mode, notice, run, started, started_on};
-use crate::commands::common::{DB_ERROR, NOT_LOGGED_IN};
+use crate::commands::common::NOT_LOGGED_IN;
+use crate::commands::responses::DB_ERROR;
 use crate::testkit::{ALICE, BOB, CAROL, user_id};
 
 const INSUF: &str = "Sorry, you have insufficient access to perform that command";
@@ -234,7 +235,7 @@ async fn a_failed_delete_keeps_the_level() {
     assert_eq!(
         acts,
         [
-            notice(CAROL, DB_ERROR),
+            notice(CAROL, DB_ERROR.text),
             mode("-o", &["bob"]),
             notice(ALICE, "carol removed bob from channel #cs-a"),
         ]

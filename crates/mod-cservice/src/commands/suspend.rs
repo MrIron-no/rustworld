@@ -6,6 +6,11 @@
 //! access 100 (600 on `*` to suspend, 800 to unsuspend). The level is changed as GNUWorld
 //! changes its cached `sqlLevel` and committed with every column ([`Cservice::commit_level`]); the user row as R7
 //! writes it (`flags` and the update columns), read back so that its account flags are pushed (`sendAccountFlags`).
+//!
+//! The user's decisions of 2026-12-28 (specs/cservice-deviations.md): UNSUSPEND by a client not logged in gets only the
+//! not-logged-in notice (U4a); UNSUSPEND's reason is stored (U4b); SUSPEND with a duration of 0 is refused (U4c);
+//! GNUWorld's hard-coded English texts are responses of RustWorld's own ([`crate::commands::responses`], U4h); the
+//! channel UNSUSPEND of a target without a level is `doesnt_have_access` (U4i).
 
 use std::collections::BTreeSet;
 
@@ -22,6 +27,7 @@ use crate::commands::chaninfo::{EV_USER_SUSPEND, EV_USER_UNSUSPEND, NOT_REGISTER
 use crate::commands::common::modif_by;
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::remuser::DOESNT_HAVE_ACCESS;
+use crate::commands::responses::{self, Response};
 use crate::dispatch::Request;
 use crate::store::texts::{Arg, fill};
 use crate::store::users;
@@ -37,8 +43,6 @@ pub const LEVEL_UNSUSPEND: i32 = 100;
 pub const ADMIN_LEVEL_UNSUSPEND: i32 = 800;
 /// `level::globalsuspend` (levels.h 92), an admin level.
 pub const LEVEL_GLOBALSUSPEND: i32 = 750;
-/// `language::no_longer_auth` (responses.h 110).
-pub const NO_LONGER_AUTH: i32 = 74;
 /// `language::suspend_access_higher` (responses.h 171).
 pub const SUSPEND_ACCESS_HIGHER: i32 = 135;
 /// `language::inval_suspend_dur` (responses.h 173).
@@ -67,12 +71,6 @@ pub const MAX_SUSPEND_LEVEL: i32 = 500;
 pub const REASON_LEN: (usize, usize) = (2, 300);
 /// The reason of a suspension given none (SUSPENDCommand.cc 237).
 pub const NO_REASON: &str = "No reason supplied.";
-/// The refusal of a suspension set at a level above the sender's (SUSPENDCommand.cc 244-245, UNSUSPENDCommand.cc
-/// 178-179).
-pub const HIGHER_SUSPEND_LEVEL: &str =
-    "Cannot unsuspend a user that was suspended at a higher level than your own access.";
-/// A failed commit of a suspension's cancellation (SUSPENDCommand.cc 262, UNSUSPENDCommand.cc 198).
-pub const UPDATE_FAILED: &str = "Error updating channel status.";
 /// The `insuf_access` default of SUSPEND and UNSUSPEND.
 const INSUF_DEFAULT: &str = "Sorry, you have insufficient access to perform that command.";
 
@@ -102,20 +100,14 @@ pub async fn suspend(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>
     channel_suspend(m, ctx, net, req, &user).await
 }
 
-/// UNSUSPEND (see the module documentation): fewer than two words is the usage (true); a client not logged in gets
-/// `isAuthed`'s notice and then `no_longer_auth` (74, English: GNUWorld's user is NULL), U4.
+/// UNSUSPEND (see the module documentation): fewer than two words is the usage (true); logged in (only `isAuthed`'s
+/// notice, U4a: GNUWorld follows it with `no_longer_auth`).
 pub async fn unsuspend(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
     if req.words.len() < 2 {
         m.notice(ctx, req.from, &req.command.usage());
         return true;
     }
     let Some(user) = m.authed_or_tell(ctx, req) else {
-        let text = m.texts().response(
-            None,
-            NO_LONGER_AUTH,
-            "Sorry, you are not authorised with me.",
-        );
-        m.notice(ctx, req.from, &text);
         return false;
     };
     if names_account(req.words[1]) {
@@ -125,6 +117,19 @@ pub async fn unsuspend(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'
 }
 
 impl Cservice {
+    /// Notices `to` response `r` in `language`, its `%s` filled with `name`.
+    fn notice_named(
+        &mut self,
+        ctx: &Ctx,
+        to: rustworld_mesh::SessionId,
+        language: Option<i32>,
+        r: Response,
+        name: &str,
+    ) {
+        let text = fill(&self.own_response(language, r), &[Arg::Str(name)]);
+        self.notice(ctx, to, &text);
+    }
+
     /// User `user_id`'s `F_GLOBAL_SUSPEND` set (`on`) or cleared and the row written (`sqlUser::commit(theClient)`,
     /// `last_updated_by` the client's `nick!ident@host` `by`; R7), then read back, which pushes its account flags to
     /// its sessions (`sendAccountFlags`, cservice.cc 9082-9090). A failed write is logged; GNUWorld does not check it.
@@ -174,11 +179,11 @@ impl Cservice {
 }
 
 /// The global SUSPEND (SUSPENDCommand.cc 60-145): admin level 0 is the usage (true), below 750 refused (3, true); the
-/// target unknown (73, true); its admin level at or above the sender's (135, false); already suspended (true). Then
-/// GLOBAL_SUSPEND set, the row written and the account flags pushed, the sender told, a `userlog` row (event 1, the
-/// words after the name), and for each of the target's sessions: deopped in every registered STRICTOP channel it is
-/// opped in (`deopSuspendedOnChan`; GNUWorld also drops the cached level there, U3) and told "Your user account has
-/// been globally suspended."; the admin relay line. True.
+/// target unknown (73, true); its admin level at or above the sender's (135, false); already suspended (1007, true).
+/// Then GLOBAL_SUSPEND set, the row written and the account flags pushed, the sender told (1008), a `userlog` row
+/// (event 1, the words after the name), and for each of the target's sessions: deopped in every registered STRICTOP
+/// channel it is opped in (`deopSuspendedOnChan`; GNUWorld also drops the cached level there, U3) and told 1009 in the
+/// target's language; the admin relay line. True.
 async fn global_suspend(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -218,20 +223,14 @@ async fn global_suspend(
         return false;
     }
     if target.has(user_flags::F_GLOBAL_SUSPEND) {
-        let text = format!(
-            "{} is already suspended, you could always try execution?",
-            target.user_name
-        );
-        m.notice(ctx, req.from, &text);
+        let r = responses::ALREADY_GLOBALLY_SUSPENDED;
+        m.notice_named(ctx, req.from, lang, r, &target.user_name);
         return true;
     }
     m.set_global_suspend(ctx, net, &target, true, &req.nick_user_host)
         .await;
-    let text = format!(
-        "{} has been globally suspended and will have level 0 access in all channels until unsuspended.",
-        target.user_name
-    );
-    m.notice(ctx, req.from, &text);
+    let r = responses::GLOBALLY_SUSPENDED;
+    m.notice_named(ctx, req.from, lang, r, &target.user_name);
     m.write_event(
         ctx,
         &target,
@@ -270,11 +269,11 @@ async fn global_suspend(
                 m.deop_suspended_on_chan(ctx, net, &chan.name, target.id, req.now_db);
             }
         }
-        m.notice(
-            ctx,
-            session,
-            "Your user account has been globally suspended.",
+        let text = m.own_response(
+            Some(target.language_id),
+            responses::ACCOUNT_GLOBALLY_SUSPENDED,
         );
+        m.notice(ctx, session, &text);
     }
     let nick = net
         .users
@@ -290,10 +289,10 @@ async fn global_suspend(
 }
 
 /// The global UNSUSPEND (UNSUSPENDCommand.cc 65-106): an admin level below 750 is the usage (true); the target unknown
-/// (73, true); not suspended (true). Then GLOBAL_SUSPEND cleared, the row written and the account flags pushed, the
-/// sender told, the target noted "Your user account's global suspension has been cancelled." (saved when it is
-/// offline; GNUWorld's `updateUserLevels` reload is not needed, U3), a `userlog` row (event 2, empty), the admin relay
-/// line. True.
+/// (73, true); not suspended (1010, true). Then GLOBAL_SUSPEND cleared, the row written and the account flags pushed,
+/// the sender told (1011), the target noted 1012 in its language (saved when it is offline; GNUWorld's
+/// `updateUserLevels` reload is not needed, U3), a `userlog` row (event 2, the words after the name: U4b, GNUWorld's is
+/// empty; unchecked, as the global SUSPEND's reason), the admin relay line. True.
 async fn global_unsuspend(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -318,28 +317,27 @@ async fn global_unsuspend(
         return true;
     };
     if !target.has(user_flags::F_GLOBAL_SUSPEND) {
-        m.notice(
-            ctx,
-            req.from,
-            &format!("{} isn't suspended.", target.user_name),
-        );
+        let r = responses::GLOBAL_NOT_SUSPENDED;
+        m.notice_named(ctx, req.from, lang, r, &target.user_name);
         return true;
     }
     m.set_global_suspend(ctx, net, &target, false, &req.nick_user_host)
         .await;
-    m.notice(
-        ctx,
-        req.from,
-        &format!("{} has been unsuspended.", target.user_name),
+    let r = responses::GLOBALLY_UNSUSPENDED;
+    m.notice_named(ctx, req.from, lang, r, &target.user_name);
+    let note = m.own_response(
+        Some(target.language_id),
+        responses::ACCOUNT_GLOBALLY_UNSUSPENDED,
     );
-    m.note_all_authed_clients(
+    m.note_all_authed_clients(ctx, target.id, &note).await;
+    m.write_event(
         ctx,
-        target.id,
-        "Your user account's global suspension has been cancelled.",
+        &target,
+        EV_USER_UNSUSPEND,
+        &assemble(&req.words, 2),
+        &user.user_name,
     )
     .await;
-    m.write_event(ctx, &target, EV_USER_UNSUSPEND, "", &user.user_name)
-        .await;
     let nick = net
         .users
         .get(&req.from)
@@ -427,9 +425,9 @@ fn reason_ok(
 
 /// The channel SUSPEND (SUSPENDCommand.cc 147-342): fewer than four words is the usage (true); the channel preamble;
 /// the target unknown (73, true), without a level (75, true), at or above the sender's access (135, false). The
-/// duration, suspend level and reason as [`parse_suspension`] reads them; a duration over a year is refused (137,
-/// true); an empty reason is "No reason supplied.". A duration of 0 cancels the suspension ([`cancel_suspension`],
-/// U4). Otherwise: a level suspended now (139, false); a reason not 2-300 bytes (192, false); a suspend level outside
+/// duration, suspend level and reason as [`parse_suspension`] reads them; a duration of 0 or over a year is refused
+/// (137, true; GNUWorld cancels the suspension on 0, U4c); an empty reason is "No reason supplied.". Then: a level
+/// suspended now (139, false); a reason not 2-300 bytes (192, false); a suspend level outside
 /// 1..min(access, 500) is the sender's access. The level gets the expiry (now plus the duration), the suspender
 /// (`nick!ident@host`), the suspend level, the reason and the last change, and is committed; under STRICTOP the
 /// target's sessions are deopped; the sender is told when it expires (140); the target and, below 500, the managers
@@ -483,7 +481,7 @@ async fn channel_suspend(
         return false;
     }
     let (duration, mut suspend_level, mut reason) = parse_suspension(&req.words, level);
-    if !(0..=MAX_SUSPEND).contains(&duration) {
+    if !(1..=MAX_SUSPEND).contains(&duration) {
         let text = m
             .texts()
             .response(lang, INVAL_SUSPEND_DUR, "Invalid suspend duration.");
@@ -495,16 +493,6 @@ async fn channel_suspend(
     };
     if reason.is_empty() {
         NO_REASON.clone_into(&mut reason);
-    }
-    let found = Target {
-        user,
-        chan_id,
-        chan_name: &chan_name,
-        level,
-        target: &target,
-    };
-    if duration == 0 {
-        return cancel_suspension(m, ctx, net, req, &found, rec, &reason).await;
     }
     if rec.suspend_expires > req.now_db {
         let text = m
@@ -541,6 +529,13 @@ async fn channel_suspend(
     let args = [Arg::Str(&target.user_name), Arg::Str(&left)];
     m.notice(ctx, req.from, &fill(&text, &args));
     if target.id != user.id {
+        let found = Target {
+            user,
+            chan_id,
+            chan_name: &chan_name,
+            level,
+            target: &target,
+        };
         note_target_and_managers(m, ctx, &found, ACC_SUSP, "suspended").await;
     }
     true
@@ -581,9 +576,9 @@ async fn note_target_and_managers(
     }
 }
 
-/// A suspension's cancellation, committed: expiry 0, no suspender, no reason, the last change set (the suspend level
-/// kept); a failed commit is "Error updating channel status." with an ERROR log line (false). Told by 138; the target
-/// and, below 500, the managers noted when the target is not the sender. True.
+/// A suspension's cancellation, committed: expiry 0, no suspender, the reason `reason` (U4b: GNUWorld clears it; empty
+/// when none was given), the last change set (the suspend level kept); a failed commit is 1027 with an ERROR log line
+/// (false). Told by 138; the target and, below 500, the managers noted when the target is not the sender. True.
 async fn commit_cancellation(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -591,22 +586,23 @@ async fn commit_cancellation(
     req: &Request<'_>,
     t: &Target<'_>,
     mut rec: Level,
+    reason: String,
 ) -> bool {
+    let lang = Some(t.user.language_id);
     rec.suspend_expires = 0;
     rec.suspend_by.clear();
-    rec.suspend_reason.clear();
+    rec.suspend_reason = reason;
     rec.last_modif = req.now_db;
     rec.last_modif_by = modif_by(t.user, &req.nick_user_host);
     if !m.commit_level(ctx, net, &rec).await.ok() {
-        m.notice(ctx, req.from, UPDATE_FAILED);
+        let text = m.own_response(lang, responses::UPDATE_FAILED);
+        m.notice(ctx, req.from, &text);
         ctx.log_event(LogLevel::ERROR, None, "Failed to commit sqlLevel record");
         return false;
     }
-    let text = m.texts().response(
-        Some(t.user.language_id),
-        SUSP_CANCELLED,
-        "SUSPENSION for %s is cancelled",
-    );
+    let text = m
+        .texts()
+        .response(lang, SUSP_CANCELLED, "SUSPENSION for %s is cancelled");
     m.notice(
         ctx,
         req.from,
@@ -618,33 +614,11 @@ async fn commit_cancellation(
     true
 }
 
-/// SUSPEND with a duration of 0 (SUSPENDCommand.cc 239-286, U4): a suspension set at a level above the sender's
-/// access is refused (false); the reason (not stored) must be 2-300 bytes (192, false); then the cancellation is
-/// committed ([`commit_cancellation`]).
-async fn cancel_suspension(
-    m: &mut Cservice,
-    ctx: &Ctx,
-    net: &State,
-    req: &Request<'_>,
-    t: &Target<'_>,
-    rec: Level,
-    reason: &str,
-) -> bool {
-    if rec.suspend_level > t.level {
-        m.notice(ctx, req.from, HIGHER_SUSPEND_LEVEL);
-        return false;
-    }
-    if !reason_ok(m, ctx, req, Some(t.user.language_id), reason) {
-        return false;
-    }
-    commit_cancellation(m, ctx, net, req, t, rec).await
-}
-
 /// The channel UNSUSPEND (UNSUSPENDCommand.cc 108-220): fewer than three words is the usage (true); the channel
-/// preamble; the target unknown ("I don't know who %s is", true); without a level (73 with the target's name, U4,
-/// true); not suspended (146, false); its access at or above the sender's (false); suspended at a level above the
-/// sender's access (false); a reason, given, must be 2-300 bytes (192, false; not stored, U4). Then the cancellation
-/// is committed ([`commit_cancellation`]).
+/// preamble; the target unknown (1015, true); without a level (75, U4i: GNUWorld's is 73 with the target's name,
+/// true); not suspended (146, false); its access at or above the sender's (1014, false); suspended at a level above the
+/// sender's access (1013, false); a reason, given, must be 2-300 bytes (192, false). Then the cancellation is
+/// committed with the reason ([`commit_cancellation`], U4b).
 async fn channel_unsuspend(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -667,17 +641,16 @@ async fn channel_unsuspend(
         .user_record(req.words[2], net)
         .map(|u| u.record.clone())
     else {
-        m.notice(
-            ctx,
-            req.from,
-            &format!("I don't know who {} is", req.words[2]),
-        );
+        let r = responses::UNSUSPEND_UNKNOWN_USER;
+        m.notice_named(ctx, req.from, lang, r, req.words[2]);
         return true;
     };
     let Some(rec) = m.cache.level(target.id, chan_id).map(|l| l.record.clone()) else {
-        let text = m
-            .texts()
-            .response(lang, NOT_REGISTERED, "I don't know who %s is");
+        let text = m.texts().response(
+            lang,
+            DOESNT_HAVE_ACCESS,
+            "%s doesn't appear to have access in %s.",
+        );
         let args = [Arg::Str(&target.user_name), Arg::Str(&chan_name)];
         m.notice(ctx, req.from, &fill(&text, &args));
         return true;
@@ -691,18 +664,17 @@ async fn channel_unsuspend(
         return false;
     }
     if rec.access >= level {
-        m.notice(
-            ctx,
-            req.from,
-            "Cannot unsuspend a user with equal or higher access than your own.",
-        );
+        let text = m.own_response(lang, responses::UNSUSPEND_ACCESS_HIGHER);
+        m.notice(ctx, req.from, &text);
         return false;
     }
     if rec.suspend_level > level {
-        m.notice(ctx, req.from, HIGHER_SUSPEND_LEVEL);
+        let text = m.own_response(lang, responses::HIGHER_SUSPEND_LEVEL);
+        m.notice(ctx, req.from, &text);
         return false;
     }
-    if req.words.len() >= 4 && !reason_ok(m, ctx, req, lang, &assemble(&req.words, 3)) {
+    let reason = assemble(&req.words, 3);
+    if req.words.len() >= 4 && !reason_ok(m, ctx, req, lang, &reason) {
         return false;
     }
     let found = Target {
@@ -712,7 +684,7 @@ async fn channel_unsuspend(
         level,
         target: &target,
     };
-    commit_cancellation(m, ctx, net, req, &found, rec).await
+    commit_cancellation(m, ctx, net, req, &found, rec, reason).await
 }
 
 #[cfg(test)]

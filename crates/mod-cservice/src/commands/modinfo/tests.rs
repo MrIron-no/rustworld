@@ -65,9 +65,10 @@ fn dave_with_totp() -> Arc<rustworld_mesh::State> {
     )
 }
 
-/// MODINFOCommand.cc 72-110: an admin level below 800 (3, 799 refused), an unknown user, the sender itself, ON, an
-/// unknown option (word 3 as typed); OFF with TOTP on clears it, writes the row, pushes the account flags and is true
-/// (an adminlog row); OFF again is "already disabled" (false). The name shown is word 1 as typed.
+/// MODINFOCommand.cc 72-110, with `enable_totp` on: an admin level below 800 (3, 799 refused), an unknown user, the
+/// sender itself, ON, an unknown option (word 3 as typed); OFF with TOTP on clears it, writes the row, pushes the
+/// account flags and is true (an adminlog row); OFF again is "already disabled" (false). The name shown is word 1 as
+/// typed.
 #[tokio::test]
 async fn totp_off() {
     let setup = format!("{SETUP} UPDATE users SET flags = 1024 WHERE user_name = 'dan';");
@@ -79,6 +80,7 @@ async fn totp_off() {
     else {
         return;
     };
+    m.config.enable_totp = true;
     assert_eq!(
         run(&mut m, &ctx, &log, &net, ALICE, "MODINFO dan TOTP OFF").await,
         (false, vec![notice(ALICE, INSUF)])
@@ -145,6 +147,38 @@ async fn totp_off() {
     );
 }
 
+/// U4e (the user's decision of 2026-12-28): with `enable_totp` off (the default) TOTP OFF is refused, "TOTP
+/// Authentication is not enabled" (1029, false), after the admin level, the user and the sender checks; the flag
+/// stays. ON and an unknown option are answered as before.
+#[tokio::test]
+async fn totp_off_refused_when_totp_is_disabled() {
+    let setup = format!("{SETUP} UPDATE users SET flags = 1024 WHERE user_name = 'dan';");
+    let Some((mut m, ctx, log, net, _id, db)) = started("modinfo_totp_disabled", &setup).await
+    else {
+        return;
+    };
+    assert!(!m.config.enable_totp);
+    m.cache.bind(ERIN, 1, 1);
+    for (line, text) in [
+        ("MODINFO dan TOTP OFF", "TOTP Authentication is not enabled"),
+        ("MODINFO eve TOTP OFF", "TOTP Authentication is not enabled"),
+        ("MODINFO nobody TOTP OFF", "I can't find nobody anywhere"),
+        (
+            "MODINFO admin TOTP OFF",
+            "Sorry, you can not disable your own TOTP setting",
+        ),
+        ("MODINFO dan TOTP ON", "Cannot enable TOTP for other users"),
+    ] {
+        assert_eq!(
+            run(&mut m, &ctx, &log, &net, ERIN, line).await,
+            (false, vec![notice(ERIN, text)]),
+            "{line}"
+        );
+    }
+    assert_eq!(db_user_flags(&db.pool, "dan").await, 1024);
+    assert_eq!(adminlog(&db.pool).await, []);
+}
+
 /// MODINFOCommand.cc 95-98: a failed write is "Failed to disable totp for %s" (false); the cache keeps the flag (U3).
 #[tokio::test]
 async fn totp_off_failed() {
@@ -157,6 +191,7 @@ async fn totp_off_failed() {
     else {
         return;
     };
+    m.config.enable_totp = true;
     m.cache.bind(ERIN, 1, 1);
     assert_eq!(
         run(&mut m, &ctx, &log, &net, ERIN, "MODINFO dan TOTP OFF").await,
@@ -173,8 +208,8 @@ async fn totp_off_failed() {
 }
 
 /// MODINFOCommand.cc 120-190: the channel (7); INVITE at access 1 (a suspended level is 0: told, then 3); a forced
-/// sender without a level (3); `*` (the potatoes); ON and OFF on the sender's own level (178, false: no adminlog
-/// row); anything else the usage (false).
+/// sender without a level (3); `*` (the potatoes); ON and OFF on the sender's own level (178; true, U4d: an admin's
+/// gets its adminlog row, GNUWorld returns false); anything else the usage (false).
 #[tokio::test]
 async fn invite() {
     let Some((mut m, ctx, log, net, id, db)) = started("modinfo_invite", SETUP).await else {
@@ -226,7 +261,7 @@ async fn invite() {
     assert_eq!(
         run(&mut m, &ctx, &log, &net, CAROL, "MODINFO #cs-a INVITE on").await,
         (
-            false,
+            true,
             vec![notice(CAROL, "Set INVITE on login ON for channel #cs-a")]
         )
     );
@@ -246,7 +281,7 @@ async fn invite() {
     assert_eq!(
         run(&mut m, &ctx, &log, &net, CAROL, "MODINFO #cs-a INVITE OFF").await,
         (
-            false,
+            true,
             vec![notice(CAROL, "Set INVITE on login OFF for channel #cs-a")]
         )
     );
@@ -267,6 +302,18 @@ async fn invite() {
         (false, vec![notice(CAROL, USAGE)])
     );
     assert_eq!(adminlog(&db.pool).await, []);
+    m.cache.bind(ERIN, 1, 1);
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ERIN, "MODINFO #cs-a INVITE ON").await,
+        (
+            true,
+            vec![notice(ERIN, "Set INVITE on login ON for channel #cs-a")]
+        )
+    );
+    assert_eq!(
+        adminlog(&db.pool).await,
+        [(1, "MODINFO".into(), "#cs-a INVITE ON".into())]
+    );
 }
 
 /// MODINFOCommand.cc 130-144, 196-218: access 400 needed (800 on `*`: 799 refused); the target unknown (73), without
@@ -448,8 +495,9 @@ async fn access_auto_flags_and_the_reason() {
 }
 
 /// MODINFOCommand.cc 313-390: on `*` the ego line; the target above, or at the sender's access and not the sender,
-/// refused (76); the sender itself at its own access may; OP, VOICE and NONE set the flags as written, `last_modif`
-/// untouched, and are false (no adminlog row); anything else the usage (true).
+/// refused (76); the sender itself at its own access may; OP, VOICE and NONE set the flags, `last_modif` and
+/// `last_modif_by` as ACCESS does and are true (U4d: an admin's gets its adminlog row; GNUWorld leaves `last_modif`
+/// and returns false); anything else the usage (true).
 #[tokio::test]
 async fn automode() {
     let Some((mut m, ctx, log, net, id, db)) = started("modinfo_automode", SETUP).await else {
@@ -513,10 +561,17 @@ async fn automode() {
         );
         assert_eq!(
             run(&mut m, &ctx, &log, &net, CAROL, &line).await,
-            (false, vec![notice(CAROL, &text)])
+            (true, vec![notice(CAROL, &text)])
         );
         let row = level_row(&db.pool, "#cs-a", "carol").await.unwrap();
-        assert_eq!((row.1, row.4.as_str()), (flags as i16, "seed"));
+        assert_eq!(
+            (row.1, row.3, row.4.as_str()),
+            (
+                flags as i16,
+                1_700_000_000,
+                "(carol) carol!ca@carolacct.users.undernet.org"
+            )
+        );
     }
     assert_eq!(
         run(
@@ -531,4 +586,32 @@ async fn automode() {
         (true, vec![notice(CAROL, USAGE)])
     );
     assert_eq!(adminlog(&db.pool).await, []);
+    m.cache.bind(ERIN, 1, 1);
+    m.cache.level_mut(1, id).unwrap().record.access = 450;
+    assert_eq!(
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &net,
+            ERIN,
+            "MODINFO #cs-a AUTOMODE carol VOICE"
+        )
+        .await,
+        (
+            true,
+            vec![notice(
+                ERIN,
+                "Set AUTOMODE to VOICE for carol on channel #cs-a"
+            )]
+        )
+    );
+    assert_eq!(
+        level_row(&db.pool, "#cs-a", "carol").await.unwrap().4,
+        "(Admin) erin!er@plain.example"
+    );
+    assert_eq!(
+        adminlog(&db.pool).await,
+        [(1, "MODINFO".into(), "#cs-a AUTOMODE carol VOICE".into())]
+    );
 }

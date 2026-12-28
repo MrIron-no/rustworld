@@ -112,7 +112,160 @@ def rule_s6_adminlog(g, r):
 RULES = [("R7", rule_r7), ("U7", rule_u7), ("S6", rule_s6_adminlog)]
 
 
-def acl_normalise(g, r, kind="replies", step=""):
+# The user's decisions of 2026-12-28 (U4a-U4e, U4i) make X2 differ from X on purpose. These rules see the step (or, for
+# the rows, the scenario's steps): (tag, fn(g, r, kind, step, steps) -> (g, r) or None), `steps` the scenario's
+# [(label, text, opts)].
+STEP = re.compile(r"^\d+\. (\S+): (.*)$")
+ZERO_SUSPEND = re.compile(r"^SUSPEND\s+([#*]\S*)\s+(\S+)\s+0+[smhd]?(?:\s|$)", re.I)
+CHAN_UNSUSPEND = re.compile(r"^UNSUSPEND\s+([#*]\S*)\s+(\S+)(?:\s+(\S.*))?$", re.I)
+GLOBAL_UNSUSPEND = re.compile(r"^UNSUSPEND\s+([^#*\s]\S*)\s+(\S.*)$", re.I)
+AUTOMODE = re.compile(r"^MODINFO\s+([#*]\S*)\s+AUTOMODE\s+(\S+)\s+(OP|VOICE|NONE)\b", re.I)
+TOTP_OFF = re.compile(r"^MODINFO\s+(\S+)\s+TOTP\s+OFF\b", re.I)
+LEVEL_KEY = re.compile(r"^(\S+)/(\S+): ")
+
+
+def step_of(step):
+    """`<n>. <label>: <text>` as (label, text); (None, "") for a rows comparison."""
+    m = STEP.match(step)
+    return (m.group(1), m.group(2)) if m else (None, "")
+
+
+def targets(steps, pat, groups=(1, 2)):
+    """The (lower-cased) groups of `pat` over the scenario's step texts."""
+    out = set()
+    for st in steps:
+        m = pat.match(st[1])
+        if m:
+            out.add(tuple((m.group(i) or "").lower() for i in groups))
+    return out
+
+
+def level_key(line):
+    m = LEVEL_KEY.match(line)
+    return (m.group(1).lower(), m.group(2).lower()) if m else None
+
+
+def user_key(line):
+    return line.split(":", 1)[0].lower()
+
+
+def rule_u4a(g, r, kind, step, steps):
+    """U4a: UNSUSPEND by a client not logged in: X follows the not-logged-in notice with `no_longer_auth` (74), X2 does
+    not."""
+    lab, text = step_of(step)
+    if kind != "replies" or not text.upper().startswith("UNSUSPEND"):
+        return None
+    ng = [l for l in g if not re.match(re.escape(lab) + r": NOTICE .*authori[sz]ed with me", l)]
+    return (ng, r) if ng != g else None
+
+
+def rule_u4b(g, r, kind, step, steps):
+    """U4b: X2 stores UNSUSPEND's reason, X does not: the channel form's level keeps it as `suspend_reason` (expiry 0),
+    the global form's `userlog` row (event 2) has it before ` (By <user>)`. X2's reason is dropped from those rows."""
+    if kind == "db:levels":
+        keys = {(c, u) for c, u, why in targets(steps, CHAN_UNSUSPEND, (1, 2, 3)) if why}
+        pat = re.compile(r"(susp_expires=0 susp_level=\S+ susp_by='' susp_reason=)('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")")
+        nr = [pat.sub(r"\1''", l) if level_key(l) in keys else l for l in r]
+    elif kind == "db:userlog":
+        users = {u for u, _ in targets(steps, GLOBAL_UNSUSPEND)}
+        nr = [re.sub(r"event=2 message=(['\"]).*? \(By ", r"event=2 message=\1 (By ", l) if user_key(l) in users else l for l in r]
+    else:
+        return None
+    return (g, nr) if nr != r else None
+
+
+def rule_u4c(g, r, kind, step, steps):
+    """U4c: SUSPEND with a duration of 0 cancels the suspension in X; X2 refuses it as an invalid duration (true, so an
+    admin's gets its adminlog row where X's refusal had none). The rows of its targets (levels, saved notes) are left
+    out of the comparison, and the adminlog rows of such a SUSPEND."""
+    lab, text = step_of(step)
+    if kind == "replies":
+        if ZERO_SUSPEND.match(text) and r == [f"{lab}: NOTICE Invalid suspend duration."]:
+            return list(r), r
+        return None
+    zero = targets(steps, ZERO_SUSPEND)
+    if not zero:
+        return None
+    if kind == "db:levels":
+        drop = lambda l: level_key(l) in zero
+    elif kind == "db:notices":
+        drop = lambda l: user_key(l) in {u for _, u in zero}
+    elif kind == "db:adminlog":
+        def drop(l):
+            m = re.match(r"^\S+: SUSPEND (['\"])(.*?)\1 by ", l)
+            return bool(m and ZERO_SUSPEND.match("SUSPEND " + m.group(2)))
+    else:
+        return None
+    ng, nr = [l for l in g if not drop(l)], [l for l in r if not drop(l)]
+    return (ng, nr) if (ng, nr) != (g, r) else None
+
+
+def rule_u4d(g, r, kind, step, steps):
+    """U4d: MODINFO INVITE ON/OFF and AUTOMODE OP/VOICE/NONE succeed in X2 (an admin's adminlog row) where X returns
+    false, and X2's AUTOMODE sets `last_modif` and `last_modif_by` as ACCESS does: X2's extra adminlog rows are dropped
+    and the last change of an AUTOMODE target's level is taken from X's row."""
+    if kind == "db:adminlog":
+        pat = re.compile(r"^\S+: MODINFO (['\"])\S+ (INVITE|AUTOMODE) ", re.I)
+        nr = [l for l in r if not (pat.match(l) and l not in g)]
+    elif kind == "db:levels":
+        keys = targets(steps, AUTOMODE)
+        tail = {level_key(l): l[l.index(" last_modif="):] for l in g if level_key(l) in keys and " last_modif=" in l}
+        nr = [l[:l.index(" last_modif=")] + tail[level_key(l)] if level_key(l) in tail and " last_modif=" in l else l for l in r]
+    else:
+        return None
+    return (g, nr) if nr != r else None
+
+
+def rule_u4e(g, r, kind, step, steps):
+    """U4e: X2 refuses MODINFO TOTP OFF with `enable_totp` off (the diff run's X2 has it off), "TOTP Authentication is
+    not enabled", where X turns TOTP off (or says it is off already, or failed): the reply, the target's `users` row
+    (flags and last update taken from X's) and X's adminlog row of the command."""
+    lab, text = step_of(step)
+    if kind == "replies":
+        if (TOTP_OFF.match(text) and r == [f"{lab}: NOTICE TOTP Authentication is not enabled"] and len(g) == 1
+                and re.match(re.escape(lab) + r": NOTICE (TOTP Authentication (already )?disabled for|Failed to disable totp for) ", g[0])):
+            return list(r), r
+        return None
+    if kind == "db:users":
+        users = {u for (u,) in targets(steps, TOTP_OFF, (1,))}
+        mine = {user_key(l): l for l in g if user_key(l) in users}
+        nr = [mine.get(user_key(l), l) for l in r]
+    elif kind == "db:adminlog":
+        pat = re.compile(r"^\S+: MODINFO (['\"])\S+ TOTP OFF\b", re.I)
+        ng = [l for l in g if not (pat.match(l) and l not in r)]
+        return (ng, r) if ng != g else None
+    else:
+        return None
+    return (g, nr) if nr != r else None
+
+
+def rule_u4i(g, r, kind, step, steps):
+    """U4i: the channel UNSUSPEND of a target without a level: X says `not_registered` (73) with the target's name, X2
+    `doesnt_have_access` (75)."""
+    lab, text = step_of(step)
+    m = CHAN_UNSUSPEND.match(text)
+    if kind != "replies" or not m or len(g) != 1 or len(r) != 1:
+        return None
+    mg = re.match(re.escape(lab) + r": NOTICE I don't know who (\S+) is\.$", g[0])
+    mr = re.match(re.escape(lab) + r": NOTICE (\S+) doesn't appear to have access in (\S+)\.$", r[0])
+    if mg and mr and mg.group(1) == mr.group(1) and mr.group(2).lower() == m.group(1).lower():
+        return list(r), r
+    return None
+
+
+DECISION_RULES = [("U4a", rule_u4a), ("U4b", rule_u4b), ("U4c", rule_u4c), ("U4d", rule_u4d), ("U4e", rule_u4e),
+                  ("U4i", rule_u4i)]
+_CASE_STEPS = {}
+
+
+def case_steps(case):
+    """The steps of scenario `case` (empty for an unknown one)."""
+    if not _CASE_STEPS:
+        _CASE_STEPS.update({sc.name: sc.steps for sc in acl_scenarios()})
+    return _CASE_STEPS.get(case, [])
+
+
+def acl_normalise(g, r, kind="replies", step="", case=""):
     g = [mask_dur(l).rstrip() for l in g]
     r = [mask_dur(l).rstrip() for l in r]
     if g == r:
@@ -122,6 +275,14 @@ def acl_normalise(g, r, kind="replies", step=""):
         if tag == "U7" and not (kind == "db:notices" or (kind == "replies" and " LOGIN " in step)):
             continue  # only the saved notices and the LOGIN that shows them
         res = fn(g, r)
+        if res:
+            g, r = res
+            tags.append(tag)
+    steps = case_steps(case) if case else []
+    for tag, fn in DECISION_RULES:
+        if g == r:
+            break
+        res = fn(g, r, kind, step, steps)
         if res:
             g, r = res
             tags.append(tag)
@@ -477,7 +638,7 @@ class AclStage(ReadStage):
                 for l in rw:
                     print(f"      X2: {l}")
             return
-        verdict, tags, g, r = acl_normalise(gw, rw, kind, step)
+        verdict, tags, g, r = acl_normalise(gw, rw, kind, step, sc.name)
         res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": verdict, "tags": tags, "gw": gw, "rw": rw}
         self.results.append(res)
         mark = {"same": "SAME      ", "expected": "EXPECTED  ", "unexpected": "UNEXPECTED"}[verdict]
@@ -544,7 +705,7 @@ def reeval(path):
             v, t = relay_verdict(r["gw"], r["rw"])
             g, w = r["gw"], r["rw"]
         else:
-            v, t, g, w = acl_normalise(r["gw"], r["rw"], r["kind"], r["step"])
+            v, t, g, w = acl_normalise(r["gw"], r["rw"], r["kind"], r["step"], r["case"])
         counts[v] += 1
         for x in t:
             tags[x] = tags.get(x, 0) + 1

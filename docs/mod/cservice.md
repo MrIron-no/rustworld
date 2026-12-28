@@ -150,8 +150,8 @@ the text.
 | `ADDUSER <#channel> <user> <access>` | Access 400 (800 on `*`): gives the user a level of 1 to 999, below the sender's ([Access-list commands](#access-list-commands)) |
 | `REMUSER <#channel> <user>` | Access 400 (800 on `*`), or anyone for themselves: removes the user's level |
 | `MODINFO <#channel> ACCESS <user> <level>`, `… AUTOMODE <user> <OP\|VOICE\|NONE>`, `… INVITE <ON\|OFF>`, `MODINFO <user> TOTP OFF` | Access 400 (800 on `*`; INVITE any level): changes a level's access, its automode, or the sender's own auto-invite; an admin of 800 turns another user's TOTP off |
-| `SUSPEND <#channel> <user> [duration] [level] [reason]`, `SUSPEND <user> <reason>` | Access 100 (600 on `*`): suspends the user's level (duration `<n>[s\|m\|h\|d]`, minutes by default, three hours without one, at most 372 days; 0 cancels); an admin of 750 suspends a user account globally |
-| `UNSUSPEND <#channel> <user> [reason]`, `UNSUSPEND <user>` | Access 100 (800 on `*`): cancels a level's suspension; an admin of 750 cancels a global suspension |
+| `SUSPEND <#channel> <user> [duration] [level] [reason]`, `SUSPEND <user> <reason>` | Access 100 (600 on `*`): suspends the user's level (duration `<n>[s\|m\|h\|d]`, minutes by default, three hours without one, at most 372 days); an admin of 750 suspends a user account globally |
+| `UNSUSPEND <#channel> <user> [reason]`, `UNSUSPEND <user> [reason]` | Access 100 (800 on `*`): cancels a level's suspension; an admin of 750 cancels a global suspension |
 | `ADDCOMMENT <user> [comment]` | Admin 600: a comment on the user (a `userlog` row); without a comment, a blank one |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); the user by name only (`=nick` is an unknown user) |
@@ -446,24 +446,61 @@ channel's managers are told what was done ([Notes to users](#notes-to-users)).
   level), the new access from 1 to 999 and below the sender's. AUTOVOICE goes below 25, AUTOOP below 100; with USERFLAGS
   they are added from 25 (2) or 100 (1); an unsuspension reason left on the level is cleared. **AUTOMODE** sets OP,
   VOICE or NONE on a level below the sender's (or the sender's own); **INVITE ON|OFF** the sender's own auto-invite at
-  login (a level of any access; not on `*`). As GNUWorld, AUTOMODE and INVITE are not counted as successful commands
-  and get no adminlog row. **TOTP OFF** (admin 800) turns off another user's TOTP and pushes its account flags; it works
-  whatever `enable_totp` says.
+  login (a level of any access; not on `*`). AUTOMODE sets the level's last change (time and `(<user>) nick!ident@host`)
+  as ACCESS does, and both are counted as successful commands with an adminlog row for an admin (U4d; GNUWorld counts
+  neither and leaves the last change). **TOTP OFF** (admin 800) turns off another user's TOTP and pushes its account
+  flags; with `enable_totp` off it is refused, `TOTP Authentication is not enabled` (U4e).
 - **SUSPEND** on a channel (100, 600 on `*`): the target below the sender. `SUSPEND #chan user 3d reason` suspends for
   three days; a duration is digits with one unit `s`, `m`, `h` or `d` (minutes without one, and only the last
   character is read as the unit: `1h30` is one minute); without a duration the reason starts at once and the
   suspension lasts three hours; a number after the duration is the suspend level (from 1 to the sender's access, at
   most 500; else the sender's access). The reason is 2 to 300 bytes (`No reason supplied.` when none). A duration of 0
-  cancels a suspension (refused when it was set at a level above the sender's access). Under STRICTOP the target is
-  deopped at once.
+  is refused as an invalid duration (U4c: GNUWorld cancels the suspension; UNSUSPEND does that). Under STRICTOP the
+  target is deopped at once.
 - **SUSPEND** of a user (admin 750, the target's admin level below the sender's): the account's global suspension; its
   account flags show it at once, each of its clients is told and deopped in the registered STRICTOP channels it is
   opped in, a `userlog` row is written and the relay channel is told `<nick> (<user>) has globally suspended <user>'s
   user account.`.
 - **UNSUSPEND** on a channel (100, 800 on `*`): the target's access below the sender's and its suspension not set at a
-  level above it; a reason, when given, is 2 to 300 bytes and not stored. Of a user (admin 750): the global
-  suspension lifted, the flags pushed, the user told (or a saved notice), a `userlog` row and the relay line.
+  level above it; a target without a level is told `<user> doesn't appear to have access in <channel>.` (U4i). A
+  reason, when given, is 2 to 300 bytes and is kept as the level's suspend reason, which ACCESS shows as `UNSUSPENDED -
+  <reason>` (U4b; GNUWorld clears it; without a reason none is kept). Of a user (admin 750): the global suspension
+  lifted, the flags pushed, the user told (or a saved notice), a `userlog` row with the words after the name (U4b;
+  GNUWorld's is empty) and the relay line. A client not logged in is told only that it must log in (U4a).
 - **ADDCOMMENT** (admin 600; anyone below is not answered): a `userlog` row `<comment> (By <user>)`.
+
+The texts GNUWorld hard-codes in English in these commands (and `dbErrorMessage`'s) are looked up in the recipient's
+language under RustWorld's ids 1007-1029 (U4h; free as the enforcement notices' are, [Mode
+enforcement](#mode-enforcement)), GNUWorld's English the default, so English output is GNUWorld's; 1029 is RustWorld's
+own text (U4e). The relay-channel lines stay English. [`docs/mod/cservice-responses.sql`](cservice-responses.sql)
+adds their English rows (optional; a row already there is kept): `psql -v ON_ERROR_STOP=1 -f cservice-responses.sql
+<database>`, read when X loads its translations.
+
+| Id | Default text | Where |
+|---|---|---|
+| 1007 | `%s is already suspended, you could always try execution?` | The global SUSPEND of a user suspended already |
+| 1008 | `%s has been globally suspended and will have level 0 access in all channels until unsuspended.` | The global SUSPEND, to the sender |
+| 1009 | `Your user account has been globally suspended.` | The global SUSPEND, to each of the target's sessions |
+| 1010 | `%s isn't suspended.` | The global UNSUSPEND of a user not suspended |
+| 1011 | `%s has been unsuspended.` | The global UNSUSPEND, to the sender |
+| 1012 | `Your user account's global suspension has been cancelled.` | The global UNSUSPEND, the target's note |
+| 1013 | `Cannot unsuspend a user that was suspended at a higher level than your own access.` | UNSUSPEND of a suspension set at a level above the sender's access |
+| 1014 | `Cannot unsuspend a user with equal or higher access than your own.` | UNSUSPEND of a target at or above the sender's access |
+| 1015 | `I don't know who %s is` | The channel UNSUSPEND of an unknown target |
+| 1016 | `I can't find %s anywhere` | MODINFO TOTP of an unknown user |
+| 1017 | `Sorry, you can not disable your own TOTP setting` | MODINFO TOTP of the sender itself |
+| 1018 | `TOTP Authentication already disabled for %s` | MODINFO TOTP OFF of a user without TOTP |
+| 1019 | `Failed to disable totp for %s` | MODINFO TOTP OFF whose write failed |
+| 1020 | `TOTP Authentication disabled for %s` | MODINFO TOTP OFF done |
+| 1021 | `Cannot enable TOTP for other users` | MODINFO TOTP ON |
+| 1022 | `Unknown option %s , valid option is OFF` | MODINFO TOTP with another option |
+| 1023 | `It is a mistake to think you can solve any major problems just with potatoes.` | MODINFO INVITE on `*` |
+| 1024 | `If there's anything more important than my ego around, I want it caught and shot now.` | MODINFO AUTOMODE on `*` |
+| 1025 | `Comment Blanked for %s.` | ADDCOMMENT with no comment |
+| 1026 | `Done. Added comment to %s` | ADDCOMMENT with a comment |
+| 1027 | `Error updating channel status.` | A failed commit of UNSUSPEND's cancellation |
+| 1028 | `An error occured while performing this action, the database may be unavailable. Please try again later.` | `dbErrorMessage`'s notice |
+| 1029 | `TOTP Authentication is not enabled` | MODINFO TOTP OFF with `enable_totp` off |
 
 The flood points are GNUWorld's: ADDUSER 8, REMUSER 4, MODINFO 6, SUSPEND and UNSUSPEND 5, ADDCOMMENT 10.
 
@@ -763,10 +800,11 @@ Phase 6's are in the deviations file's phase 6 section (U1-U8): a manager's note
 in a name as a printf conversion); `max_notes` read again; the cache taking a row only once it is written (a failed
 write changes nothing, and nothing is dropped or reloaded for a global suspension); the account flags pushed when the
 written row is read back; another user's saved notices no longer deleted by the trim (fixed, awaiting the user).
-Kept as GNUWorld, to ask: UNSUSPEND's two notices to a client not logged in and its unstored reason; SUSPEND with a
-duration of 0 cancelling; MODINFO INVITE and AUTOMODE not counted; TOTP OFF whatever `enable_totp` says; INVIS for a
-user added to `*`; anyone removing themselves; the hard-coded English texts; UNSUSPEND's "I don't know who %s is." for
-a target without a level.
+Changed by the user's decisions of 2026-12-28 (U4a-U4e, U4h, U4i): UNSUSPEND tells a client not logged in only that
+it must log in, stores its reason, and answers a target without a level with `doesnt_have_access`; SUSPEND refuses a
+duration of 0; MODINFO INVITE and AUTOMODE count and are logged (AUTOMODE sets the last change); TOTP OFF is refused
+with `enable_totp` off; the hard-coded English texts are responses 1007-1029. Kept as GNUWorld (U4f, U4g): INVIS for a
+user added to `*`; anyone removing themselves.
 
 **Mode changes (T23, T40; the user's decisions of 2026-12-25 and 2026-12-26)** are parsed and filtered as GNUWorld's
 `xServer::Mode` parses and filters them, except that `Z` is accepted; see [Mode changes](#mode-changes).

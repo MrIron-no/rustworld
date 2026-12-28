@@ -65,11 +65,16 @@ async fn global_suspend_refusals() {
 /// SUSPENDCommand.cc 108-144: GLOBAL_SUSPEND set and written, the account flags pushed, the sender told, the
 /// `userlog` row (event 1), each session deopped in the registered STRICTOP channels it is opped in (not `#cs-b`
 /// without STRICTOP, not the unregistered `#free`, not where it is only voiced) and told, the admin relay line; true (an adminlog row). The
-/// target's next command finds its access 0.
+/// target's next command finds its access 0 (told in French). The target's notice is in its language (U4h: bob
+/// French, with a row of response 1009); the sender's in English.
 #[tokio::test]
 async fn global_suspend() {
+    let setup = format!(
+        "{SETUP} UPDATE users SET language_id = 2 WHERE user_name = 'bob'; INSERT INTO translations (language_id, \
+         response_id, text, last_updated, deleted) VALUES (2, 1009, 'Compte suspendu.', 0, 0);"
+    );
     let Some((mut m, ctx, log, net, id, db)) =
-        started_on("gsuspend", SETUP, net(), |_: &Action| Outcome::Confirmed).await
+        started_on("gsuspend", &setup, net(), |_: &Action| Outcome::Confirmed).await
     else {
         return;
     };
@@ -93,7 +98,7 @@ async fn global_suspend() {
                 "bob has been globally suspended and will have level 0 access in all channels until unsuspended."
             ),
             mode("-o", &["bob"]),
-            notice(BOB, "Your user account has been globally suspended."),
+            notice(BOB, "Compte suspendu."),
             relay("erin (Admin) has globally suspended bob's user account."),
         ]
     );
@@ -120,7 +125,10 @@ async fn global_suspend() {
             false,
             vec![
                 notice(BOB, "Your account has been suspended."),
-                notice(BOB, INSUF)
+                notice(
+                    BOB,
+                    "Désolé. Votre accès est insuffisant pour utiliser cette commande"
+                )
             ]
         )
     );
@@ -129,10 +137,14 @@ async fn global_suspend() {
 /// UNSUSPENDCommand.cc 65-106: an admin level below 750 is the usage (true); the target unknown (73, true), not
 /// suspended (true); then GLOBAL_SUSPEND cleared and written, the account flags pushed (the session's show the
 /// suspension), the sender told, the target
-/// noted (online here; offline the note is saved), the `userlog` row (event 2, empty), the admin relay line.
+/// noted (online here; offline the note is saved, in its language: eve French with a row of response 1012, U4h), the
+/// `userlog` row (event 2: the words after the name, U4b; GNUWorld's is empty), the admin relay line.
 #[tokio::test]
 async fn global_unsuspend() {
-    let setup = format!("{SETUP} UPDATE users SET flags = 1 WHERE user_name IN ('eve', 'bob');");
+    let setup = format!(
+        "{SETUP} UPDATE users SET flags = 1 WHERE user_name IN ('eve', 'bob'); INSERT INTO translations (language_id, \
+         response_id, text, last_updated, deleted) VALUES (2, 1012, 'Suspension globale levee.', 0, 0);"
+    );
     let Some((mut m, ctx, log, net, _id, db)) =
         started_on("gunsuspend", &setup, net_with(0x004), |_: &Action| {
             Outcome::Confirmed
@@ -187,13 +199,25 @@ async fn global_unsuspend() {
         userlog(&db.pool, "bob").await,
         [(2, " (By Admin)".to_owned())]
     );
-    assert!(run(&mut m, &ctx, &log, &net, ERIN, "UNSUSPEND eve").await.0);
+    assert!(
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &net,
+            ERIN,
+            "UNSUSPEND eve was  a mistake"
+        )
+        .await
+        .0
+    );
+    assert_eq!(saved(&db.pool, "eve").await, ["Suspension globale levee."]);
     assert_eq!(
-        saved(&db.pool, "eve").await,
-        ["Your user account's global suspension has been cancelled."]
+        userlog(&db.pool, "eve").await,
+        [(2, "was a mistake (By Admin)".to_owned())]
     );
     // Every true return of an admin's command gets its row, the usage and the refusals that return true too
     // (cservice.cc 866-880).
     let args: Vec<String> = adminlog(&db.pool).await.into_iter().map(|r| r.2).collect();
-    assert_eq!(args, ["bob", "nobody", "dan", "bob", "eve"]);
+    assert_eq!(args, ["bob", "nobody", "dan", "bob", "eve was a mistake"]);
 }

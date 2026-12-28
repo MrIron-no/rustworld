@@ -14,9 +14,6 @@ use crate::store::texts::{Arg, fill};
 /// `isAuthed(theClient, true)`'s notice (cservice.cc 1435-1437).
 pub const NOT_LOGGED_IN: &str = "Sorry, You must be logged in to use this command.";
 
-/// `dbErrorMessage`'s notice (cservice.cc 5959-5960).
-pub const DB_ERROR: &str = "An error occured while performing this action, the database may be unavailable. Please try again later.";
-
 /// The `added_by` and `last_modif_by` of a level the client shown as `nick_user_host` (`getNickUserHost()`), logged in as
 /// `user`, writes: `(<user>) <nick!ident@host>` (ADDUSERCommand.cc 161, MODINFOCommand.cc 273-274 and the like).
 pub fn modif_by(user: &User, nick_user_host: &str) -> String {
@@ -73,11 +70,14 @@ impl Cservice {
         user
     }
 
-    /// `dbErrorMessage(theClient)` (cservice.cc 5958-5962): [`DB_ERROR`] to `to`, and the database errors counted
-    /// (`dbErrors`: GNUWorld only counts it and never shows it).
+    /// `dbErrorMessage(theClient)` (cservice.cc 5958-5962): [`DB_ERROR`](crate::commands::responses::DB_ERROR) to
+    /// `to` in its language (U4h; English when it is not logged in), and the database errors counted (`dbErrors`:
+    /// GNUWorld only counts it and never shows it).
     pub fn db_error_message(&mut self, ctx: &Ctx, to: SessionId) {
         self.db_errors = self.db_errors.saturating_add(1);
-        self.notice(ctx, to, DB_ERROR);
+        let lang = self.authed_user(to).map(|u| u.language_id);
+        let text = self.own_response(lang, crate::commands::responses::DB_ERROR);
+        self.notice(ctx, to, &text);
     }
 
     /// `writeChannelLog(theChannel, theClient, eventType, theMessage)` (cservice.cc 5888-5906): a `channellog` row for

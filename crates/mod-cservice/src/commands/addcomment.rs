@@ -3,8 +3,8 @@
 //! `ADDCOMMENT <username> <comment>`: logged in, without a notice when not (`isAuthed(theClient, false)`); an admin
 //! level below 600 is refused silently (false); the target known (73, false). The comment (the words after the name,
 //! empty when there are none) is written as a `userlog` row of event 5 (`EV_COMMENT`), `<comment> (By <user>)`
-//! (`sqlUser::writeEvent`), and the sender told `Comment Blanked for <user>.` or `Done. Added comment to <user>`
-//! (GNUWorld's English, U4). True.
+//! (`sqlUser::writeEvent`), and the sender told `Comment Blanked for <user>.` (1025) or `Done. Added comment to <user>`
+//! (1026): responses of RustWorld's own for GNUWorld's hard-coded English ([`crate::commands::responses`], U4h). True.
 
 use rustworld_core::Ctx;
 use rustworld_mesh::State;
@@ -12,6 +12,7 @@ use tracing::Level as LogLevel;
 
 use crate::Cservice;
 use crate::commands::chaninfo::{EV_USER_COMMENT, NOT_REGISTERED};
+use crate::commands::responses;
 use crate::dispatch::Request;
 use crate::store::texts::{Arg, fill};
 use crate::store::users;
@@ -53,11 +54,12 @@ pub async fn addcomment(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<
             &format!("userlog of {}: {e}", target.user_name),
         );
     }
-    let text = if req.words.len() == 2 {
-        format!("Comment Blanked for {}.", target.user_name)
+    let r = if req.words.len() == 2 {
+        responses::COMMENT_BLANKED
     } else {
-        format!("Done. Added comment to {}", target.user_name)
+        responses::COMMENT_ADDED
     };
+    let text = fill(&m.own_response(lang, r), &[Arg::Str(&target.user_name)]);
     m.notice(ctx, req.from, &text);
     true
 }

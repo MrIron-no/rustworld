@@ -4,7 +4,8 @@
 use crate::cache::records::{level_flags, user_flags};
 use crate::commands::acltest::{ERIN, SETUP, level_row, saved, user_flags as db_user_flags};
 use crate::commands::chantest::{adminlog, notice, run, started};
-use crate::commands::common::{DB_ERROR, NOT_LOGGED_IN};
+use crate::commands::common::NOT_LOGGED_IN;
+use crate::commands::responses::DB_ERROR;
 use crate::testkit::{ALICE, BOB, CAROL, user_id};
 
 const INSUF: &str = "Sorry, you have insufficient access to perform that command";
@@ -349,7 +350,7 @@ async fn a_failed_insert_is_the_database_error() {
     };
     assert_eq!(
         run(&mut m, &ctx, &log, &net, ALICE, "ADDUSER #cs-a dan 100").await,
-        (true, vec![notice(ALICE, DB_ERROR)])
+        (true, vec![notice(ALICE, DB_ERROR.text)])
     );
     assert!(m.cache.level(user_id(&m, "dan"), id).is_none());
     assert_eq!(saved(&db.pool, "dan").await, Vec::<String>::new());

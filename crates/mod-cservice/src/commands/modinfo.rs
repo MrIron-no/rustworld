@@ -9,8 +9,10 @@
 //!
 //! The level is changed as GNUWorld changes its cached `sqlLevel` and committed with every column
 //! ([`Cservice::commit_level`]); GNUWorld does not check these commits, and neither does MODINFO here (a failed one is
-//! logged and leaves the cache as it was, U3). INVITE and AUTOMODE return false when they succeed, as GNUWorld does
-//! (no adminlog row, U4); ACCESS returns true.
+//! logged and leaves the cache as it was, U3). Every form that succeeds returns true, so an admin's gets its adminlog row
+//! and it is counted (U4d, the user's decision of 2026-12-28: GNUWorld's INVITE and AUTOMODE return false). TOTP OFF
+//! is refused when `enable_totp` is off (U4e). GNUWorld's hard-coded English texts are responses of RustWorld's own
+//! ([`crate::commands::responses`], U4h).
 
 use rustworld_core::Ctx;
 use rustworld_mesh::State;
@@ -26,6 +28,7 @@ use crate::commands::common::modif_by;
 use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
 use crate::commands::op::LEVEL_VOICE;
 use crate::commands::remuser::DOESNT_HAVE_ACCESS;
+use crate::commands::responses::{self, Response};
 use crate::dispatch::Request;
 use crate::store::texts::{Arg, fill};
 use crate::store::users;
@@ -52,12 +55,6 @@ pub const AUTOMODE_NONE: i32 = 81;
 pub const AUTOMODE_INVITE: i32 = 178;
 /// `language::acc_modif` (responses.h 224).
 pub const ACC_MODIF: i32 = 188;
-/// INVITE on `*` (MODINFOCommand.cc 159-160).
-pub const POTATOES: &str =
-    "It is a mistake to think you can solve any major problems just with potatoes.";
-/// AUTOMODE on `*` (MODINFOCommand.cc 316-317).
-pub const EGO: &str =
-    "If there's anything more important than my ego around, I want it caught and shot now.";
 /// The `insuf_access` default of MODINFO (MODINFOCommand.cc 78 and the others).
 const INSUF_DEFAULT: &str = "Sorry, you have insufficient access to perform that command.";
 
@@ -166,11 +163,17 @@ impl Cservice {
     }
 }
 
+/// Response `r` to the request's sender in `lang`, its `%s` (if any) filled with `arg`.
+fn tell(m: &mut Cservice, ctx: &Ctx, req: &Request<'_>, lang: Option<i32>, r: Response, arg: &str) {
+    let text = fill(&m.own_response(lang, r), &[Arg::Str(arg)]);
+    m.notice(ctx, req.from, &text);
+}
+
 /// MODINFO TOTP (MODINFOCommand.cc 72-110), whose word 1 is the user: an admin level below 800 (3); the user unknown
-/// ("I can't find %s anywhere"); the sender itself; then OFF with TOTP on clears `F_TOTP_ENABLED`, writes the row
-/// (`flags` and the update columns, R7; failure: "Failed to disable totp for %s") and reads it back, which pushes the
-/// account flags to its sessions (`sendAccountFlags`): "TOTP Authentication disabled for %s" (true). OFF with TOTP off,
-/// ON and anything else are told so (false). `%s` is word 1 as typed; `enable_totp` is not read (U4).
+/// (1016); the sender itself (1017); then OFF is refused when `enable_totp` is off (1029, U4e); OFF with TOTP on
+/// clears `F_TOTP_ENABLED`, writes the row (`flags` and the update columns, R7; failure: 1019) and reads it back,
+/// which pushes the account flags to its sessions (`sendAccountFlags`): 1020 (true). OFF with TOTP off (1018), ON
+/// (1021) and anything else (1022) are told so (false). `%s` is word 1 as typed (word 3 for an unknown option).
 async fn totp(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, user: &User) -> bool {
     let lang = Some(user.language_id);
     if m.admin_access_level(Some(ctx), user, false, req.now_db) < ADMIN_LEVEL_MODINFO {
@@ -180,22 +183,21 @@ async fn totp(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, user:
     }
     let typed = req.words[1];
     let Some(mod_user) = m.cache.user_record(typed, net).map(|u| u.record.clone()) else {
-        m.notice(ctx, req.from, &format!("I can't find {typed} anywhere"));
+        tell(m, ctx, req, lang, responses::TOTP_CANT_FIND, typed);
         return false;
     };
     if mod_user.id == user.id {
-        m.notice(
-            ctx,
-            req.from,
-            "Sorry, you can not disable your own TOTP setting",
-        );
+        tell(m, ctx, req, lang, responses::TOTP_NOT_OWN, "");
         return false;
     }
     let option = req.words[3].to_ascii_uppercase();
     if option == "OFF" {
+        if !m.config.enable_totp {
+            tell(m, ctx, req, lang, responses::TOTP_NOT_ENABLED, "");
+            return false;
+        }
         if !mod_user.has(user_flags::F_TOTP_ENABLED) {
-            let text = format!("TOTP Authentication already disabled for {typed}");
-            m.notice(ctx, req.from, &text);
+            tell(m, ctx, req, lang, responses::TOTP_ALREADY_DISABLED, typed);
             return false;
         }
         let flags = mod_user.flags & !user_flags::F_TOTP_ENABLED;
@@ -211,30 +213,31 @@ async fn totp(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, user:
                 None,
                 &format!("disabling the TOTP of {}: {e}", mod_user.user_name),
             );
-            m.notice(
-                ctx,
-                req.from,
-                &format!("Failed to disable totp for {typed}"),
-            );
+            tell(m, ctx, req, lang, responses::TOTP_DISABLE_FAILED, typed);
             return false;
         }
         m.reload_user(ctx, net, mod_user.id).await;
-        let text = format!("TOTP Authentication disabled for {typed}");
-        m.notice(ctx, req.from, &text);
+        tell(m, ctx, req, lang, responses::TOTP_DISABLED, typed);
         return true;
     }
     if option == "ON" {
-        m.notice(ctx, req.from, "Cannot enable TOTP for other users");
+        tell(m, ctx, req, lang, responses::TOTP_CANT_ENABLE, "");
         return false;
     }
-    let text = format!("Unknown option {} , valid option is OFF", req.words[3]);
-    m.notice(ctx, req.from, &text);
+    tell(
+        m,
+        ctx,
+        req,
+        lang,
+        responses::TOTP_UNKNOWN_OPTION,
+        req.words[3],
+    );
     false
 }
 
 /// MODINFO INVITE (MODINFOCommand.cc 146-190): the sender's own level. A sender without one (a forced admin) is
-/// refused (3); on `*` the potato line; ON or OFF sets or clears `F_AUTOINVITE` and commits, told by 178 with `ON` or
-/// `OFF`; anything else is the usage. False in every case (U4).
+/// refused (3); on `*` the potato line (1023); ON or OFF sets or clears `F_AUTOINVITE` and commits, told by 178 with
+/// `ON` or `OFF` (true, U4d); anything else is the usage. False but for ON and OFF.
 async fn invite(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -250,7 +253,7 @@ async fn invite(
         return false;
     }
     if req.words[1] == ADMIN_CHANNEL {
-        m.notice(ctx, req.from, POTATOES);
+        tell(m, ctx, req, lang, responses::POTATOES, "");
         return false;
     }
     let on = match req.words[3].to_ascii_uppercase().as_str() {
@@ -281,7 +284,7 @@ async fn invite(
         req.from,
         &fill(&text, &[Arg::Str(shown), Arg::Str(&chan.name)]),
     );
-    false
+    true
 }
 
 /// MODINFO ACCESS (MODINFOCommand.cc 224-311): a target at or above the sender's access is refused (76) unless the
@@ -385,10 +388,11 @@ async fn access(
     true
 }
 
-/// MODINFO AUTOMODE (MODINFOCommand.cc 313-390): on `*` the ego line; a target above the sender's access, or at it and
-/// not the sender, is refused (76); OP (AUTOOP, no AUTOVOICE), VOICE (AUTOVOICE, no AUTOOP) or NONE (neither) is
-/// committed, `last_modif` untouched (GNUWorld's lines are commented out), and told by 79, 80 or 81 (false, U4);
-/// anything else is the usage (true).
+/// MODINFO AUTOMODE (MODINFOCommand.cc 313-390): on `*` the ego line (1024, false); a target above the sender's
+/// access, or at it and not the sender, is refused (76, false); OP (AUTOOP, no AUTOVOICE), VOICE (AUTOVOICE, no AUTOOP)
+/// or NONE (neither) is committed with `last_modif` (the database's time) and `last_modif_by` as ACCESS sets them, and
+/// told by 79, 80 or 81 (true; U4d: GNUWorld's `last_modif` lines are commented out and it returns false); anything
+/// else is the usage (true).
 async fn automode(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -398,7 +402,7 @@ async fn automode(
 ) -> bool {
     let lang = Some(f.user.language_id);
     if req.words[1] == ADMIN_CHANNEL {
-        m.notice(ctx, req.from, EGO);
+        tell(m, ctx, req, lang, responses::EGO, "");
         return false;
     }
     if f.level < f.target_level || (f.level == f.target_level && f.target.id != f.user.id) {
@@ -440,12 +444,14 @@ async fn automode(
         .map(|l| l.record.clone())
     {
         level.flags = (level.flags & !clear) | set;
+        level.last_modif = req.now_db;
+        level.last_modif_by = modif_by(f.user, &req.nick_user_host);
         m.commit_level(ctx, net, &level).await;
     }
     let text = m.texts().response(lang, id, default);
     let args = [Arg::Str(&f.target.user_name), Arg::Str(&f.chan.name)];
     m.notice(ctx, req.from, &fill(&text, &args));
-    false
+    true
 }
 
 #[cfg(test)]
