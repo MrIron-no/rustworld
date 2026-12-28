@@ -125,7 +125,6 @@ fn unported_keys_are_refused_naming_them() {
         "w_server",
         "w_nick",
         "loc_message",
-        "max_notes",
         "note_duration",
         "note_limit",
         "admin_logfile",
@@ -140,6 +139,16 @@ fn unported_keys_are_refused_naming_them() {
     }
     // A key GNUWorld never had is refused as unknown.
     assert!(config_error("motd_file = \"x\"").contains("motd_file"));
+}
+
+/// `max_notes` (cservice_confvars.h 54, example 109): 7 by default, and 0 read as 7 (cservice.cc 6976-6977); the
+/// trim of the offline notices reads it (6605-6612).
+#[test]
+fn max_notes_defaults_to_seven_and_zero_means_seven() {
+    assert_eq!(parse("").unwrap().max_notes, 7);
+    assert_eq!(parse("max_notes = 3").unwrap().max_notes, 3);
+    assert_eq!(parse("max_notes = 0").unwrap().max_notes, 7);
+    assert!(config_error("max_notes = \"x\"").contains("max_notes"));
 }
 
 /// cservice.cc 6973-6974 and 6987-6988: `min_supporters` at most `required_supporters`; a day at least a second.

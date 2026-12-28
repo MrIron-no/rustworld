@@ -158,3 +158,42 @@ fn the_numeric_check_is_gnuworlds() {
     assert!(!is_numeric("1a"));
     assert!(!is_numeric("-1"));
 }
+
+/// `IsTimeSpec` (libgnuworld/misc.cc 198-219): a digit first, then digits and at most one of `smhd` in any case,
+/// anywhere after it; the empty string passes (the loop never runs).
+#[test]
+fn the_time_spec_check_is_gnuworlds() {
+    for yes in ["3d", "90", "1h30", "0", "10M", "1S", "12h", ""] {
+        assert!(is_time_spec(yes), "{yes}");
+    }
+    for no in ["5x", "d5", "1h3m", "-1", " 1", "1 ", "1dd", "é1"] {
+        assert!(!is_time_spec(no), "{no}");
+    }
+}
+
+/// `extractTime` (libgnuworld/misc.cc 225-249): the unit only from the last character (`d`, `h`, `m`, `s` in any
+/// case), else `default_units` (0 meaning 1); the rest through `atoi`. `1h30` is `atoi("1h30")` = 1 in minutes. The
+/// product is C's `unsigned int`, never negative.
+#[test]
+fn extract_time_is_gnuworlds() {
+    for (spec, units, seconds) in [
+        ("3d", 60, 259_200),
+        ("90", 60, 5_400),
+        ("1h30", 60, 60),
+        ("0", 60, 0),
+        ("10M", 60, 600),
+        ("2H", 60, 7_200),
+        ("45s", 60, 45),
+        ("7", 0, 7),
+        ("7", 1, 7),
+        ("5x", 60, 300),
+        ("d5", 60, 0),
+        ("400d", 60, 34_560_000),
+        ("", 60, 0),
+        ("5000000000", 1, 705_032_704),
+        ("4294967296d", 1, 0),
+        ("3000000000", 2, 1_705_032_704),
+    ] {
+        assert_eq!(extract_time(spec, units), seconds, "{spec} {units}");
+    }
+}

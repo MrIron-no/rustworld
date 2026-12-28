@@ -263,6 +263,104 @@ PR_CHANNELS = {
 }
 PR_IDLE = [c for c in PR_CHANNELS if c.startswith("#pr-idle")]
 
+# Phase 6 acl stage (`aclstage.py`, `diff.py --acl-only`): the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND,
+# UNSUSPEND and ADDCOMMENT. Users `ac_*`, channels `#ac-*`.
+#  - senders on the standard channels: ac_o500 (the channel manager), ac_e450 ... ac_e99 (admins of level 1 on `*` with the
+#    allowed address: exempt from the flood checks, so they can send many commands) and ac_p400 ... ac_p99 (plain users: the
+#    flood limits apply, 31 s after the LOGIN);
+#  - targets on the standard channels (AC_TARGETS) and suspended levels (AC_SUSP);
+#  - ac_n01 ...: registered, no access anywhere (ADDUSER's targets); ac_noadd: NOADDUSER;
+#  - admin senders on `*` (ac_a1 ... ac_a800), admin targets and the global suspension's targets (AC_ADMIN_TARGETS).
+NOADDUSER = 0x200
+AC_SENDERS = [("ac_o500", 500, False), ("ac_e450", 450, True), ("ac_e400", 400, True), ("ac_e399", 399, True), ("ac_e100", 100, True),
+              ("ac_e99", 99, True), ("ac_p400", 400, False), ("ac_p399", 399, False), ("ac_p100", 100, False), ("ac_p99", 99, False)]
+AC_STD = ["#ac-add", "#ac-uf1", "#ac-uf2", "#ac-rem", "#ac-mod", "#ac-susp", "#ac-uns", "#ac-notes", "#ac-chsusp", "#ac-strict"]
+# (name, access, levels.flags): the same rows on every channel of AC_TARGET_CHANNELS
+AC_TARGETS = ([(f"ac_t{a}{x}", a, f) for a in (50, 100, 200, 300, 399) for x, f in zip("abcd", (1, 8, 0, 0))]
+              + [("ac_t400a", 400, 0), ("ac_t450a", 450, 0), ("ac_t10a", 10, 0), ("ac_t10b", 10, 0), ("ac_t25a", 25, 0), ("ac_t25b", 25, 0),
+                 ("ac_t60a", 60, 0), ("ac_t60b", 60, 0), ("ac_t60c", 60, 0), ("ac_t60d", 60, 0), ("ac_t60e", 60, 0), ("ac_t60f", 60, 0),
+                 ("ac_t70a", 70, 0), ("ac_t70b", 70, 0), ("ac_t70c", 70, 0), ("ac_t70d", 70, 0), ("ac_t70e", 70, 0), ("ac_t70f", 70, 0),
+                 ("ac_t70g", 70, 0), ("ac_t70h", 70, 0)])
+AC_TARGET_CHANNELS = ["#ac-rem", "#ac-mod", "#ac-uf1", "#ac-uf2", "#ac-susp", "#ac-uns", "#ac-strict", "#ac-chsusp"]
+# suspended levels (access, levels.flags, (expiry offset, suspend_level, by, reason)) on #ac-susp, #ac-uns and #ac-strict
+AC_SUSP = {
+    "ac_sus01": (100, 0, (777777, 100, "ac_o500", "Suspended for the acl stage")),
+    "ac_sus02": (100, 0, (777777, 450, "ac_o500", "Suspended at a higher level")),
+    "ac_sus03": (100, 0, (-777777, 100, "ac_o500", "An expired suspension")),
+    "ac_sus04": (400, 0, (777777, 400, "ac_o500", "A suspended level 400")),
+    "ac_sus05": (100, 0, (0, 0, "", "Stale reason")),
+    "ac_sus06": (100, 0, (777777, 100, "ac_o500", "To be unsuspended with a reason")),
+    "ac_sus07": (100, 0, (777777, 100, "ac_o500", "To be unsuspended with a short reason")),
+    "ac_sus08": (100, 0, (777777, 100, "ac_o500", "To be unsuspended with a long reason")),
+    "ac_sus09": (100, 0, (777777, 100, "ac_o500", "To be unsuspended with no reason")),
+    "ac_sus10": (100, 0, (777777, 100, "ac_o500", "To be cancelled by SUSPEND 0")),
+    "ac_sus11": (100, 0, (777777, 450, "ac_o500", "Cancelled by SUSPEND 0 at a higher level")),
+    "ac_sus12": (100, 0, (777777, 100, "ac_o500", "Cancelled by SUSPEND 0 with a short reason")),
+    "ac_sus13": (100, 0, (777777, 100, "ac_o500", "Already suspended, SUSPEND again")),
+    "ac_sus14": (100, 0, (777777, 100, "ac_o500", "Unsuspended by a manager's note")),
+    "ac_sus15": (100, 0, (777777, 100, "ac_o500", "Unsuspended by a level 100")),
+}
+AC_SUSP_CHANNELS = ["#ac-susp", "#ac-uns", "#ac-strict"]
+AC_ADMINS = {"ac_a1": 1, "ac_a599": 599, "ac_a600": 600, "ac_a749": 749, "ac_a750": 750, "ac_a799": 799, "ac_a800": 800}
+# admin targets: (access on `*`, flags). Online ones log in (the allowed address).
+AC_ADMIN_TARGETS = {
+    "ac_xm1": (100, 0), "ac_xm2": (100, 0), "ac_xm3": (300, 0), "ac_xm4": (800, 0), "ac_xr1": (600, 0), "ac_xr2": (800, 0), "ac_xr3": (100, 0),
+    "ac_xr4": (100, 0), "ac_xs1": (100, 0), "ac_xs2": (100, 0), "ac_xs3": (700, 0), "ac_xu1": (100, 0), "ac_xu2": (100, 0),
+    "ac_xu3": (100, 0), "ac_xu4": (100, 0),
+    "ac_g01": (0, 0), "ac_g02": (0, 0), "ac_g03": (0, 0), "ac_g04": (0, 0), "ac_g05": (0, 0), "ac_g749": (749, 0), "ac_g750": (750, 0),
+    "ac_g800": (800, 0), "ac_g200": (0, 0),
+    "ac_gs1": (0, GLOBAL_SUSPEND), "ac_gs2": (0, GLOBAL_SUSPEND), "ac_gs3": (0, GLOBAL_SUSPEND), "ac_gs4": (0, GLOBAL_SUSPEND),
+    "ac_c01": (0, 0), "ac_c02": (0, 0),
+    "ac_tp1": (0, TOTP_ENABLED), "ac_tp2": (0, 0), "ac_tp3": (0, TOTP_ENABLED),
+}
+AC_EXTRA = {"ac_noadd": NOADDUSER, "ac_gsu": GLOBAL_SUSPEND, "ac_ls": 0, "ac_ow2": 0}
+AC_USERS = {}
+for _n, _lv, _ex in AC_SENDERS:
+    AC_USERS[_n] = {"level": 1, "ipr": [(ALLOW, None)]} if _ex else {}
+for _n, _lv in AC_ADMINS.items():
+    AC_USERS[_n] = {"level": _lv, "ipr": [(ALLOW, None)]}
+for _n, (_lv, _fl) in AC_ADMIN_TARGETS.items():
+    AC_USERS[_n] = {"flags": _fl}
+    if _lv:
+        AC_USERS[_n].update({"level": _lv, "ipr": [(ALLOW, None)]})
+for _n, _fl in AC_EXTRA.items():
+    AC_USERS[_n] = {"flags": _fl}
+for _i in range(1, 25):
+    AC_USERS[f"ac_n{_i:02d}"] = {}
+for _n, *_ in AC_TARGETS:
+    AC_USERS[_n] = {}
+for _n in AC_SUSP:
+    AC_USERS[_n] = {}
+USERS.update(AC_USERS)
+# channels: name -> (flags, userflags, channel_mode)
+AC_CHANNELS = {c: (0, 0, "") for c in AC_STD}
+AC_CHANNELS["#ac-uf1"] = (0, 1, "")
+AC_CHANNELS["#ac-uf2"] = (0, 2, "")
+AC_CHANNELS["#ac-chsusp"] = (SUSP, 0, "")
+AC_CHANNELS["#ac-strict"] = (0x20000 | 0x200000, 0, "+nt")   # STRICTOP, AUTOJOIN
+AC_CHANNELS["#ac-off"] = (0, 0, "")                         # the manager (ac_ow2) is never logged in
+AC_LEVELS = []   # (channel, user, access, levels.flags, suspension)
+for _c in AC_STD:
+    for _n, _lv, _ex in AC_SENDERS:
+        AC_LEVELS.append((_c, _n, _lv, 1 if _c == "#ac-strict" and _n == "ac_o500" else 0, None))
+for _c in AC_TARGET_CHANNELS:
+    for _n, _a, _f in AC_TARGETS:
+        AC_LEVELS.append((_c, _n, _a, _f, None))
+for _c in AC_SUSP_CHANNELS:
+    for _n, (_a, _f, _s) in AC_SUSP.items():
+        AC_LEVELS.append((_c, _n, _a, _f, _s))
+AC_LEVELS += [("#ac-add", "ac_d100", 100, 0, None), ("#ac-add", "ac_ls", 400, 0, (777777, 400, "ac_o500", "A level suspended: the sender")),
+              ("#ac-add", "ac_gsu", 400, 0, None), ("#ac-chsusp", "ac_ls", 400, 0, None)]
+AC_LEVELS += [("#ac-off", "ac_ow2", 500, 0, None), ("#ac-off", "ac_e400", 400, 0, None), ("#ac-off", "ac_t100a", 100, 1, None),
+              ("#ac-off", "ac_t200a", 200, 0, None), ("#ac-off", "ac_t300a", 300, 0, None), ("#ac-off", "ac_t60a", 60, 0, None),
+              ("#ac-off", "ac_t60b", 60, 0, None), ("#ac-off", "ac_t60c", 60, 0, None)]
+# #ac-strict also holds the users the deop scenarios watch: autoop levels
+AC_LEVELS += [("#ac-strict", "ac_g200", 200, 1, None)]
+for _n in ("ac_ls", "ac_gsu", "ac_ow2"):
+    AC_USERS[_n] = USERS[_n]
+AC_USERS["ac_d100"] = USERS["ac_d100"] = {}
+
+
 DEFAULT_PW = "Pw-{name}-1"
 
 
@@ -378,6 +476,21 @@ def sql():
     for ch, ev, msg, ago in READ_CHANLOG:
         out.append(f"INSERT INTO channellog (ts, channelid, event, message, last_updated) SELECT {now} - {ago}, c.id, {ev}, {q(msg)}, {now} "
                    f"FROM channels c WHERE c.name = {q(ch)};")
+    out.append("")
+    out.append("-- phase 6 acl stage: channels and levels")
+    for name, (fl, uf, mode) in AC_CHANNELS.items():
+        cols = {"flags": fl, "description": q("Acl stage channel"), "channel_ts": now, "registered_ts": f"{now} - 86400 * 20",
+                "last_updated": now, "mass_deop_pro": 0, "userflags": uf}
+        if mode:
+            cols["channel_mode"] = q(mode)
+        out.append(f"INSERT INTO channels (name, {', '.join(cols)}) VALUES ({q(name)}, {', '.join(str(v) for v in cols.values())});")
+    for ch, user, access, flags, susp in AC_LEVELS:
+        se, sl, sb, sr = ((f"{now} + ({susp[0]})" if susp[0] else "0"), susp[1], (q(susp[2]) if susp[2] else "NULL"), q(susp[3])) if susp else ("0", 0, "NULL", "NULL")
+        out.append(
+            "INSERT INTO levels (channel_id, user_id, access, flags, suspend_expires, suspend_level, suspend_by, suspend_reason, "
+            f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, {se}, {sl}, {sb}, {sr}, "
+            f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
+            f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
     out.append("-- END login seed")
     return "\n".join(out) + "\n"
 

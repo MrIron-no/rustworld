@@ -49,6 +49,8 @@ pub struct Texts {
 }
 
 /// GNUWorld's `atoi`: optional leading whitespace and sign, then digits; anything else ends it, none gives 0.
+/// Out of range it saturates as glibc's `strtol` does: `i64::MAX` above, `i64::MIN` below (so a caller that
+/// narrows to `int` as `(int)strtol(...)` gets -1 and 0).
 pub fn atoi(s: &str) -> i64 {
     let s = s.trim_start();
     let (negative, digits) = match s.as_bytes().first() {
@@ -58,9 +60,14 @@ pub fn atoi(s: &str) -> i64 {
     };
     let mut n: i64 = 0;
     for b in digits.bytes().take_while(u8::is_ascii_digit) {
-        n = n.saturating_mul(10).saturating_add(i64::from(b - b'0'));
+        let d = i64::from(b - b'0');
+        n = if negative {
+            n.saturating_mul(10).saturating_sub(d)
+        } else {
+            n.saturating_mul(10).saturating_add(d)
+        };
     }
-    if negative { -n } else { n }
+    n
 }
 
 /// `bytes` as text: UTF-8 where valid, else each byte as Latin-1.

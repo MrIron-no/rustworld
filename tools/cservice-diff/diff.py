@@ -1109,6 +1109,7 @@ def login_scenarios():
         """R28 (the user's decision of 2026-12-23): X2's privileged login line has no stray `)` (cservice.cc 8512)."""
         if kind != "relay":
             return None
+        g = [l.rstrip("\x00 ") for l in g]  # GNUWorld's trailing NUL or space (B2)
         return "R28" if [re.sub(r"(at level \d+)\)$", r"\1", l) for l in g] == r else None
 
     def r26(kind, g, r):
@@ -1117,7 +1118,7 @@ def login_scenarios():
         counts, but from another attempt's client and password, so its mask and check digit differ."""
         if kind != "relay":
             return None
-        strip = lambda ls: [re.sub(r"\(last attempt by [^)]*\)\.$", "(last attempt by <client>).", l) for l in ls]
+        strip = lambda ls: [re.sub(r"\(last attempt by [^)]*\)\.$", "(last attempt by <client>).", l.rstrip("\x00 ")) for l in ls]
         return "R26" if strip(g) == strip(r) else None
 
     def r38(kind, g, r):
@@ -1125,6 +1126,7 @@ def login_scenarios():
         X once per attempt (cservice.cc 7333): X's lines with the repeats of a user's IPR line dropped."""
         if kind != "relay":
             return None
+        g = [l.rstrip("\x00 ") for l in g]  # GNUWorld's trailing NUL or space (B2)
         seen, kept = set(), []
         for l in g:
             m = re.search(r"\((\S+)\) failed IPR check\.$", l)
@@ -1250,8 +1252,14 @@ def login_scenarios():
     A(Scn("saved-notices", ["lg_nt"], [L("c1", "lg_nt", mesh=True), L("c2", "lg_nt")]))
     A(Scn("saved-notices-admin", ["lg_nta"], [L("c1", "lg_nta", mesh=True)]))
     # --- R5: a session with an account, and an account name the mesh refuses
-    A(Scn("sasl-session-login", ["alice"],
-          [("c1", "LOGIN alice alice-secret", dict(mesh=True))], clients={"c1": {"sasl": ("alice", "alice-secret")}}))
+    # Q9: X2 binds by account id alone (the user's decision of 2026-12-27) and irc-up's policy backend gives alice
+    # id 1, which is Admin's users.id, so X2 takes the session for Admin where X (by name) takes it for alice
+    # (docs/mod/cservice.md, "Requirement: account ids are cservice user ids").
+    def q9_ids(kind, g, r):
+        return "Q9" if any("Admin" in l for l in r) or (kind.startswith("db:") and g != r) else None
+    A(Scn("sasl-session-login (Q9)", ["alice"],
+          [("c1", "LOGIN alice alice-secret", dict(mesh=True))], clients={"c1": {"sasl": ("alice", "alice-secret")}},
+          expect={"all": q9_ids}))
     A(Scn("account-name-too-long-for-the-mesh (R5)", ["lg_toolongname1"], [L("c1", "lg_toolongname1", mesh=True)],
           expect={"all": lambda kind, g, r: "R5"}))
     return S
@@ -1332,6 +1340,11 @@ class LoginStage:
             stripped = [l.rstrip("\x00 ") for l in gw]
             if stripped != gw and stripped == rw:
                 verdict, tags = "expected", ["B2"]
+            else:
+                # and R28: X2's privileged login line has no stray `)` (cservice.cc 8512)
+                fixed = [re.sub(r"(has authenticated (?:with TOTP )?at level \d+)\)$", r"\1", l) for l in stripped]
+                if fixed != stripped and fixed == rw:
+                    verdict, tags = "expected", (["B2"] if stripped != gw else []) + ["R28"]
         if verdict == "unexpected" and not kind.endswith("-vs-source"):
             fn = sc.expect.get("all")
             tag = fn(kind, gw, rw) if fn else None
@@ -1606,6 +1619,8 @@ def main():
     p.add_argument("--login-only", action="store_true", help="run only the phase 3 login stage")
     p.add_argument("--read", action="store_true", help="after the other stages, run the phase 4 read stage (README.md)")
     p.add_argument("--read-only", action="store_true", help="run only the phase 4 read stage")
+    p.add_argument("--acl", action="store_true", help="after the other stages, run the phase 6 access-list stage (README.md)")
+    p.add_argument("--acl-only", action="store_true", help="run only the phase 6 access-list stage")
     p.add_argument("--presence", action="store_true", help="after the other stages, run the phase 5 presence stage (README.md)")
     p.add_argument("--presence-only", action="store_true", help="run only the phase 5 presence stage")
     p.add_argument("--rw-dir", help="the presence stage: the directory of X2's rustworld.toml (modules/cservice.toml is rewritten for the idle half)")
@@ -1617,7 +1632,7 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only
+    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only or args.acl_only
     if not only_stage:
         r.run_cases(args.only)
     if not args.no_flood and not args.only and not only_stage:
@@ -1650,6 +1665,11 @@ def main():
         rs = readstage.ReadStage(args, r)
         bad += rs.run()
         r.results += rs.results
+    if args.acl or args.acl_only:
+        import aclstage
+        As = aclstage.AclStage(args, r)
+        bad += As.run()
+        r.results += As.results
     if args.presence or args.presence_only:
         if not args.rw_dir:
             sys.exit("--rw-dir is needed by the presence stage")

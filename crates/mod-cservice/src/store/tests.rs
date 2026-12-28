@@ -156,6 +156,12 @@ fn atoi_reads_as_c() {
     assert_eq!(atoi("+3"), 3);
     assert_eq!(atoi("x1"), 0);
     assert_eq!(atoi(""), 0);
+    // Out of range as glibc's strtol: LONG_MAX and LONG_MIN, which `(int)` narrows to -1 and 0.
+    assert_eq!(atoi("99999999999999999999"), i64::MAX);
+    assert_eq!(atoi("-99999999999999999999"), i64::MIN);
+    assert_eq!(atoi("-9223372036854775808"), i64::MIN);
+    assert_eq!(atoi("-99999999999999999999") as i32, 0);
+    assert_eq!(atoi("99999999999999999999") as i32, -1);
 }
 
 #[test]

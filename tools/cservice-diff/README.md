@@ -11,7 +11,8 @@ compares ACCESS, CHANINFO / INFO, STATUS, ISREG, VERIFY, SHOWCOMMANDS, FORCE and
 `channellog` rows each side wrote (the "Stage 4" section). Stage 5 (phase 5, `--presence`, `presence.py`) plays X and X2
 **one at a time, the other stopped**, and compares what plain clients see in the channels they hold: the burst, auto-op and
 auto-voice, enforcement, the auto-topic, the idle part and the eleven channel commands (the "Stage 5" section). Each later phase adds its cases to `diff.py` (or a module it
-imports). The results of each run are in `specs/cservice-diff-phase-<n>.md`.
+imports). Stage 6 (phase 6, `--acl`, `aclstage.py`) compares the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND
+and ADDCOMMENT (the "Stage 6" section). The results of each run are in `specs/cservice-diff-phase-<n>.md`.
 
 Python 3, standard library only (the sync stage also runs `docker --context colima-rekey exec ... psql`). Clients are plain IRC connections to 127.0.0.1 ports 34000-34004 (irc-up's port
 base 34000 for this run), each with its own nick and ident.
@@ -299,3 +300,50 @@ start), `join-plain`, `automodes-join`, `automodes-login`, `enforce-strictop`, `
 `cmd-clearmode`, `cmd-join-part`, `cmd-unauthenticated` and, in a second pair of halves with the lowered idle settings,
 `idle-part`. Users `pr_own` ... (`presence_scenarios.py`'s header names them): the admins of level 1 are exempt from the flood
 checks, so they can send commands right after their LOGIN.
+
+The stage's expected differences carry their deviation rows: T11, T13, P9, B2 and, since the decisions of 2026-12-25, **T38**
+(X2's burst sets an AUTOTOPIC channel's topic as it joins: the topic lines of the burst, the LIST text and the first client's join
+differ) and **T39** (X2 reops itself at once after an operator's OPMODE deops it; X waits for `performReops`).
+
+## Stage 6: the access-list stage (phase 6)
+
+```
+python3 -I tools/cservice-diff/diff.py --acl-only --json acl.json          # about 80 minutes
+python3 -I tools/cservice-diff/diff.py --acl-only --only susp-forms        # scenarios whose name contains a word
+python3 -I tools/cservice-diff/aclstage.py --reeval acl.json               # the verdicts again with the current rules
+```
+
+Needs what stage 4 needs (a fresh reseed with this directory's `seed.sql`, X2 restarted and warmed up). It reuses stage 4's machinery
+(`ReadStage`: each scenario is played on X, then on X2, one side after the other, with its own plain clients) and adds the
+scenarios of `acl_scenarios()` (`aclstage.py`), 29 of them, about 400 steps:
+
+- **ADDUSER**: usage and not logged in; the level boundaries (399/400, 449/450, targets 0, -1, abc, 99999999999, 1000); unknown
+  target, already in the list, NOADDUSER, unregistered channel; a sender whose level, account or channel is suspended; the default
+  flags of `#ac-uf1` / `#ac-uf2` (userflags 1 / 2); `*` at 799/800 (the target gets `F_INVIS`); the channel manager offline
+  (`#ac-off`: the notes become `notices` rows) and the notes' trim at `max_notes` (`notes-trim`).
+- **REMUSER**: usage, insufficient, an unknown target (answered before the access check for a plain user), self removal (level 399,
+  400, the owner, `*`), equal and higher targets, no access, `*` at 799/800.
+- **MODINFO**: usage forms, ACCESS (every refusal, the flag changes the new level makes, the stale suspend reason), AUTOMODE
+  OP/VOICE/NONE, INVITE ON/OFF, `*` (the ego and potato lines), TOTP OFF by an admin of 799/800.
+- **SUSPEND / UNSUSPEND**: every duration form (default 3 h, `30m`, `90`, `45s`, `1D`, `372d`, `373d`, `0`, `1y`, a huge number),
+  suspend levels and reasons (none, 1 character, level 0, -5, 25, 400), already suspended, the cancel form, equal and higher targets,
+  `*` at 599/600, UNSUSPEND's reasons (1, 300, 301 characters), a suspension set at a higher level, equal access, and the global
+  forms by admins of 749/750/800, a level 1 admin and a plain user (U4a-U4i).
+- **ADDCOMMENT**: usage, not logged in, admin 599/600, a blank comment, quotes and `%`.
+- **STRICTOP** (`strict-susp`, `strict-global`): `#ac-strict` (STRICTOP and AUTOJOIN, both services burst it); an observer
+  without an account and the users join it, and the observer's JOIN and MODE lines are compared after each step (the deop of
+  SUSPEND, REMUSER and the global SUSPEND). X's cache keeps its own half's writes while X2 runs, so a scenario that changes the
+  channel's rows ends by undoing them (`!snap` reads the rows before the undoing).
+
+What is compared, per scenario: the replies of every client for each step (the sender's, the target's when it is online, the
+manager's notes: `ac_o500` is logged in), the channel events, the relay lines (B2 / R28 as stage 3), the mesh account of the
+clients after the steps marked so (J10: the gateway carries no account flags from X), and the rows each copy holds afterwards:
+`levels` of the scenario's channels (access, flags, `suspend_*`, `added_by`, `last_modif_by`; times near now `<now>`, an expiry
+`<now+N s>`), `users` (flags, `last_updated_by`), `userlog`, `notices` and `adminlog`. The suspension forms' durations
+(`prettyDuration`) are rounded to the minute. Expected differences are tagged in `RULES` (R7: X's `F_LOGGEDIN` bit in `users.flags`;
+U7: X's notice trim deleting other users' notices; S6: an `adminlog` row of over 255 bytes lost in X).
+
+The seed's phase 6 block (`seedgen.AC_*`): senders `ac_o500` (the manager), `ac_e450` .. `ac_e99` (level 1 admins on `*`, exempt from
+the flood checks) and `ac_p400` .. `ac_p99` (plain users: 31 s wait after the LOGIN, at most 6 commands each); targets `ac_t<level><a-d>`
+and `ac_sus01-15` (suspended levels) on `#ac-rem`, `#ac-mod`, `#ac-uf1`, `#ac-uf2`, `#ac-susp`, `#ac-uns`, `#ac-strict`, `#ac-chsusp`;
+`ac_n01-24` (registered, no access); admin senders `ac_a1` .. `ac_a800` and targets (`ac_x*`, `ac_g*`, `ac_gs*`, `ac_tp*`).

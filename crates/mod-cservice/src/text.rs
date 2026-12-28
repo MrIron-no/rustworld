@@ -1,7 +1,8 @@
 //! GNUWorld's text helpers that the read commands use: `prettyDuration` (libgnuworld/misc.cc 521-537), C's `ctime`
 //! (in UTC, specs/cservice-deviations.md S10(b)), GNUWorld's `match` (libgnuworld/match.cc 32-75, 96-205) and
 //! `Channel::getModeString` (src/Channel.cc 467-526), and the mask checks of MODE and KICK (`IsNumeric`,
-//! `validUserMask`, `validCIDRLength`: libgnuworld/misc.cc 185-192, 300-333).
+//! `validUserMask`, `validCIDRLength`: libgnuworld/misc.cc 185-192, 300-333), and SUSPEND's `IsTimeSpec` and
+//! `extractTime` (198-249).
 
 use rustworld_mesh::ChannelModes;
 
@@ -184,6 +185,54 @@ pub fn match_client(mask: &str, nick: &str, ident: &str, hosts: &[&str]) -> bool
 /// `IsNumeric(s)` (libgnuworld/misc.cc 185-192): every character an ASCII digit (so the empty string is numeric).
 pub fn is_numeric(s: &str) -> bool {
     s.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// `IsTimeSpec(s)` (libgnuworld/misc.cc 198-219): the first character a digit, then only digits and at most one of
+/// `s`, `m`, `h` and `d` (any case). The empty string is a time spec (GNUWorld's loop never runs).
+pub fn is_time_spec(s: &str) -> bool {
+    let mut units = 0;
+    for (i, c) in s.bytes().enumerate() {
+        let c = c.to_ascii_lowercase();
+        if i == 0 && !c.is_ascii_digit() {
+            return false;
+        }
+        if !c.is_ascii_digit() && !matches!(c, b's' | b'm' | b'h' | b'd') {
+            return false;
+        }
+        if !c.is_ascii_digit() {
+            units += 1;
+        }
+        if units > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// `extractTime(length, defaultUnits)` (libgnuworld/misc.cc 225-249) in seconds: a last character `d`, `h`, `m` or `s`
+/// (any case) is the unit and is dropped, else the unit is `default_units` (0 meaning 1); the rest is read with C's
+/// `atoi` (an `int`: glibc's `strtol` narrowed) and multiplied as GNUWorld's `unsigned int`, so the result is never
+/// negative. Only the last character is read as a unit: `1h30` is `atoi("1h30")` = 1 in the default unit. An empty
+/// `length` is 0 (GNUWorld's `substr` would throw; IsTimeSpec keeps it from SUSPEND).
+pub fn extract_time(length: &str, default_units: u32) -> i64 {
+    let mut units = if default_units == 0 { 1 } else { default_units };
+    let mut rest = length;
+    if let Some(last) = length.bytes().last() {
+        let unit = match last.to_ascii_lowercase() {
+            b'd' => Some(24 * 3600),
+            b'h' => Some(3600),
+            b'm' => Some(60),
+            b's' => Some(1),
+            _ => None,
+        };
+        if let Some(u) = unit {
+            units = u;
+            rest = &length[..length.len() - 1];
+        }
+    }
+    // C's `(int) strtol(...)`: the low 32 bits, then `int * unsigned int` in `unsigned int`.
+    let n = crate::store::texts::atoi(rest) as i32 as u32;
+    i64::from(n.wrapping_mul(units))
 }
 
 /// `validUserMask(mask)` (libgnuworld/misc.cc 300-321): `nick!user@host`, that is two pieces around `@` and two

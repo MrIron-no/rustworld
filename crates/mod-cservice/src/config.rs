@@ -52,7 +52,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("w_server", "W (The Return) is not ported"),
     ("w_nick", "W (The Return) is not ported"),
     ("loc_message", "login-on-connect is not ported"),
-    ("max_notes", "NOTE is not ported"),
     ("note_duration", "NOTE is not ported"),
     ("note_limit", "NOTE is not ported"),
     ("admin_logfile", "the file-based admin log is not ported"),
@@ -210,6 +209,8 @@ struct RawConfig {
     cache_interval: String,
     #[serde(default = "d_10")]
     max_fingerprints: u32,
+    #[serde(default = "d_7")]
+    max_notes: u32,
     #[serde(default = "d_30")]
     sasl_timeout: String,
 }
@@ -300,6 +301,9 @@ fn d_3() -> u32 {
 }
 fn d_5() -> u32 {
     5
+}
+fn d_7() -> u32 {
+    7
 }
 fn d_10() -> u32 {
     10
@@ -454,6 +458,10 @@ pub struct Config {
     pub max_fingerprints: u32,
     /// The SASL session timeout (`sasl_timeout`, 385).
     pub sasl_timeout: Duration,
+    /// The saved notices kept per user (`max_notes`, 109; `MAXnotes`, cservice_confvars.h 54): before a notice is
+    /// saved for a user not logged in, its oldest is deleted when it has this many (cservice.cc 6605-6612). 0 is read
+    /// as 7 (6976-6977).
+    pub max_notes: u32,
 }
 
 fn invalid(key: &str, what: impl std::fmt::Display) -> ModuleError {
@@ -621,6 +629,8 @@ impl Config {
             reviewer_id: raw.reviewer_id,
             log_to_admin_console: raw.log_to_admin_console,
             max_fingerprints: raw.max_fingerprints,
+            // cservice.cc 6976-6977.
+            max_notes: if raw.max_notes == 0 { 7 } else { raw.max_notes },
         })
     }
 
