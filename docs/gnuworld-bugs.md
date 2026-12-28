@@ -147,6 +147,7 @@ ledger row that records it, and update the counts at the end.
 | DS-17 | SC:689-697; dc:2510-2536 | SET `case_sensitive` does not recompile the TEXT_REPEAT exclusion pattern. | The pattern keeps its old case until REHASH or a SET of the pattern. | code reading | `P16` dronescan-parity-ledger | changed |
 | DS-18 | SC:669-670, 1236-1237, 1525-1526 | SET `name` with no value writes an empty name, and the tokenizer drops `""`. | No command can name that row again until the database is edited. | code reading | `P57` dronescan-parity-ledger | changed (refused) |
 | DS-19 | SC:2041-2048, 2168-2174 | CHAN ADD and SET take any word as the channel name. | A quoted name with a space or comma reaches the protocol layer on a joinasservice join. | code reading | `P58` dronescan-parity-ledger | changed (refused) |
+| DS-20 | dc:309, 1822 | `setCustomData` is called inside `assert()`, so a build with `NDEBUG` drops the call. | With asserts compiled out, no client gets its `clientData`, and every later lookup of it finds nothing. | code reading (2026-12-28, while compiling this log) | no ledger row | fixed (the port attaches the data unconditionally) |
 
 ## Core (libgnuworld, include, src)
 
@@ -161,6 +162,6 @@ ledger row that records it, and update the counts at the end.
 |---|---|
 | mod.cservice | 66 |
 | mod.ccontrol | 16 |
-| mod.dronescan | 19 |
+| mod.dronescan | 20 |
 | core | 2 |
-| **Total** | **103** |
+| **Total** | **104** |
