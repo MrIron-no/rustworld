@@ -680,3 +680,97 @@ commands::suspend::tests, `AC` = commands::addcomment::tests.
 
 Status tally (M1-M40; 40 rows): same 37 (M1-M3, M5, M6, M8, M10-M40), deviation 2 (M4, M9), fixed 1 (M7). M5, M6,
 M8, M17-M21, M23, M25, M27-M30, M33, M35-M37 and M40 also name a U row in their status. Untested: none.
+
+## Phase 7: SET (2026-12-29)
+
+Spec: specs/2026-12-29-mod-cservice-phase-7.md. Deviations V1-V13 are in the deviations file's phase 7 section. `SET`
+= SETCommand.cc. `ST` = commands::set::tests, `SU` = commands::set::user::tests, `SO` = commands::set::totp::tests,
+`SA` = commands::set::admin::tests, `SM` = commands::set::manager::tests, `WR` = writes::tests, `NT` =
+store::notify::tests.
+
+### Entry, writes, ids and config (task 1)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| S1 | cs:213-216 | SET registered: 6 points, its syntax | R dispatch.rs `COMMANDS` (`async_handler!(set::set)`) | dispatch::tests::each_kept_command_costs_gnuworlds_points | same |
+| S2 | SET 61-71 | Fewer than 3 words the usage, true; then `isAuthed(theClient, true)`: the notice, false | R commands/set.rs `set` | ST::usage_then_login | same |
+| S3 | SET 77-80, 158, 437-439 | Word 1 without `#` (`*` too) is a user option, `option` and `value` upper; a name no user option takes is `invalid_option` (158), true | R commands/set.rs `set`, `user_route` | ST::user_options_and_the_invalid_one | same |
+| S4 | SET 315-329, 349-435 | MAXLOGINS routed only with `allow_set_maxlogins`, TOTP only with `allow_irc_totp` and `enable_totp`; else `invalid_option` | R commands/set.rs `user_route` | ST::the_switches_route_maxlogins_and_totp | deviation (D14, V12; D15, V3) |
+| S5 | SET 442-454 | The registered channel by word 1 (marked used), else `chan_not_reg` (7) with word 1 as typed, false | R commands/set.rs `set` | ST::an_unregistered_channel | same |
+| S6 | SET 458-471 | `getEffectiveAccessLevel(…, false)`; `option` word 2 upper, `value` word 3 upper or empty, `reason` `assemble(4)` or empty | R commands/set.rs `channel_words`, `ChannelSet` | ST::the_channel_words | same |
+| S7 | SET 477-520 | LOCKED before the lock check; a LOCKED channel refuses an admin below 600 (the registered name), true; 600 passes | R commands/set.rs `set`; response 1038 | ST::the_locked_channel | same (the id: V11) |
+| S8 | SET 2029-2031 | Any other channel option (phase 9's, KEYWORDS, NONOTES, NOVOICE, WELCOME, anything) `mode_invalid` (117), true; on a LOCKED channel the lock refusal first | R commands/set.rs `set`, `mode_invalid` | ST::unknown_and_phase_9_options, ST::the_locked_channel | later (V2); gone for KEYWORDS (D6), NONOTES (D7), NOVOICE and WELCOME (D17) |
+| S9 | cs:862-880 | The return value decides an admin's adminlog row and the count | R dispatch.rs `run_command` | ST::the_return_value_decides_the_adminlog_row | same |
+| S10 | cs:866-868 | The row decided by the admin level after the command | `admin_log_anyway`: the row for the user bound before the command, whatever its level now | ST::admin_log_anyway_writes_the_row | deviation (V13g) |
+| S11 | cs:866-880, 883-904 | The adminlog `args` and the command log hold the line's words | SET TOTP CONFIRM's token is `***` in both (`dispatch::redacted_args`) | dispatch::tests::the_redacted_arguments | deviation (V13e) |
+| S12 | sqlUser.cc 150-175 | `sqlUser::commit`: the whole row, unchecked | R store/users.rs `update_flags`, `set_language`, `set_maxlogins`, `set_totp_key`; writes.rs: the columns alone, flags by bit operations (`F_LOGGEDIN` never), `last_updated` the database's, `last_updated_by` the sender's mask, the cache reloaded | WR::user_flags_are_bit_operations_and_cached, WR::user_columns_are_written_alone_and_cached | deviation (V1, R7) |
+| S13 | sqlChannel.cc 252-292 | `sqlChannel::commit`: every column, unchecked | R store/channels.rs `update_flags`, `set_column`; writes.rs | WR::channel_writes_are_alone_and_cached | deviation (V1, T36) |
+| S14 | every `commit` in SET | The in-memory change kept when the commit fails | A failed write (no row, a refused value) logged at ERROR; the cache keeps its row; the reply unchanged | WR::a_failed_write_leaves_the_cache, SM::a_failed_description_write | deviation (V1, U3) |
+| S15 | cs:2652, 2678 (the poll's `doAutoTopic`) | The poll reads every channel row changed since the last one, X's own commits included, and runs `doAutoTopic` on each: an AUTOTOPIC channel's SET sets its topic again at the next poll | `Origin::Own`: `on_changes` without `web_auto_topics`; the echo changes nothing | WR::an_own_write_sets_no_web_topic, SM::autotopic_sets_the_topic | deviation (V1, T4) |
+| S16 | responses.h; SET (the hard-coded texts) | The texts hard-coded in English | Responses 1030-1056 with GNUWorld's text the default; `docs/mod/cservice-responses.sql` | commands::responses::tests::the_ids_are_free_and_in_order, commands::responses::tests::the_sql_file_adds_the_english_rows, commands::responses::tests::the_set_texts_are_gnuworlds | deviation (V11, V3) |
+| S17 | (none: SET TOTP commented out) | `allow_irc_totp` (no `allow_set_totp` alias), `totp_qr_url` (one `%s`, no other `%`; `""` unset), the load's WARN | R config.rs | config::tests::allow_set_totp_is_an_unknown_key, config::tests::totp_qr_url_needs_one_percent_s, config::tests::the_irc_totp_switch_warns_without_enable_totp | new (D15, V3) |
+
+### User options, MAXLOGINS and TOTP (task 3)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| S18 | SET 82-161 | INVISIBLE, NOADDUSER, AUTOHIDE: ON/OFF the flag and 96/97, 174/175, 197/198 in the sender's language; another value the syntax line; true | R commands/set/user.rs `flag` | SU::invisible_noadduser_autohide, SU::the_replies_are_in_the_senders_language | same (the write: V1) |
+| S19 | SET 163-197; cs:1702-1712 | CERTONLY: ON accepted whatever the fingerprints (`hasFP` always 1); the account flag not pushed | No fingerprint: 225, nothing written; the flags pushed by the reload | SU::certonly | fixed (V5, V6) |
+| S20 | SET 223-265 | DISABLEAUTH: ON by an admin `F_NOADMIN`, 1030, the relay line; OFF with it set clears it, 1031, the relay line; else `invalid_option`; another value the syntax line; true | R commands/set/user.rs `disableauth` | SU::disableauth | same (V11; the adminlog row: V13g) |
+| S21 | SET 267-313 | The user NOPURGE: admin level 0 `invalid_option`; self ON/OFF, or the user of word 2 (`=nick`) with word 3; unknown 73 (true); no value 1032 (false); 1033/1034 with the target's name | R commands/set/user.rs `nopurge` | SU::nopurge | same (V13a, V11) |
+| S22 | SET 315-329 | MAXLOGINS: `atoi` as `unsigned int`; 0 or above 3 1035 (false); else `maxlogins` written, 1036 | R commands/set/user.rs `maxlogins` | SU::maxlogins_off, SU::maxlogins_on | deviation (V12) |
+| S23 | SET 331-347 | LANG: the language by code (case-sensitive), `language_id` written, 114 in the new language with its name; none 1037 | R commands/set/user.rs `lang` | SU::lang_and_nonotes | same (V11) |
+| S24 | SET 77-440 | NONOTES and any other name `invalid_option` | R commands/set/user.rs `run` | SU::lang_and_nonotes | gone (D7) |
+| S25 | SET 349-435 (commented out) | SET TOTP with a switch off: `invalid_option` | R commands/set.rs `user_route` | SO::either_switch_off_is_invalid | deviation (V3) |
+| S26 | SET 353-355 (commented out) | Only an admin, `F_OPER` or an IRC operator | Any logged-in user on its own account; a value other than ON and CONFIRM `invalid_option` | SO::on_writes_a_new_key, SO::either_switch_off_is_invalid | deviation (V13d) |
+| S27 | SET 356-399 (commented out) | ON: enabled already 1043; the key from `rand()`; written (a failure 1044); 1045, 1046, the QR line, 1048, 1049 | 20 random bytes, base32 and hex; the QR line only with `totp_qr_url`; a failed write or random source 1044; the key never logged | SO::on_writes_a_new_key, SO::on_without_qr_enabled_and_failed | fixed (V4); the rest deviation (V3) |
+| S28 | SET 400-432 (commented out) | CONFIRM: enabled 1043; 3 words 1050; no key 1051; the token at `time(NULL)`: a decode error 1052 (false), a wrong token 1053 (false); 4 words 1054; `-force` (any case) `F_TOTP_ENABLED` (1055; a failure 1044); another word 1056 | R commands/set/totp.rs `confirm`; the flags pushed by the reload | SO::confirm, SO::confirm_without_key_and_failed | deviation (V3, V13e; the push: V6) |
+| S29 | SET 405-406 (commented out) | The decode error's `elog` prints the token | The ERROR names the user only; the token `***` in the logs (S11) | SO::confirm_token_is_never_logged | deviation (V3, V13e) |
+| S30 | (liboath `oath_base32_encode`) | Base32 of the key | R auth/crypto.rs `base32_encode` (RFC 4648, upper case, padding only past a whole 5-byte group) | auth::crypto::tests::base32_encode_matches_rfc_4648, auth::crypto::tests::base32_round_trips | new (V4) |
+| S31 | cs:1702-1712 | `hasFP` | R cache/mod.rs `fingerprint_count` over the cached fingerprints | SU::certonly | fixed (V5) |
+
+### Admin channel flags (task 5)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| S32 | SET 477-505 | LOCKED (600): below it the usage (never the lock refusal); ON/OFF `F_LOCKED`, the status; another value the syntax line; true | R commands/set/admin.rs `locked` | SA::locked_then_the_lock | same (V13f) |
+| S33 | SET 522-669, 723-780, 856-883 | CAUTION 501, NOREG 750, SPECIAL 750, NEVERREG 750, NOPURGE 501, TEMPMAN 501, VACATION 501, MIA 800: below the level the usage; ON/OFF the flag, the status; another or no value the syntax line; true | R commands/set/admin.rs `run`, `flag` | SA::each_flag_at_its_level | same (V13f; the write: V1) |
+| S34 | SET 671-721 | SUSPEND (600): no reason 1039 before the value; the flag; `channellog` 19 "suspend reason: …" or 20 "unsuspend reason: …"; the relay line; on ON `deopAllOnChan`; the status; X stays | R commands/set/admin.rs `suspend` | SA::suspend_with_its_reason | same (V13b, V11) |
+| S35 | SET 786-854 | NOFORCE: admin 0 the usage (true); below 1000 `insuf_access` (false); the flag, the status; on ON each forced entry below 1000 told on its sessions and removed, erasing inside the loop and dereferencing the user unchecked; no `channellog` row | User-id order; a gone user's entry dropped silently | SA::noforce_removes_the_forced | fixed (V7); the gates: same (V13f) |
+| S36 | SET 1632-1659 | COMMENT (600, the usage below): `assemble(3)`; over 200 bytes 1040; written; 1041 or 1042 (a `%` sent as typed) | R commands/set/admin.rs `comment` | SA::comment | same (V11) |
+
+### Channel manager options (task 7)
+
+| # | GNUWorld | Behaviour | RustWorld | Test | Status |
+|---|---|---|---|---|---|
+| S37 | SET 885-1630 (the level checks) | Each option's effective level (450 or 500), `insuf_access` below, true (USERFLAGS false); a forced sender's level; a suspended channel's 0 | R commands/set.rs `level_gate`; commands/set/manager.rs | SM::each_option_at_its_level, SM::a_forced_sender_and_a_suspended_channel | same |
+| S38 | SET 885-910 | OPLOG (500): ON/OFF `F_OPLOG`, the status; another value the syntax line | R commands/set/manager.rs `flag` | SM::the_flags_on_and_off | same |
+| S39 | SET 912-939 | NOOP (500): ON the flag and `deopAllOnChan` (every op but `+k`, only with X in and opped) | R commands/set/manager.rs `flag` | SM::noop_deops_every_op | same (the deop after the write: V1) |
+| S40 | SET 970-997 | STRICTOP (500): ON the flag and `deopAllUnAuthedOnChan` | R commands/set/manager.rs `flag` | SM::strictop_deops_the_unauthenticated | same |
+| S41 | SET 1304-1330 | AUTOTOPIC (450): ON the flag and `doAutoTopic` (`description ( url )`, the description alone with no url) | R commands/set/manager.rs `flag` | SM::autotopic_sets_the_topic | same (one topic: V1) |
+| S42 | SET 1332-1371 | AUTOJOIN (500): ON the burst join with `+R` and the TS, counted always; OFF the status, then counted down and parted always | The count only when X was out; OFF parts and counts down only with X in | SM::autojoin_joins_and_parts | fixed (V8); a suspended channel joined: same (V13h) |
+| S43 | SET 1373-1429 | USERFLAGS (450, false below): no value the current setting; `NONE`/`OP`/`VOICE` or a number (`IsNumeric`, `atoi` as `int`), another word 3; outside 0-2 100 (false); written; 101 | R commands/set/manager.rs `userflags` | SM::userflags_by_name_or_number | same |
+| S44 | SET 1459-1496 | DESCRIPTION/DESC (450): over 380 bytes 106 with 380; written (unchecked, `VARCHAR(300)`); 107 or 108; with AUTOTOPIC `doAutoTopic` | Then over 300 characters 106 with 300 | SM::description_and_its_lengths, SM::a_failed_description_write | fixed (V9) |
+| S45 | SET 1498-1535 | URL (450): over 128 bytes 109 with 128; written; 110 or 111; with AUTOTOPIC `doAutoTopic` | R commands/set/manager.rs `url` | SM::url_and_its_length | same |
+| S46 | SET 1602-1630 | MODE (450): not on the network 116 with word 1 (false); `getModeString`, FLOATLIM's `l` stripped; written into `VARCHAR(26)` unchecked; the status with the modes | `text::mode_string`, `channel::strip_modes`; the column widened (S48) | SM::mode_stores_the_channels_modes | deviation (V10); the rest same (V13c) |
+| S47 | SET 998-1303, 1431-1457, 1661-2027 | Phase 9's options; KEYWORDS, NOVOICE, WELCOME | `mode_invalid`, for a manager too | SM::phase_9_options_are_unknown | later (V2); gone (D6, D17) |
+| S48 | doc/cservice.sql 159 | `channel_mode VARCHAR(26)` | Widened to `VARCHAR(52)` at load after the trigger install, in its own transaction (INFO; WARN on a refusal or a lock timeout, the triggers kept); never narrowed; the install script's `DO`-block guard; the uninstall leaves it wide | NT::the_widening_widens_channel_mode, NT::without_ownership_the_triggers_install_and_the_widening_is_refused, NT::a_competing_lock_makes_the_widening_give_up, NT::the_scripts_agree_with_the_install | deviation (V10) |
+| S49 | (none) | The load's schema check | `channel_mode` of any width passes | store::tests::the_schema_check_passes_on_gnuworlds_schema_and_names_what_is_missing (at 26), SM::mode_stores_the_channels_modes (at 52) | new (V10) |
+
+### Notes
+
+- The spec's test "a 2-byte UTF-8 text of 200 characters accepted" (task 7) could not pass: 200 two-byte characters
+  are 400 bytes, over the 380-byte check. It was tested at 190 characters (380 bytes, accepted) and 191 (382 bytes,
+  refused with 380): SM::description_and_its_lengths.
+- The spec's note that an admin's `SET TOTP CONFIRM <token> -force` gets an adminlog row holding the token is
+  superseded: the token is `***` there and in the command log (S11, V13e).
+- GNUWorld's `level::set::lang` (500), `alwaysop`, `oponly`, `novoice`, `keywords` and `welcome` are read by no ported
+  branch (LANG has no level).
+- **Differential stage (task 11)**: tags the tester will need: V2 (phase 9's options), D6 (KEYWORDS), V5 (CERTONLY ON
+  without a fingerprint), V8 (AUTOJOIN's count), V9 (a 301-380 character description), V10 (a mode string over 26
+  characters), V13g (an admin's DISABLEAUTH ON adminlog row, X2's copy only), J10 (account flags), B2 and R7 as before.
+
+Status tally (S1-S49; 49 rows): same 22 (S1-S3, S5-S7, S9, S18, S20, S21, S23, S32-S34, S36-S41, S43, S45), deviation
+15 (S4, S10-S16, S22, S25, S26, S28, S29, S46, S48), fixed 6 (S19, S27, S31, S35, S42, S44; S27 counted by its key,
+its texts a deviation), new 3 (S17, S30, S49), later 2 (S8, S47; both also gone for the options not ported), gone 1
+(S24). S7, S18, S20, S21, S23, S32-S34, S36, S39, S41 and S42 also name a V row in their status. Untested: none.

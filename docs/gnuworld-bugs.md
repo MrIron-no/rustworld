@@ -11,8 +11,9 @@ Each entry points at the row that records it in a parity ledger or deviations fi
 holds the full detail and the decision. This file only collects the bugs in one place.
 
 GNUWorld source: `/Users/erik/Code/gnuworld`. Paths in **Where** are relative to the module's directory
-(`mod.cservice/`, `mod.ccontrol/`, `mod.dronescan/`). In the core section they are relative to the tree's
-root. Line numbers were checked against that tree when the entry was written.
+(`mod.cservice/`, `mod.ccontrol/`, `mod.dronescan/`). In the core section, and for the `doc/` and `src/` files a
+module's entry names, they are relative to the tree's root. Line numbers were checked against that tree when the
+entry was written. The line numbers refer to GNUWorld branch `feat/core-overhaul` (`ad5b36fc`).
 
 Columns:
 

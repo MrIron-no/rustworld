@@ -34,9 +34,12 @@ auto-topic, ops and voices users when they join and when they log in, invites at
 been idle for `part_idle_chan`; and the commands OP, DEOP, VOICE, DEVOICE, INVITE, TOPIC, MODE, KICK, CLEARMODE, JOIN
 and PART.
 
-**Phase 6** (this state): the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND and ADDCOMMENT
+**Phase 6**: the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND and ADDCOMMENT
 ([Access-list commands](#access-list-commands)), with the notes they leave the user and the channel's managers
 ([Notes to users](#notes-to-users)).
+
+**Phase 7** (this state): SET ([SET](#set)): the user options, MAXLOGINS and TOTP behind their switches, the admin
+channel flags and the channel manager options; the flood, take and limit options come with phase 9.
 
 ## Setup
 
@@ -103,7 +106,7 @@ VARCHAR(52)`, whose down migration leaves the column as it is (for the reason ab
 |---|---|---|---|
 | `nick`, `ident`, `host`, `realname` | `nickname`, `username`, `hostname`, `userdescription` | `X`, `cservice`, `undernet.org`, `For help type: /msg X help` | The pseudo-user |
 | `umodes` | `mode` | `+idk` | Its user modes: empty, or `+` followed by letters from `i k d w g I o` |
-| `log_commands` | `log_commands` | true | Log each command run: `<COMMAND> <arguments> by nick!ident@host (user <account>, ID <id>)` under `module::<instance>::commands`, the account part for a client with a network account, the arguments left out for LOGIN, NEWPASS and SUSPENDME, so no password is logged (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
+| `log_commands` | `log_commands` | true | Log each command run: `<COMMAND> <arguments> by nick!ident@host (user <account>, ID <id>)` under `module::<instance>::commands`, the account part for a client with a network account, the arguments left out for LOGIN, NEWPASS and SUSPENDME, so no password is logged, and SET TOTP CONFIRM's token shown as `***` (GNUWorld's example sets `yes`; its "Default: no" comment is stale) |
 | `relay_channel` | `relay_channel` | `#coder-com` | Flood warnings, as server notices `[X] …`, when the `variables` row `FLOOD_MESSAGES` is 1; the web notices |
 | `priv_relay_channel`, `debug_channel` | the same | `#coder-com` | The privileged and debug relay channels (later phases) |
 | `coder_channel` | `coder_channel` | `#coder-com` | Its access levels give the coder access (phase 4) |
@@ -119,7 +122,7 @@ VARCHAR(52)`, whose down migration leaves the column as it is (for the reason ab
 | `topic_duration` | `topic_duration` | `1800` | Shortest time between auto-topics X sets when users join ([The auto-topic](#the-auto-topic)) |
 | `pending_duration`, `pending_notif_duration` | the same | `180`, `1800` | Pending channel commits and notifications (phase 12) |
 | `limit_check` | `limit_check` | `30` | How often floating limits are checked (phase 9) |
-| `limitjoin_max_lowest`, `limitjoin_max_highest`, `limitjoin_secs_lowest`, `limitjoin_secs_highest`, `limitjoin_allowedmodes`, `limitjoin_period_highest` | the same | 2, 10, 1, 60, `DbcCikmMPrs`, 600 | SET JOINMAX, JOINMODE and JOINPERIOD ranges (phase 7) |
+| `limitjoin_max_lowest`, `limitjoin_max_highest`, `limitjoin_secs_lowest`, `limitjoin_secs_highest`, `limitjoin_allowedmodes`, `limitjoin_period_highest` | the same | 2, 10, 1, 60, `DbcCikmMPrs`, 600 | SET JOINMAX, JOINMODE and JOINPERIOD ranges (phase 9) |
 | `login_delay` | `login_delay` | `360` | Logins refused this long after start (phase 3) |
 | `part_idle_chan` | `part_idle_chan` | `172800` | X leaves a channel unused this long ([Idle channels](#idle-channels)) |
 | `enable_totp` | `enable_totp` | false | TOTP logins ([Switches](#switches)) |
@@ -143,7 +146,7 @@ GNUWorld's build switches that the port keeps are keys, off by default as in GNU
 commented out; it also needs `enable_totp`, and with `allow_irc_totp` on and `enable_totp` off the load logs one
 warning that SET TOTP is not available). With its switch off, `SET MAXLOGINS` or `SET TOTP` is answered "Invalid
 option.", as GNUWorld's build answers it. `enable_totp` and `allow_hello` work from phase 3 ([Logins](#logins)); SET
-lands in phase 7.
+MAXLOGINS and SET TOTP from phase 7 ([SET](#set)).
 
 ### Keys not taken
 
@@ -182,6 +185,7 @@ the text.
 | `SUSPEND <#channel> <user> [duration] [level] [reason]`, `SUSPEND <user> <reason>` | Access 100 (600 on `*`): suspends the user's level (duration `<n>[s\|m\|h\|d]`, minutes by default, three hours without one, at most 372 days); an admin of 750 suspends a user account globally |
 | `UNSUSPEND <#channel> <user> [reason]`, `UNSUSPEND <user> [reason]` | Access 100 (800 on `*`): cancels a level's suspension; an admin of 750 cancels a global suspension |
 | `ADDCOMMENT <user> [comment]` | Admin 600: a comment on the user (a `userlog` row); without a comment, a blank one |
+| `SET <option> <value>`, `SET <#channel> <option> [value]` | An option of the sender's account, or of a registered channel ([SET](#set)) |
 | `SHOWIGNORE` | The ignored masks with the minutes left (as GNUWorld counts them), or `Ignore list is empty` |
 | `LOGIN <user> <password> [token]` | The login ([Logins](#logins)); the user by name only (`=nick` is an unknown user) |
 | `NEWPASS <new passphrase>` | Sets the password (6 to 50 bytes, not the user name or the nick) and its SCRAM record: `Password successfully changed.` No check of the old password, as GNUWorld; the account's other sessions are told who changed it |
@@ -258,7 +262,9 @@ forced levels are kept in memory only: a reload of the module (until phase 13) d
 Every command that succeeds, sent by a client logged in to a user with an admin level above 0, writes an `adminlog`
 row: the user, the command, its arguments joined by single spaces, the database's time and the client's real
 `nick!ident@host`. LOGIN, NEWPASS and SUSPENDME are never written. The arguments and the mask are cut to 255 bytes
-(the columns' width; GNUWorld's row would be lost). It does not depend on `log_commands`.
+(the columns' width; GNUWorld's row would be lost). It does not depend on `log_commands`. Two changes from GNUWorld
+(phase 7): SET TOTP CONFIRM's token is written as `***`, and an admin's SET DISABLEAUTH ON gets its row although it
+has just made the admin level 0 (GNUWorld, deciding the row after the command, never logs it; V13g).
 
 ## Channel presence
 
@@ -532,6 +538,115 @@ adds their English rows (optional; a row already there is kept): `psql -v ON_ERR
 | 1029 | `TOTP Authentication is not enabled` | MODINFO TOTP OFF with `enable_totp` off |
 
 The flood points are GNUWorld's: ADDUSER 8, REMUSER 4, MODINFO 6, SUSPEND and UNSUSPEND 5, ADDCOMMENT 10.
+
+## SET
+
+`SET <option> <value>` changes an option of the sender's own account (word 1 without `#`; `SET * …` is a user option
+too, an invalid one); `SET <#channel> <option> [value]` an option of a registered channel. As GNUWorld, in this order:
+fewer than three words is the usage; the sender must be logged in; an unregistered channel is `Sorry, <channel> isn't
+registered with me.` (failing the command). For a channel, LOCKED is looked at first, so an admin can always turn it
+off; then a LOCKED channel refuses every option to an admin below 600, `The channel settings for <channel> have been
+locked by a cservice administrator and cannot be changed.` Any option SET does not take is `Invalid option.` for an
+account and `ERROR: Invalid channel setting.` for a channel. Every reply is in the sender's language (LANG's in the new
+language, NOFORCE's notices in each forced user's), and the flood points are GNUWorld's 6.
+
+Each write goes to the database first and changes only the columns of the option (a flag by a bit operation, so a
+change the web made meanwhile is kept; never the logged-in flag; `last_updated` the database's time, and for an
+account `last_updated_by` the sender's `nick!ident@host`); the cache takes the row as written, so the next command sees
+it at once, and the account flags of a changed user are pushed to its sessions. X's own write echoed back by NOTIFY
+changes nothing, so a SET on an AUTOTOPIC channel sets one topic (GNUWorld sets it again at its next poll). A write
+that fails is logged at ERROR and leaves the cache as it was; the reply is GNUWorld's all the same, showing the value
+asked for, and an effect that reads the cached row reads the old one (a failed DESCRIPTION on an AUTOTOPIC channel
+sets the topic from the old description; GNUWorld uses the new one) (V1).
+
+**Account options** (`SET <option> <value>`; ON or OFF unless stated; any other value is `value of <OPTION> must be ON
+or OFF`):
+
+| Option | Who | What |
+|---|---|---|
+| INVISIBLE, NOADDUSER, AUTOHIDE | Anyone logged in | The flag (INVIS: INFO shows the account to others in one line; NOADDUSER: ADDUSER refuses it; AUTOHIDE: `+x` at the next login) |
+| CERTONLY | Anyone | Password logins refused. ON needs a fingerprint on the account (`You currently don't have any fingerprints added to your account. …`; GNUWorld's count is always one, so it never refuses: V5); the account flags are pushed at once (V6) |
+| DISABLEAUTH | An admin (ON); anyone with it set (OFF) | ON drops the sender's admin access (`You have lost the force :(`), OFF restores it (`Welcome back, brave Jedi.`); `relay_channel` is told `<nick> (<user>) set DISABLEAUTH on!` (or off). ON by a non-admin, and OFF when it is not set, are `Invalid option.` An admin's ON gets its adminlog row (V13g) |
+| NOPURGE | An admin (any admin level) | `SET NOPURGE ON\|OFF` for the sender, `SET NOPURGE <user> ON\|OFF` (`=nick` too) for any account, with no comparison of levels: `NOPURGE setting for <user> is now ON`. A user and no value is `SYNTAX: SET NOPURGE user ON\|OFF` (failing); a non-admin gets `Invalid option.` |
+| LANG | Anyone | `SET LANG <code>`: the language whose code (as stored, upper case: `fr` finds `FR`) is given, answered `Language is set to <name>.` in the new language; else `ERROR: Invalid language selection.` |
+| MAXLOGINS | Anyone, with `allow_set_maxlogins` | `SET MAXLOGINS <1-3>`: `Max Logins now set to <n>`; else `Max Logins cannot be greater than 3 or less than 1` (failing). Without the switch `Invalid option.` (V12) |
+| TOTP | Anyone, with `allow_irc_totp` and `enable_totp` | `SET TOTP ON` makes a new key (20 bytes of the system's random source) and shows it once, in base32 and in hex, the QR line (`totp_qr_url` with the key in place of its `%s`) when that is set, the warning to keep it secret and how to confirm; `SET TOTP CONFIRM <token>` checks a token from the device and shows the warning that logins will need one; `SET TOTP CONFIRM <token> -force` turns TOTP on (the account flags pushed). TOTP already on, no key yet, a wrong token or a key that does not decode are told; a wrong token or a bad key fail the command. The key is never logged, and the token is `***` in the command log and the adminlog. Without both switches `Invalid option.` (V3, V4, V13d, V13e) |
+
+NONOTES (NOTE is not ported) and any other option are `Invalid option.`
+
+**Admin channel flags** (`SET <#channel> <option> ON|OFF`, by the admin level, the access on `*`): an admin below the
+option's level gets the usage line (GNUWorld's "no need to tell users about admin commands"); then ON or OFF (any
+other value, or none, is the ON/OFF line), the flag, and `<OPTION> for <channel> is ON` (or OFF).
+
+| Option | Admin level | Notes |
+|---|---|---|
+| LOCKED | 600 | Below 600 the usage line (never the lock refusal) |
+| CAUTION, NOPURGE, TEMPMAN, VACATION | 501 | NOPURGE here is the channel's (a `#` word) |
+| NOREG, SPECIAL, NEVERREG | 750 | |
+| MIA | 800 | |
+| SUSPEND | 600 | `SET <#channel> SUSPEND ON\|OFF <reason>`: the reason is needed both ways (`No reason given!  You must specify a reason after ON/OFF`) and kept only in the `channellog` row (event 19 `suspend reason: <reason>`, 20 `unsuspend reason: <reason>`); `relay_channel` is told `<nick> (<user>) has suspended <channel>` (or unsuspended); ON deops every op (when X is in the channel and opped). X stays in the channel to enforce it (V13b) |
+| NOFORCE | 1000 | Admin level 0 gets the usage line, 1-999 `Sorry, you have insufficient access to perform that command.` (failing). ON removes every forced access below 1000 on the channel, in user-id order, each user told on its sessions, in its language, `NOFORCE for <channel> is ON` and `Removed your temporary access of <level> from channel <channel>`; the entry of a user that no longer exists is dropped silently (GNUWorld crashes: V7). No `channellog` row |
+| COMMENT | 600 | `SET <#channel> COMMENT [text]`: at most 200 bytes (`The COMMENT can be a maximum of 200 chars!`); `COMMENT for <channel> is: <text>`, or `… is cleared.` with none |
+
+**Channel manager options** (`SET <#channel> <option> …`, by the sender's effective access on the channel, a forced
+level included; a suspended channel gives 0): below the option's level `You do not have enough access!`.
+
+| Option | Access | What |
+|---|---|---|
+| OPLOG | 500 | ON/OFF: the channel's operators are told of each OP, DEOP, VOICE, DEVOICE, MODE and CLEARMODE ([Channel commands](#channel-commands)) |
+| NOOP | 500 | ON/OFF; ON deops every op (but `+k` services), when X is in the channel and opped |
+| STRICTOP | 500 | ON/OFF; ON deops every op not logged in with access 100 or more |
+| AUTOTOPIC | 450 | ON/OFF; ON sets the topic `<description> ( <url> )` (the description alone without a URL) |
+| AUTOJOIN | 500 | ON/OFF; ON makes X join (opped, with `+R` and the channel's TS), OFF makes it part after the reply. The join count of `STATUS *` goes up only when X was not in the channel, and OFF parts and counts down only when X is in it (GNUWorld counts and parts regardless: V8). A forced admin on a suspended channel can make X join it, as JOIN (V13h) |
+| USERFLAGS | 450 | `NONE`, `OP`, `VOICE` or 0-2: the automode ADDUSER gives a new level; without a value the current one is shown. Anything else is `Invalid USERFLAGS setting. Correct values are NONE, OP or VOICE.`; this and too low an access fail the command |
+| DESCRIPTION, DESC | 450 | `… DESC [text]`: at most 380 bytes and 300 characters (`The DESCRIPTION can be a maximum of 380 chars!`, then `… 300 chars!`; GNUWorld takes 380 bytes, which the database's 300-character column cannot hold: V9); `DESCRIPTION for <channel> is: <text>` or `… is cleared.`; with AUTOTOPIC the topic follows |
+| URL | 450 | `… URL [url]`: at most 128 bytes; `URL for <channel> is: <url>` or `… is cleared.`; with AUTOTOPIC the topic follows |
+| MODE | 450 | No argument: the channel's current modes on the network, its key and limit included (a FLOATLIM channel's limit left out), are stored as the modes X sets when it reops itself, and shown `MODE for <channel> is <modes>`; a channel not on the network is `Can't locate channel <channel> on the network!` (failing). Up to 52 characters, which needs the widened `channel_mode` ([Database](#database), V10) |
+
+**Not yet, or not ported.** The flood, take and limit options (FLOODPRO, FLOODPROGLINE, MSGFLOOD / MESSAGEFLOOD /
+PRIVMSGFLOOD, NOTICEFLOOD, CTCPFLOOD, FLOODPERIOD / FLOODPRD, REPEATFLOOD / REPFLOOD, MASSDEOPPRO, NOTAKE, TAKEREVENGE,
+JOINLIM, JOINMAX, JOINMODE, JOINPERIOD, FLOATLIM, FLOATMARGIN, FLOATPERIOD, FLOATGRACE, FLOATMAX) come with their
+enforcement in phase 9; until then they are `ERROR: Invalid channel setting.` (V2). KEYWORDS (D6), NOVOICE and WELCOME
+(D17) are not ported and get the same answer; NONOTES (D7) is `Invalid option.`
+
+### Response ids of RustWorld's own
+
+The texts SET hard-codes in English, and those of GNUWorld's commented-out SET TOTP, are looked up in the sender's
+language under RustWorld's ids 1030-1056 (V11, V3; free as 1001-1029 are, [Access-list
+commands](#access-list-commands)), GNUWorld's English the default, so English output is GNUWorld's but for the TOTP
+texts' typos, corrected ("representitive", "represetitive" and "youre"; 1052 also gains an "a": GNUWorld's reads
+"please contact CService represetitive"). [`docs/mod/cservice-responses.sql`](cservice-responses.sql) adds their
+English rows with the others. The relay-channel lines stay English.
+
+| Id | Default text | Where |
+|---|---|---|
+| 1030 | `You have lost the force :(` | SET DISABLEAUTH ON |
+| 1031 | `Welcome back, brave Jedi.` | SET DISABLEAUTH OFF |
+| 1032 | `SYNTAX: SET NOPURGE user ON\|OFF` | SET NOPURGE with a user and no value |
+| 1033 | `NOPURGE setting for %s is now ON` | SET NOPURGE ON |
+| 1034 | `NOPURGE setting for %s is now OFF` | SET NOPURGE OFF |
+| 1035 | `Max Logins cannot be greater than 3 or less than 1` | SET MAXLOGINS out of range |
+| 1036 | `Max Logins now set to %i` | SET MAXLOGINS done |
+| 1037 | `ERROR: Invalid language selection.` | SET LANG of an unknown code |
+| 1038 | `The channel settings for %s have been locked by a cservice administrator and cannot be changed.` | A SET on a LOCKED channel by an admin below 600 |
+| 1039 | `No reason given!  You must specify a reason after ON/OFF` | SET SUSPEND without a reason |
+| 1040 | `The COMMENT can be a maximum of 200 chars!` | SET COMMENT over 200 bytes |
+| 1041 | `COMMENT for %s is cleared.` | SET COMMENT with no text |
+| 1042 | `COMMENT for %s is: %s` | SET COMMENT with a text |
+| 1043 | `TOTP is already enabled for your account` | SET TOTP ON or CONFIRM with TOTP on |
+| 1044 | `Failed to enable TOTP authentication, please contact a cservice representative` | SET TOTP ON or CONFIRM -force whose write failed |
+| 1045 | `TOTP key set.  Your base 32 encoded secret key is: %s` | SET TOTP ON |
+| 1046 | `Your key in hex string: %s` | SET TOTP ON |
+| 1047 | `For QR representation of your key, visit : %s` | SET TOTP ON with `totp_qr_url` |
+| 1048 | `Please note, this key will never be presented to you again.  NEVER GIVE YOUR KEY TO ANYONE!` | SET TOTP ON |
+| 1049 | `To confirm TOTP activation please configure your device with the above key and type /msg %s set TOTP confirm <token>` | SET TOTP ON |
+| 1050 | `Usage: /msg %s set totp CONFIRM <token>` | SET TOTP CONFIRM without a token |
+| 1051 | `Before confirming TOTP it must be enabled using /msg %s set TOTP on` | SET TOTP CONFIRM without a key |
+| 1052 | `TOTP key validation failed due to an error, please contact a CService representative` | SET TOTP CONFIRM whose stored key does not decode |
+| 1053 | `TOTP validation failed, invalid key, please make sure your device is configured properly with the correct key` | SET TOTP CONFIRM with a wrong token |
+| 1054 | `WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to login you will require a device to generate the OTP token which has the stored secret key.  If you are sure, type: /msg %s set totp CONFIRM <token> -force` | SET TOTP CONFIRM with a right token |
+| 1055 | `TOTP Authentication is ENABLED` | SET TOTP CONFIRM -force |
+| 1056 | `Invalid option %s` | SET TOTP CONFIRM with another word than `-force` |
 
 ## Notes to users
 
@@ -837,6 +952,18 @@ it must log in, stores its reason, and answers a target without a level with `do
 duration of 0; MODINFO INVITE and AUTOMODE count and are logged (AUTOMODE sets the last change); TOTP OFF is refused
 with `enable_totp` off; the hard-coded English texts are responses 1007-1029. Kept as GNUWorld (U4f, U4g): INVIS for a
 user added to `*`; anyone removing themselves.
+
+Phase 7's are in the deviations file's phase 7 section (V1-V13): SET writes only the columns it changes and the cache
+follows the database, one auto-topic per SET (V1); the flood, take and limit options answered as unknown until phase 9
+(V2); a `channels.channel_mode` widened to `VARCHAR(52)`, the one change to GNUWorld's schema (V10). Bugs fixed:
+CERTONLY ON needs a fingerprint (V5), CERTONLY and TOTP push the account flags (V6), NOFORCE ON's removal without
+GNUWorld's crash (V7), AUTOJOIN's join count (V8), DESCRIPTION held to the column's 300 characters (V9). The user's
+decisions of 2026-12-29: SET TOTP ported behind `allow_irc_totp` and `enable_totp` with a random key, its texts
+corrected and open to every logged-in user (V3, V4, V13d), its token `***` in the logs; SET MAXLOGINS behind
+`allow_set_maxlogins` (V12); SET's hard-coded English texts are responses 1030-1056 (V11); an admin's DISABLEAUTH ON
+gets its adminlog row (V13g). Kept as GNUWorld (V13a-c, e, f, h): the user NOPURGE open to any admin; SUSPEND's reason
+both ways and only in the `channellog`; MODE storing the current modes; TOTP CONFIRM's two tokens and its false
+returns; the usage line for a too-low admin; AUTOJOIN joining a suspended channel.
 
 **Mode changes (T23, T40; the user's decisions of 2026-12-25 and 2026-12-26)** are parsed and filtered as GNUWorld's
 `xServer::Mode` parses and filters them, except that `Z` is accepted; see [Mode changes](#mode-changes).

@@ -49,7 +49,8 @@ fixing the sync gaps.
 ### Decisions agreed with the user (2026-12-23)
 
 1. **Schema**: GNUWorld's existing cservice schema, unchanged. RustWorld never creates or alters GNUWorld's tables or
-   columns. Its own additions are new objects in a schema `rustworld_cservice` (the notify triggers and their
+   columns, except `channels.channel_mode`, widened to `VARCHAR(52)` (specs/cservice-deviations.md V10, the user's
+   decision of 2026-12-29). Its own additions are new objects in a schema `rustworld_cservice` (the notify triggers and their
    functions), with a migration that drops them again. At load the module checks that every table and column it uses
    exists and refuses to load naming the first missing one.
 2. **Cache everything** in memory (about 10,000 users): users, channels, levels, bans, fingerprints, `ip_restrict`,
@@ -71,7 +72,9 @@ fixing the sync gaps.
    cservice-api has no judge). Ported in full, with chanfix's `XQ OPLIST` exchange and `pending_chanfix_scores`
    (inert while `chanfix_servername` is unset).
 6. **Ported behind their own config switches, off by default as in GNUWorld's build**: TOTP (`enable_totp`), HELLO
-   (`ALLOW_HELLO`), SET MAXLOGINS (`USE_SETMAXLOGINS`), SET TOTP (the commented-out option, SETCommand.cc 349-434).
+   (`ALLOW_HELLO`), SET MAXLOGINS (`USE_SETMAXLOGINS`, key `allow_set_maxlogins`), SET TOTP (the commented-out option, SETCommand.cc
+   349-435, key `allow_irc_totp`, which also needs `enable_totp`; phase 1 named it `allow_set_totp`, renamed on the
+   user's decision of 2026-12-29, D15).
    **Ported unconditionally**: NEWPASS as the full command (the `USE_NEWPASS` body), VERIFY's coder-role answers
    (the commented-out block VERIFYCommand.cc 157-200).
 7. **Not ported**: W / The Return (`THERETURN_ENABLED`), SEARCH and SET KEYWORDS (both dropped), NOTE/NOTES with SET
@@ -190,7 +193,7 @@ ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND, ADDCOMMENT.
 
 ### Phase 7: SET
 SET's channel and user options (SETCommand.cc), split into sub-tasks by option group; MAXLOGINS and TOTP behind their
-switches; KEYWORDS, NONOTES, NOVOICE and WELCOME not ported.
+switches; the flood, take and limit options in phase 9; KEYWORDS, NONOTES, NOVOICE and WELCOME not ported.
 
 ### Phase 8: bans, G-lines and the whitelist
 BAN, UNBAN, BANLIST, LBANLIST; `banMatcher`; enforcement on join and on burst; `expireBans`, `expireSuspends`; G-lines
@@ -198,7 +201,11 @@ BAN, UNBAN, BANLIST, LBANLIST; `banMatcher`; enforcement on join and on burst; `
 
 ### Phase 9: flood protection and limits
 Channel flood protection (messages, notices, CTCPs, parts: cservice.cc 1068-1304), MASSDEOPPRO, NOTAKE, the floating
-limit (`updateLimits` 5171) and the join limit (5225-5400 with its lift timer).
+limit (`updateLimits` 5171) and the join limit (5225-5400 with its lift timer), with their SET options, moved from
+phase 7: FLOODPRO, FLOODPROGLINE, MSGFLOOD (MESSAGEFLOOD, PRIVMSGFLOOD), NOTICEFLOOD, CTCPFLOOD, FLOODPERIOD
+(FLOODPRD), REPEATFLOOD (REPFLOOD), MASSDEOPPRO, NOTAKE, TAKEREVENGE, JOINLIM, JOINMAX, JOINMODE, JOINPERIOD, FLOATLIM,
+FLOATMARGIN, FLOATPERIOD, FLOATGRACE, FLOATMAX (SETCommand.cc 998-1303, 1431-1457, 1661-2027; until then answered as
+an unknown option, V2).
 
 ### Phase 10: staff commands and logs
 REGISTER (`sqlRegisterChannel` 3398), PURGE, REMOVEALL, SCANHOST, SCANUNAME, SCANEMAIL, REMIGNORE, SAY, DO,
@@ -262,9 +269,9 @@ commit`, plain messages, no attribution trailer, never a link to a Claude sessio
     feature reads, with the example's values of `bin/cservice.example.conf` as defaults where GNUWorld has no in-code
     default, durations as strings; the pseudo-user (`nick` default `"X"`, `ident`, `host`, `realname`, `umodes`); the
     compile switches decided as config keys, off by default: `enable_totp`, `allow_hello`, `allow_set_maxlogins`,
-    `allow_set_totp`. Keys of features not ported (`w_server`, `w_nick`, `loc_message`, `max_notes`, `note_duration`,
-    `note_limit`, `admin_logfile`, `command_logfile`) are refused as unknown keys. Each key's doc comment cites its
-    GNUWorld key and line.
+    `allow_set_totp` (renamed `allow_irc_totp` in phase 7, D15). Keys of features not ported (`w_server`, `w_nick`,
+    `loc_message`, `max_notes`, `note_duration`, `note_limit`, `admin_logfile`, `command_logfile`) are refused as
+    unknown keys. Each key's doc comment cites its GNUWorld key and line.
   - The `[core.database]` pool is required: the module fails to load without it, naming the key.
 - **Files**:
   - creates: crates/mod-cservice/Cargo.toml
