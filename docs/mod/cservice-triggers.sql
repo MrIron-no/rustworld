@@ -1,10 +1,11 @@
--- mod.cservice: the notify triggers RustWorld's X listens to (docs/mod/cservice.md, "The notify triggers").
+-- mod.cservice: the notify triggers RustWorld's X listens to and the channels.channel_mode widening
+-- (docs/mod/cservice.md, "The notify triggers" and "Database").
 -- Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.
 -- Run as the owner of GNUWorld's tables (PostgreSQL 14 or later), with GNUWorld's schema on the search
 -- path; it installs over an older version too:
 --   psql -v ON_ERROR_STOP=1 -f cservice-triggers.sql <database>
 -- Then grant the module's database user USAGE on schema rustworld_cservice and SELECT on
--- rustworld_cservice.meta. Undo with cservice-uninstall.sql.
+-- rustworld_cservice.meta. Undo with cservice-uninstall.sql (which leaves channel_mode wide).
 BEGIN;
 CREATE SCHEMA IF NOT EXISTS rustworld_cservice;
 CREATE TABLE IF NOT EXISTS rustworld_cservice.meta (name text PRIMARY KEY, value integer NOT NULL);
@@ -70,4 +71,9 @@ CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON pendi
 CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT OR UPDATE OR DELETE ON supporters FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('channel_id', 'user_id');
 CREATE OR REPLACE TRIGGER rw_cs_notify AFTER INSERT ON webnotices FOR EACH ROW EXECUTE FUNCTION rustworld_cservice.notify('id');
 INSERT INTO rustworld_cservice.meta (name, value) VALUES ('triggers', 2) ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value;
+DO $widen$ BEGIN
+IF (SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'channels' AND column_name = 'channel_mode' AND table_schema = ANY (current_schemas(false)) ORDER BY array_position(current_schemas(false), table_schema::name) LIMIT 1) < 52 THEN
+ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(52);
+END IF;
+END $widen$;
 COMMIT;

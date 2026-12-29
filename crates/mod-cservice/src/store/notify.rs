@@ -26,6 +26,18 @@
 //! is `docs/mod/cservice-uninstall.sql` ([`uninstall_script`]). A database user without the privilege to install
 //! gets [`Install::NoPrivilege`], naming the missing privilege, and an install that waits too long for a lock (or
 //! deadlocks) gets [`Install::Locked`]: in both cases the module loads and syncs by its reconcile alone.
+//!
+//! # The `channel_mode` widening
+//!
+//! The same install widens GNUWorld's `channels.channel_mode` from `VARCHAR(26)` to [`CHANNEL_MODE_WIDTH`]
+//! (specs/cservice-deviations.md V10, GNUWorld bug CS-72): SET MODE stores the network channel's whole mode string,
+//! up to 52 characters from ircu2 (`+`, the 14 letters `tnspmirRDcCuMZ`, `k` and `l`, a space, a 23-character key
+//! and its space, a 10-digit limit). It is the one change RustWorld makes to a GNUWorld column. The column's width is
+//! read at every install (`information_schema.columns`, no version needed); below 52 it is altered, which in
+//! PostgreSQL changes only the catalogue (no table rewrite) under a brief ACCESS EXCLUSIVE lock that the lock timeout
+//! bounds. A column at 52 or wider, or `text`, is never touched: the column is never narrowed. The alteration needs
+//! the ownership of `channels`; without it the install is [`Install::NoPrivilege`], naming the column. The uninstall
+//! leaves the column wide (narrowing it could fail on stored rows; GNUWorld reads and writes it whole as a string).
 
 use sqlx::PgPool;
 
@@ -41,6 +53,9 @@ pub const TRIGGER: &str = "rw_cs_notify";
 /// The version of the install; a higher one is installed over a lower. **Bump it whenever [`FUNCTION`] or the trigger
 /// definitions change**, or databases that have the old install keep it. 2: the function's fixed `search_path`.
 pub const VERSION: i32 = 2;
+
+/// The width `channels.channel_mode` is widened to (V10): the longest mode string SET MODE stores from ircu2.
+pub const CHANNEL_MODE_WIDTH: i32 = 52;
 
 /// How long the install waits for a lock before giving up ([`Install::Locked`]).
 pub const LOCK_TIMEOUT_MS: u32 = 5000;
@@ -144,6 +159,8 @@ struct Found {
     triggers: std::collections::BTreeMap<String, bool>,
     /// Whether the server has `CREATE OR REPLACE TRIGGER` (PostgreSQL 14).
     replace: bool,
+    /// Whether `channels.channel_mode` is narrower than [`CHANNEL_MODE_WIDTH`] (V10).
+    narrow_mode: bool,
 }
 
 impl Found {
@@ -230,19 +247,36 @@ fn steps(schema: Option<&str>, database: &str, found: &Found) -> Vec<Step> {
             privilege: format!("INSERT and UPDATE on table {SCHEMA}.meta"),
         });
     }
+    if found.narrow_mode {
+        let on = qualified(schema, "channels");
+        steps.push(Step {
+            sql: widen_mode(&on),
+            privilege: format!(
+                "ownership of table {on} (to widen channels.channel_mode to VARCHAR({CHANNEL_MODE_WIDTH}): a SET MODE \
+                 string over 26 characters fails to be stored until docs/mod/cservice-triggers.sql is run by the \
+                 table's owner)"
+            ),
+        });
+    }
     steps
+}
+
+/// The `channel_mode` widening of table `on` (V10).
+fn widen_mode(on: &str) -> String {
+    format!("ALTER TABLE {on} ALTER COLUMN channel_mode TYPE VARCHAR({CHANNEL_MODE_WIDTH})")
 }
 
 /// The install as one SQL script (`docs/mod/cservice-triggers.sql`), for GNUWorld's tables on the search path.
 pub fn install_script() -> String {
     let mut out = String::from(
-        "-- mod.cservice: the notify triggers RustWorld's X listens to (docs/mod/cservice.md, \"The notify triggers\").\n\
+        "-- mod.cservice: the notify triggers RustWorld's X listens to and the channels.channel_mode widening\n\
+         -- (docs/mod/cservice.md, \"The notify triggers\" and \"Database\").\n\
          -- Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.\n\
          -- Run as the owner of GNUWorld's tables (PostgreSQL 14 or later), with GNUWorld's schema on the search\n\
          -- path; it installs over an older version too:\n\
          --   psql -v ON_ERROR_STOP=1 -f cservice-triggers.sql <database>\n\
          -- Then grant the module's database user USAGE on schema rustworld_cservice and SELECT on\n\
-         -- rustworld_cservice.meta. Undo with cservice-uninstall.sql.\n\
+         -- rustworld_cservice.meta. Undo with cservice-uninstall.sql (which leaves channel_mode wide).\n\
          BEGIN;\n",
     );
     // Every trigger as if present at an older version: `CREATE OR REPLACE` serves a fresh install and an upgrade.
@@ -253,21 +287,35 @@ pub fn install_script() -> String {
             .map(|(t, _, _)| ((*t).to_owned(), true))
             .collect(),
         replace: true,
+        narrow_mode: false,
     };
     for step in steps(None, "", &found) {
         out.push_str(&step.sql);
         out.push_str(";\n");
     }
+    // The widening only when the column is narrower (never narrowing a wider one or `text`), as the install does.
+    out.push_str(&format!(
+        "DO $widen$ BEGIN\n\
+         IF (SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'channels' \
+         AND column_name = 'channel_mode' AND table_schema = ANY (current_schemas(false)) \
+         ORDER BY array_position(current_schemas(false), table_schema::name) LIMIT 1) < {CHANNEL_MODE_WIDTH} THEN\n\
+         {};\n\
+         END IF;\n\
+         END $widen$;\n",
+        widen_mode("channels")
+    ));
     out.push_str("COMMIT;\n");
     out
 }
 
 /// The uninstall as one SQL script (`docs/mod/cservice-uninstall.sql`): every trigger, then the schema; GNUWorld's
-/// tables are left as they were.
+/// tables are left as they were, but `channels.channel_mode` stays wide (V10).
 pub fn uninstall_script() -> String {
     let mut out = String::from(
         "-- mod.cservice: removes the notify triggers and RustWorld's schema rustworld_cservice, leaving GNUWorld's\n\
-         -- tables as they were. Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.\n\
+         -- tables as they were, except that channels.channel_mode stays as wide as the install made it (VARCHAR(52)):\n\
+         -- narrowing it again could fail on stored rows, and GNUWorld runs on the wider column unchanged.\n\
+         -- Generated from crates/mod-cservice/src/store/notify.rs; a test checks that they agree.\n\
          -- Run as the owner of GNUWorld's tables, with GNUWorld's schema on the search path:\n\
          --   psql -v ON_ERROR_STOP=1 -f cservice-uninstall.sql <database>\n\
          BEGIN;\n",
@@ -428,7 +476,7 @@ pub(crate) async fn install_waiting(
     Ok(Install::Installed)
 }
 
-/// What [`survey`] finds but the version: the server's version and the triggers.
+/// What [`survey`] finds but the version: the server's version, the triggers and the width of `channel_mode`.
 async fn survey_triggers_only(
     conn: &mut sqlx::PgConnection,
     schema: &str,
@@ -447,10 +495,20 @@ async fn survey_triggers_only(
     .bind(&tables)
     .fetch_all(&mut *conn)
     .await?;
+    // `None` for `text` (or no such column, which the schema check refuses).
+    let width: Option<i32> = sqlx::query_scalar(
+        "SELECT character_maximum_length::int4 FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = 'channels' AND column_name = 'channel_mode'",
+    )
+    .bind(schema)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
     Ok(Found {
         version: None,
         triggers: rows.into_iter().collect(),
         replace: version_num.parse::<u32>().is_ok_and(|v| v >= 140_000),
+        narrow_mode: width.is_some_and(|w| w < CHANNEL_MODE_WIDTH),
     })
 }
 

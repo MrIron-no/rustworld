@@ -60,8 +60,9 @@ instance to apply it.
 The module needs GNUWorld's own cservice database, through its `[core.database]` pool (or a shared pool named by
 `database` in its `[core]` table); without one the instance does not load, and the error names `core.database`.
 
-GNUWorld's schema (`doc/cservice.sql` and its data files) is used **unchanged**: the module never creates or alters
-GNUWorld's tables or columns. At load it checks that every table and column it reads exists (`variables`,
+GNUWorld's schema (`doc/cservice.sql` and its data files) is used **unchanged** but for one column: the module never
+creates or alters GNUWorld's tables or columns, except that it widens `channels.channel_mode` from `VARCHAR(26)` to
+`VARCHAR(52)` (below). At load it checks that every table and column it reads exists (`variables`,
 `languages`, `translations`, `help`; the cached tables `users`, `channels`, `levels`, `bans`, `users_fingerprints`,
 `ip_restrict`, `noreg`, `whitelist`, `glines` with the columns GNUWorld reads; `users_lastseen` and `webnotices`) and
 refuses to load naming the first one missing, for example `GNUWorld's cservice column levels.suspend_reason is
@@ -71,6 +72,27 @@ server's clock: times are the server's, as GNUWorld's `currentTime()`, the offse
 What the module writes in phase 2: `users_lastseen` (the daily refresh, [Accounts](#accounts)) and `webnotices` (the
 relayed rows are deleted, as GNUWorld does). What it adds: the notify triggers on GNUWorld's tables and its own
 schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
+
+**The `channel_mode` widening.** SET MODE stores the network channel's whole mode string, a key and a limit included;
+from ircu2 2.10.12 that is up to 52 characters (`+`, the 14 letters `tnspmirRDcCuMZ`, `k` and `l`, a space, a
+23-character key and its space, a 10-digit limit), and GNUWorld's `channel_mode VARCHAR(26)` cannot hold
+`+ntkl <23-character key> 100` (GNUWorld's unchecked commit then fails and X keeps the modes in memory only;
+docs/gnuworld-bugs.md CS-72). So the install of the notify triggers also runs
+`ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(52)` when the column is narrower than 52. In PostgreSQL
+raising a `varchar` limit changes only the catalogue (no table rewrite), under a brief lock that the install's 5 s
+lock timeout bounds. The width is checked at every load; a column at 52 or wider, or `text`, is never touched (never
+narrowed). The change needs the **ownership of `channels`**: without it X still loads, logs the missing privilege
+(naming the column: a SET MODE string over 26 characters fails to be stored) and the DBA runs
+[`docs/mod/cservice-triggers.sql`](cservice-triggers.sql) as the table's owner. The uninstall script leaves the column
+wide: narrowing it again could fail on stored rows, and GNUWorld, which reads the column into a string and writes it
+back whole, runs on the wider column unchanged (its own long SET MODE commits then succeed too).
+
+**cservice-api** (it shares the database) creates `channel_mode VARCHAR(26)` in its base migration
+(`db/migrations/20221228134327_cservice_schema.up.sql` 41). Its code needs no change: the model is `pgtype.Text`
+(`models/models.go` 82) and its queries write only `''` (`db/queries/channel.sql` 159, 184). A database it creates gets
+the widening at X's first load with the ownership, or from the script. What its maintainers should add, so that its
+fresh databases and its tests match production: a migration `ALTER TABLE channels ALTER COLUMN channel_mode TYPE
+VARCHAR(52)`, whose down migration leaves the column as it is (for the reason above).
 
 ## Config
 
@@ -569,7 +591,9 @@ At load X installs, in one transaction:
   `rustworld_cservice.meta`;
 - a trigger `rw_cs_notify` on each of `users`, `channels`, `levels`, `bans`, `users_fingerprints`, `ip_restrict`,
   `noreg`, `whitelist`, `glines`, `pending` and `supporters` (after each insert, update and delete) and on
-  `webnotices` (after each insert).
+  `webnotices` (after each insert);
+- when `channels.channel_mode` is narrower than 52, its widening to `VARCHAR(52)`
+  ([The `channel_mode` widening](#database)).
 
 The `pending` and `supporters` triggers are installed now and read from phase 12 (the judge). A notification carries
 keys only, never row data: `{"t":"levels","op":"U","k":{"channel_id":5,"user_id":7}}`. The
@@ -587,8 +611,8 @@ a lock within 5 s (a long transaction on a table) or deadlocks: X logs the error
 next load. A DBA can install the same objects with
 [`docs/mod/cservice-triggers.sql`](cservice-triggers.sql) as the tables' owner, then grant X's user `USAGE` on schema
 `rustworld_cservice` and `SELECT` on `rustworld_cservice.meta`. [`docs/mod/cservice-uninstall.sql`](cservice-uninstall.sql)
-removes the triggers and the schema, leaving GNUWorld's tables as they were (do it with X stopped, or X installs them
-again at its next load).
+removes the triggers and the schema, leaving GNUWorld's tables as they were but `channel_mode` wide (do it with X
+stopped, or X installs them again at its next load).
 
 ## Logins
 

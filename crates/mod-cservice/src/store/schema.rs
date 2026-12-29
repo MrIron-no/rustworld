@@ -1,6 +1,8 @@
 //! The load-time check of GNUWorld's schema: every table and column the module reads must exist in the pool's
-//! database (in a schema on its search path). The module never creates or alters GNUWorld's tables: a missing one,
-//! or a missing column, refuses the load, naming the first missing item. Later phases add their tables to [`NEEDED`]; phase 2 added the cached tables, `users_lastseen` and `webnotices`.
+//! database (in a schema on its search path). The module never creates or alters GNUWorld's tables (but for the
+//! `channels.channel_mode` widening of the notify install, [`crate::store::notify`], V10): a missing one, or a missing
+//! column, refuses the load, naming the first missing item. Only a column's presence is checked, not its type or
+//! width: `channel_mode` passes at `VARCHAR(26)`, `VARCHAR(52)` or `text` alike. Later phases add their tables to [`NEEDED`]; phase 2 added the cached tables, `users_lastseen` and `webnotices`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

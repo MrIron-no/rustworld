@@ -419,9 +419,26 @@ async fn the_scripts_agree_with_the_install() {
     let p = &db.pool;
     exec(p, &triggers).await;
     assert_eq!(trigger_count(p).await, 12);
+    assert_eq!(
+        mode_width(p).await,
+        Some(CHANNEL_MODE_WIDTH),
+        "widened (V10)"
+    );
     assert_eq!(install(p).await.unwrap(), Install::Current);
     exec(p, &uninstall).await;
     assert_eq!(trigger_count(p).await, 0);
+    assert_eq!(mode_width(p).await, Some(CHANNEL_MODE_WIDTH), "left wide");
+    // The script never narrows: a wider column, or `text`, is left as it is.
+    for (width, expected) in [("VARCHAR(60)", Some(60)), ("text", None)] {
+        exec(
+            p,
+            &format!("ALTER TABLE channels ALTER COLUMN channel_mode TYPE {width}"),
+        )
+        .await;
+        exec(p, &triggers).await;
+        assert_eq!(mode_width(p).await, expected, "{width}");
+        exec(p, &uninstall).await;
+    }
     let schema: Option<String> = sqlx::query_scalar(
         "SELECT nspname::text FROM pg_namespace WHERE nspname = 'rustworld_cservice'",
     )
@@ -513,4 +530,108 @@ async fn a_competing_lock_makes_the_install_give_up() {
     holder.rollback().await.unwrap();
     assert_eq!(trigger_count(p).await, 0, "rolled back");
     assert_eq!(install(p).await.unwrap(), Install::Installed);
+}
+
+/// The width of `channels.channel_mode` (`None`: `text`).
+async fn mode_width(pool: &PgPool) -> Option<i32> {
+    sqlx::query_scalar(
+        "SELECT character_maximum_length::int4 FROM information_schema.columns \
+         WHERE table_name = 'channels' AND column_name = 'channel_mode' AND table_schema = ANY (current_schemas(false))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// V10: the install widens GNUWorld's `channel_mode VARCHAR(26)` to [`CHANNEL_MODE_WIDTH`] (52); a second install
+/// does nothing; a column narrowed again is widened again; one at 60 or `text` is never narrowed; the schema check
+/// passes at any width.
+#[tokio::test]
+async fn the_install_widens_channel_mode() {
+    let Some(db) = seeded_database("notify_widen").await else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(mode_width(p).await, Some(26), "GNUWorld's schema");
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    assert_eq!(mode_width(p).await, Some(CHANNEL_MODE_WIDTH));
+    assert_eq!(install(p).await.unwrap(), Install::Current);
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(26)",
+    )
+    .await;
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    assert_eq!(mode_width(p).await, Some(52));
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(60)",
+    )
+    .await;
+    assert_eq!(install(p).await.unwrap(), Install::Current);
+    assert_eq!(mode_width(p).await, Some(60));
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE text",
+    )
+    .await;
+    assert_eq!(install(p).await.unwrap(), Install::Current);
+    assert_eq!(mode_width(p).await, None);
+    assert_eq!(schema::check(p).await.unwrap(), Ok(()));
+    // The triggers survive the widening.
+    assert_eq!(trigger_count(p).await, 12);
+}
+
+/// V10: a database user that may install the triggers but does not own `channels` gets `NoPrivilege` naming the
+/// column and what a narrow one breaks, and the module still loads.
+#[tokio::test]
+async fn without_ownership_the_widening_names_the_column() {
+    let Some(r) = role("nowiden").await else {
+        return;
+    };
+    let Some(db) = seeded_database("notify_widen_privilege").await else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(26)",
+    )
+    .await;
+    exec(
+        p,
+        &format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, TRIGGER ON ALL TABLES IN SCHEMA public TO {0}; \
+             GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {0}; \
+             GRANT USAGE ON SCHEMA rustworld_cservice TO {0}; \
+             GRANT SELECT ON rustworld_cservice.meta TO {0}",
+            r.name
+        ),
+    )
+    .await;
+    let limited = pool_as(p, &r);
+    match install(&limited).await.unwrap() {
+        Install::NoPrivilege { privilege, message } => {
+            assert!(
+                privilege.starts_with("ownership of table \"public\".\"channels\""),
+                "{privilege}"
+            );
+            assert!(privilege.contains("channel_mode"), "{privilege}");
+            assert!(
+                privilege.contains("over 26 characters")
+                    && privilege.contains("docs/mod/cservice-triggers.sql"),
+                "{privilege}"
+            );
+            assert!(message.contains("owner"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mode_width(p).await, Some(26));
+    let (mut m, ctx, _log, _net) = crate::testkit::module("");
+    assert!(
+        m.start(&ctx, limited.clone(), None).await.is_ok(),
+        "the module loads"
+    );
+    limited.close().await;
 }
