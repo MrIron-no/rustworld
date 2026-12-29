@@ -96,8 +96,11 @@ ledger row that records it, and update the counts at the end.
 | CS-62 | UNSUSPENDCommand.cc:182-190 | UNSUSPEND asks for a reason and refuses one outside 2-300 bytes, then never stores it. | The reason the admin gave is lost. | code reading | `U4b` cservice-deviations | changed |
 | CS-63 | MODINFOCommand.cc:174, 186, 353, 369, 385 | MODINFO INVITE and the three AUTOMODE branches return false when they succeed. | These changes get no `adminlog` row and are not counted. | code reading | `U4d` cservice-deviations | changed |
 | CS-64 | UNSUSPENDCommand.cc:143-151 | A target without a level on the channel is answered with `not_registered`. | A known user is reported as "I don't know who <user> is." | code reading | `U4i` cservice-deviations | changed |
-| CS-65 | cservice.cc:1702-1712 | `hasFP` returns the row count of `SELECT COUNT(*)`, which is always 1. | CERT ADD's limit on fingerprints never applies. CERT DEL refuses to remove any fingerprint of a CERTONLY user. SET CERTONLY ON is accepted with no fingerprint registered. | code reading | phase 3 Notes, cservice-parity-ledger | not ported (CERT and SET come in later phases) |
+| CS-65 | cservice.cc:1702-1712 | `hasFP` returns the row count of `SELECT COUNT(*)`, which is always 1. | CERT ADD's limit on fingerprints never applies. CERT DEL refuses to remove any fingerprint of a CERTONLY user. SET CERTONLY ON is accepted with no fingerprint registered. | code reading | `V5` cservice-deviations | fixed (SET CERTONLY; CERT comes in phase 10) |
 | CS-66 | cservice.cc:2147-2152 | `rehashMOTD` builds `language_id = 1AND response_id = ...` with no space, after it has erased the MOTD from the cache. | Current PostgreSQL rejects the query, so after a rehash the MOTD is gone. | code reading | phase 1 Notes, cservice-parity-ledger | not ported (MOTD, D19) |
+| CS-67 | SETCommand.cc:359-367 (commented out) | The TOTP key is drawn from `rand()` seeded with the clock (`clock()*745+time(NULL)`), 20 printable bytes (`rand() % 95 + 32`). | A key guessable from the time it was made, of about 131 bits. | code reading | `V4` cservice-deviations | fixed |
+| CS-68 | SETCommand.cc:163-189 | SET CERTONLY changes `F_CERTONLY` without `sendAccountFlags`. The commented-out TOTP CONFIRM (421-428) has the same gap for `F_TOTP_ENABLED`. | The network keeps the old `X_CERTONLY` until the user's next login. | code reading | `V6` cservice-deviations | fixed |
+| CS-74 | cservice.cc:866-868 with SETCommand.cc:223-240 | The adminlog row is decided by the admin level after the command, which SET DISABLEAUTH ON has just made 0. | An admin turning its own access off is never logged. | code reading | `V13g` cservice-deviations | changed |
 
 ## mod.ccontrol
 
@@ -160,8 +163,8 @@ ledger row that records it, and update the counts at the end.
 
 | Module | Bugs |
 |---|---|
-| mod.cservice | 66 |
+| mod.cservice | 69 |
 | mod.ccontrol | 16 |
 | mod.dronescan | 20 |
 | core | 2 |
-| **Total** | **104** |
+| **Total** | **107** |

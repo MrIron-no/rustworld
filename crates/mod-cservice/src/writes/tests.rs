@@ -88,7 +88,7 @@ async fn user_flags_are_bit_operations_and_cached() {
     };
     let carol = user_id(&m, "carol");
     assert!(m.cache.bind(CAROL, carol, 1));
-    // The web sets NOADDUSER (and a stray F_LOGGEDIN) after the load.
+    // The web sets NOADDUSER and F_LOGGEDIN after the load: both are kept, and the clear below must keep F_LOGGEDIN.
     sqlx::query("UPDATE users SET flags = flags | 514 WHERE id = $1")
         .bind(carol)
         .execute(&db.pool)
@@ -123,6 +123,17 @@ async fn user_flags_are_bit_operations_and_cached() {
     );
     assert_eq!(user_row(&db.pool, carol).await.0, 0x200 | 0x02);
     assert_eq!(cached_user(&m, carol).flags, 0x200 | 0x02);
+    assert_eq!(echo(&mut m, &db.pool, Key::User(carol)).await, []);
+    // Setting: with F_LOGGEDIN clear in the row, a set that names it leaves it clear, in the row and the cache.
+    sqlx::query("UPDATE users SET flags = flags & ~2 WHERE id = $1")
+        .bind(carol)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let set = user_flags::F_LOGGEDIN | user_flags::F_CERTONLY;
+    assert!(m.write_user_flags(&ctx, &net, carol, set, 0, BY).await.ok());
+    assert_eq!(user_row(&db.pool, carol).await.0, 0x1000 | 0x200);
+    assert_eq!(cached_user(&m, carol).flags, 0x1000 | 0x200);
     assert_eq!(echo(&mut m, &db.pool, Key::User(carol)).await, []);
 }
 

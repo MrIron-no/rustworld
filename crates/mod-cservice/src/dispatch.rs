@@ -705,19 +705,21 @@ impl Cservice {
 
     /// Whether a command named `name` that succeeded gets an `adminlog` row (cservice.cc 866-868), for a client that
     /// was logged in as user `user_id` before it ran: not LOGIN, NEWPASS or SUSPENDME, and only when that user's admin
-    /// level (not for VERIFY) is above 0 after it. The user, when it does.
+    /// level (not for VERIFY) is above 0 after it, or whatever it is with `anyway` (the command's
+    /// `admin_log_anyway`, V13g). The user, when it does.
     pub(crate) fn admin_log_user(
         &self,
         ctx: &Ctx,
         user_id: i32,
         name: &str,
         now_db: i64,
+        anyway: bool,
     ) -> Option<crate::cache::records::User> {
         if SECURE_ONLY.contains(&name) {
             return None;
         }
         let user = self.cache.user(user_id).map(|u| u.record.clone())?;
-        (self.admin_access_level(Some(ctx), &user, false, now_db) > 0).then_some(user)
+        (anyway || self.admin_access_level(Some(ctx), &user, false, now_db) > 0).then_some(user)
     }
 
     /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), when [`Cservice::admin_log_user`] wants
@@ -733,12 +735,7 @@ impl Cservice {
         anyway: bool,
     ) {
         let name = req.command.name;
-        let user = if anyway && !SECURE_ONLY.contains(&name) {
-            self.cache.user(user_id).map(|u| u.record.clone())
-        } else {
-            self.admin_log_user(ctx, user_id, name, req.now_db)
-        };
-        let Some(user) = user else {
+        let Some(user) = self.admin_log_user(ctx, user_id, name, req.now_db, anyway) else {
             return;
         };
         let Some(store) = &self.store else {
