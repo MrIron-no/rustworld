@@ -100,6 +100,7 @@ ledger row that records it, and update the counts at the end.
 | CS-66 | cservice.cc:2147-2152 | `rehashMOTD` builds `language_id = 1AND response_id = ...` with no space, after it has erased the MOTD from the cache. | Current PostgreSQL rejects the query, so after a rehash the MOTD is gone. | code reading | phase 1 Notes, cservice-parity-ledger | not ported (MOTD, D19) |
 | CS-67 | SETCommand.cc:359-367 (commented out) | The TOTP key is drawn from `rand()` seeded with the clock (`clock()*745+time(NULL)`), 20 printable bytes (`rand() % 95 + 32`). | A key guessable from the time it was made, of about 131 bits. | code reading | `V4` cservice-deviations | fixed |
 | CS-68 | SETCommand.cc:163-189 | SET CERTONLY changes `F_CERTONLY` without `sendAccountFlags`. The commented-out TOTP CONFIRM (421-428) has the same gap for `F_TOTP_ENABLED`. | The network keeps the old `X_CERTONLY` until the user's next login. | code reading | `V6` cservice-deviations | fixed |
+| CS-69 | SETCommand.cc:825-850 | NOFORCE ON erases the current `forceMap` entry inside its loop, then increments the erased iterator, and uses `getUserRecord(<name>)` unchecked. | Undefined behaviour; a crash when a forced user was renamed or deleted. | code reading | `V7` cservice-deviations | fixed |
 | CS-74 | cservice.cc:866-868 with SETCommand.cc:223-240 | The adminlog row is decided by the admin level after the command, which SET DISABLEAUTH ON has just made 0. | An admin turning its own access off is never logged. | code reading | `V13g` cservice-deviations | changed |
 
 ## mod.ccontrol
@@ -163,8 +164,8 @@ ledger row that records it, and update the counts at the end.
 
 | Module | Bugs |
 |---|---|
-| mod.cservice | 69 |
+| mod.cservice | 70 |
 | mod.ccontrol | 16 |
 | mod.dronescan | 20 |
 | core | 2 |
-| **Total** | **107** |
+| **Total** | **108** |
