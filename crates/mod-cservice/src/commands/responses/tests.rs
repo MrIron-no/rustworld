@@ -109,5 +109,20 @@ fn the_set_texts_are_gnuworlds() {
         "TOTP validation failed, invalid key, please make sure your device is configured properly with the correct \
          key"
     );
+    assert_eq!(by_id(1050), "Usage: /msg %s set totp CONFIRM <token>");
+    assert_eq!(
+        by_id(1051),
+        "Before confirming TOTP it must be enabled using /msg %s set TOTP on"
+    );
+    assert_eq!(
+        by_id(1052),
+        "TOTP key validation failed due to an error, please contact a CService representative"
+    );
+    assert_eq!(
+        by_id(1054),
+        "WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to login you will \
+         require a device to generate the OTP token which has the stored secret key.  If you are sure, type: /msg %s \
+         set totp CONFIRM <token> -force"
+    );
     assert_eq!(by_id(1056), "Invalid option %s");
 }

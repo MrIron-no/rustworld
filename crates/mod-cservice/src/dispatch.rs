@@ -47,7 +47,7 @@ use crate::flood::{Limits, Sender, Trip};
 mod ctcp;
 mod lines;
 pub use self::ctcp::{ctcp_reply, version};
-pub use self::lines::{command_log_text, notice_lines, words};
+pub use self::lines::{command_log_text, notice_lines, redacted_args, words};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
 pub const COMMAND_TARGET: &str = "commands";
@@ -705,25 +705,27 @@ impl Cservice {
 
     /// Whether a command named `name` that succeeded gets an `adminlog` row (cservice.cc 866-868), for a client that
     /// was logged in as user `user_id` before it ran: not LOGIN, NEWPASS or SUSPENDME, and only when that user's admin
-    /// level (not for VERIFY) is above 0 after it. The user, when it does.
+    /// level (not for VERIFY) is above 0 after it, or whatever it is with `anyway` (the command's
+    /// `admin_log_anyway`, V13g). The user, when it does.
     pub(crate) fn admin_log_user(
         &self,
         ctx: &Ctx,
         user_id: i32,
         name: &str,
         now_db: i64,
+        anyway: bool,
     ) -> Option<crate::cache::records::User> {
         if SECURE_ONLY.contains(&name) {
             return None;
         }
         let user = self.cache.user(user_id).map(|u| u.record.clone())?;
-        (self.admin_access_level(Some(ctx), &user, false, now_db) > 0).then_some(user)
+        (anyway || self.admin_access_level(Some(ctx), &user, false, now_db) > 0).then_some(user)
     }
 
     /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), when [`Cservice::admin_log_user`] wants
     /// one, or with `anyway` for user `user_id` whatever its admin level is now (V13g): the user, the command, its
-    /// arguments joined by one space, the database time and the client's real `nick!ident@host` (S6: both texts cut
-    /// to 255 bytes). Independent of `log_commands`.
+    /// arguments ([`redacted_args`]) joined by one space, the database time and the client's real `nick!ident@host`
+    /// (S6: both texts cut to 255 bytes). Independent of `log_commands`.
     async fn admin_log(
         &self,
         ctx: &Ctx,
@@ -733,18 +735,13 @@ impl Cservice {
         anyway: bool,
     ) {
         let name = req.command.name;
-        let user = if anyway && !SECURE_ONLY.contains(&name) {
-            self.cache.user(user_id).map(|u| u.record.clone())
-        } else {
-            self.admin_log_user(ctx, user_id, name, req.now_db)
-        };
-        let Some(user) = user else {
+        let Some(user) = self.admin_log_user(ctx, user_id, name, req.now_db, anyway) else {
             return;
         };
         let Some(store) = &self.store else {
             return;
         };
-        let args = req.words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
+        let args = redacted_args(name, &req.words).join(" ");
         let by = crate::commands::common::real_nick_user_host(net, req.from).unwrap_or_default();
         if let Err(e) =
             crate::store::logs::insert_adminlog(store.pool(), user.id, name, &args, req.now_db, &by)

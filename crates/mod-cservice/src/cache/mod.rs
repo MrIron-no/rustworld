@@ -236,6 +236,15 @@ impl Cache {
         self.fingerprints.get(fingerprint).copied()
     }
 
+    /// How many TLS fingerprints user `user_id` has (SET CERTONLY ON's check, specs/cservice-deviations.md V5:
+    /// GNUWorld's `hasFP`, cservice.cc 1702-1712, counts the one row of its `SELECT COUNT(*)`).
+    pub fn fingerprint_count(&self, user_id: i32) -> usize {
+        self.fingerprints
+            .values()
+            .filter(|u| **u == user_id)
+            .count()
+    }
+
     /// The IP restrictions of user `user_id`, by id.
     pub fn user_ip_restricts(&self, user_id: i32) -> impl Iterator<Item = &IpRestrict> {
         self.ip_restrict

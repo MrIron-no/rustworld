@@ -320,6 +320,29 @@ pub fn base32_decode(key: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// RFC 4648 base32 of `bytes` (`oath_base32_encode`): upper case, `=` padding only past the last whole 5-byte group
+/// (none for SET TOTP's 20 bytes, V4).
+pub fn base32_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
+    for group in bytes.chunks(5) {
+        let mut buf = [0u8; 5];
+        buf[..group.len()].copy_from_slice(group);
+        let n = buf.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
+        // The characters that carry a bit of the group: 8 for 5 bytes, 2, 4, 5, 7 for 1 to 4.
+        let used = (group.len() * 8).div_ceil(5);
+        for i in 0..8 {
+            if i < used {
+                let v = (n >> (35 - 5 * i)) & 0x1f;
+                out.push(char::from(ALPHABET[v as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 /// The RFC 4226 HOTP value of `key` at `counter` with `digits` digits (HMAC-SHA1, dynamic truncation); `None` for
 /// other than 6 to 8 digits (liboath's `OATH_INVALID_DIGITS`).
 pub fn hotp(key: &[u8], counter: u64, digits: u32) -> Option<String> {
