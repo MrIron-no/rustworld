@@ -51,7 +51,7 @@ INSERT INTO translations (language_id, response_id, text, last_updated, deleted)
     (1, 1049, 'To confirm TOTP activation please configure your device with the above key and type /msg %s set TOTP confirm <token>', extract(epoch FROM now())::int4, 0),
     (1, 1050, 'Usage: /msg %s set totp CONFIRM <token>', extract(epoch FROM now())::int4, 0),
     (1, 1051, 'Before confirming TOTP it must be enabled using /msg %s set TOTP on', extract(epoch FROM now())::int4, 0),
-    (1, 1052, 'TOTP key validation failed due to an error, please contact a CService representative', extract(epoch FROM now())::int4, 0),
+    (1, 1052, 'TOTP key validation failed due to an error, please contact CService representative', extract(epoch FROM now())::int4, 0),
     (1, 1053, 'TOTP validation failed, invalid key, please make sure your device is configured properly with the correct key', extract(epoch FROM now())::int4, 0),
     (1, 1054, 'WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to login you will require a device to generate the OTP token which has the stored secret key.  If you are sure, type: /msg %s set totp CONFIRM <token> -force', extract(epoch FROM now())::int4, 0),
     (1, 1055, 'TOTP Authentication is ENABLED', extract(epoch FROM now())::int4, 0),

@@ -254,7 +254,7 @@ pub const TOTP_ENABLE_FIRST: Response = Response {
 /// SET TOTP CONFIRM whose stored key does not decode (SETCommand.cc 406-407; "represetitive" corrected, V3).
 pub const TOTP_VALIDATION_ERROR: Response = Response {
     id: 1052,
-    text: "TOTP key validation failed due to an error, please contact a CService representative",
+    text: "TOTP key validation failed due to an error, please contact CService representative",
 };
 /// SET TOTP CONFIRM with a wrong token (SETCommand.cc 413-414; "youre" corrected, V3).
 pub const TOTP_INVALID_TOKEN: Response = Response {

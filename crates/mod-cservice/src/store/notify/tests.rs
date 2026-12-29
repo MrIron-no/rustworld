@@ -585,6 +585,27 @@ async fn the_widening_widens_channel_mode() {
     assert_eq!(install(p).await.unwrap(), Install::Current);
 }
 
+/// V10: the widening finds `channels` as the install script does (`table_name = 'channels'` on the search path), not
+/// through `users`: a schema first on the path that holds a `users` table but no `channels` does not hide GNUWorld's.
+#[tokio::test]
+async fn the_widening_finds_the_channels_schema() {
+    let Some(db) = seeded_database("notify_widen_schema").await else {
+        return;
+    };
+    exec(
+        &db.pool,
+        "CREATE SCHEMA shadow; CREATE TABLE shadow.users (id int4)",
+    )
+    .await;
+    let opts = (*db.pool.connect_options())
+        .clone()
+        .options([("search_path", "shadow,public")]);
+    let p = &PgPool::connect_lazy_with(opts);
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Widened);
+    assert_eq!(mode_width(&db.pool).await, Some(CHANNEL_MODE_WIDTH));
+    p.close().await;
+}
+
 /// V10: a database user that may install the triggers but does not own `channels`, on a `VARCHAR(26)` database: the
 /// triggers install all the same, and the widening alone is `NoPrivilege` (PostgreSQL's message names the table),
 /// leaving the column at 26.

@@ -408,15 +408,26 @@ async fn do_the_right_thing_filters_the_stored_modes() {
 }
 
 /// JOINCommand.cc 87-89 and PARTCommand.cc 83-102: `in_chan`, the join count, the burst join with `+R`, the TS and
-/// op, and the part with its reason.
+/// op, and the part with its reason. X already a member of the network channel (server.cc 1474-1479,
+/// `JoinChannel`'s "more than once") sends no join but still sets `in_chan` and counts.
 #[tokio::test]
 async fn join_and_part_helpers() {
-    let Some((mut m, ctx, log, _net, id, _db)) = started("join_part", network(true)).await else {
+    let Some((mut m, ctx, log, net, id, _db)) = started("join_part", network(true)).await else {
         return;
     };
     m.cache.channel_mut(id).unwrap().rt.in_chan = false;
     m.cache.channel_mut(id).unwrap().record.channel_ts = 1234;
-    m.join_registered_channel(&ctx, id);
+    m.join_registered_channel(&ctx, &net, id);
+    assert!(m.cache.channel(id).unwrap().rt.in_chan);
+    assert_eq!(m.join_count(), 1);
+    assert_eq!(acts(&log).await, []);
+    m.cache.channel_mut(id).unwrap().rt.in_chan = false;
+    m.join_count = 0;
+    let out = StateBuilder::new()
+        .user(1000, "X", "cservice", "undernet.org", "10.0.0.1")
+        .umodes(1000, "+k")
+        .build();
+    m.join_registered_channel(&ctx, &out, id);
     assert!(m.cache.channel(id).unwrap().rt.in_chan);
     assert_eq!(m.join_count(), 1);
     m.part_registered_channel(&ctx, id, "bye");

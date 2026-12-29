@@ -5,7 +5,7 @@ use rustworld_mesh::Action;
 use sqlx::PgPool;
 
 use crate::cache::records::channel_flags;
-use crate::commands::chantest::{notice, run, started};
+use crate::commands::chantest::{network, notice, run, started};
 use crate::commands::common::NOT_LOGGED_IN;
 use crate::testkit::{ALICE, ASK_NOW, BOB, CAROL, ME, user_id};
 
@@ -99,8 +99,9 @@ async fn join_in_order() {
     m.cache.channel_mut(id).unwrap().record.channel_ts = 1234;
     m.cache.channel_mut(id).unwrap().rt.last_used = 0;
     let count = m.join_count();
+    let out = network(false, false);
     assert_eq!(
-        run(&mut m, &ctx, &log, &net, BOB, "JOIN #CS-A").await,
+        run(&mut m, &ctx, &log, &out, BOB, "JOIN #CS-A").await,
         (true, vec![joined(Some(1234))])
     );
     let c = m.cache.channel(id).unwrap();
@@ -120,15 +121,41 @@ async fn join_in_order() {
 /// JOINCommand.cc 89: a channel TS of 0 joins with the channel's own TS.
 #[tokio::test]
 async fn join_without_a_channel_ts() {
-    let Some((mut m, ctx, log, net, id, _db)) = started("join_no_ts", "").await else {
+    let Some((mut m, ctx, log, _net, id, _db)) = started("join_no_ts", "").await else {
         return;
     };
     m.cache.channel_mut(id).unwrap().rt.in_chan = false;
     m.cache.channel_mut(id).unwrap().record.channel_ts = 0;
     assert_eq!(
-        run(&mut m, &ctx, &log, &net, ALICE, "JOIN #cs-a").await,
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &network(false, false),
+            ALICE,
+            "JOIN #cs-a"
+        )
+        .await,
         (true, vec![joined(None)])
     );
+}
+
+/// JOINCommand.cc 81-89 with X not `in_chan` but a member of the network channel: the `EV_JOIN` row, `in_chan` and
+/// the join count, but no join (server.cc 1474-1479: `JoinChannel` refuses a second join); true.
+#[tokio::test]
+async fn join_with_x_already_a_member() {
+    let Some((mut m, ctx, log, net, id, db)) = started("join_member", "").await else {
+        return;
+    };
+    m.cache.channel_mut(id).unwrap().rt.in_chan = false;
+    let count = m.join_count();
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ALICE, "JOIN #cs-a").await,
+        (true, vec![])
+    );
+    assert!(m.cache.channel(id).unwrap().rt.in_chan);
+    assert_eq!(m.join_count(), count + 1);
+    assert_eq!(channellog(&db.pool, id).await.len(), 1);
 }
 
 /// PARTCommand.cc 42-80 in order: the usage (true), not logged in, not registered (7, as typed), X not in it (18)

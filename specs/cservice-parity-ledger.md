@@ -527,7 +527,7 @@ Spec: specs/2026-12-23-mod-cservice-phase-5.md. Deviations T1-T29 are in the dev
 
 | # | GNUWorld | Behaviour | RustWorld | Test | Status |
 |---|---|---|---|---|---|
-| W35 | JOINCommand.cc 40-92 | JOIN: 7, the access (3) before X in it (167); channellog 2; the join | R commands/joinpart.rs `join` | commands::joinpart::tests::join_in_order, commands::joinpart::tests::join_without_a_channel_ts | same (T7) |
+| W35 | JOINCommand.cc 40-92 | JOIN: 7, the access (3) before X in it (167); channellog 2; the join | R commands/joinpart.rs `join` | commands::joinpart::tests::join_in_order, commands::joinpart::tests::join_without_a_channel_ts, commands::joinpart::tests::join_with_x_already_a_member | same (T7) |
 | W36 | PARTCommand.cc 40-103 | PART: 7, X in it (18) before the access (3); the forced and normal reasons and channellog rows | R commands/joinpart.rs `part` | commands::joinpart::tests::part_refusals_in_order, commands::joinpart::tests::part_normal_and_forced | same (T7, T28) |
 | W37 | cs:8554-8561 | The login's ban check of the client's channels X is in | R auth/common.rs `do_common_auth` (inert) | auth::common::tests::the_clients_channels_are_looked_up_for_bans | later (phase 8, T29) |
 | W38 | cs:8563-8685 | The login's auto-op, auto-voice and auto-invite, each skip; the join's auto-mode rule (AUTOOP unless NOOP or STRICTOP below 100, else AUTOVOICE); the invite's ban notice (1006) | R auth/common.rs `auto_modes_at_login` | auth::common::tests::auto_op_and_auto_voice, auth::common::tests::each_skip, auth::common::tests::noop_and_strictop, auth::common::tests::auto_invite_and_the_ban_notice, auth::common::tests::only_a_real_login_runs_the_hook, auth::common::tests::a_suspended_user_gets_no_auto_modes | deviation (T12, decided 2026-12-23; T27) |
@@ -748,7 +748,7 @@ store::notify::tests.
 | S39 | SET 912-939 | NOOP (500): ON the flag and `deopAllOnChan` (every op but `+k`, only with X in and opped) | R commands/set/manager.rs `flag` | SM::noop_deops_every_op | same (the deop after the write: V1) |
 | S40 | SET 970-997 | STRICTOP (500): ON the flag and `deopAllUnAuthedOnChan` | R commands/set/manager.rs `flag` | SM::strictop_deops_the_unauthenticated | same |
 | S41 | SET 1304-1330 | AUTOTOPIC (450): ON the flag and `doAutoTopic` (`description ( url )`, the description alone with no url) | R commands/set/manager.rs `flag` | SM::autotopic_sets_the_topic | same (one topic: V1) |
-| S42 | SET 1332-1371 | AUTOJOIN (500): ON the burst join with `+R` and the TS, counted always; OFF the status, then counted down and parted always | The count only when X was out; OFF parts and counts down only with X in | SM::autojoin_joins_and_parts | fixed (V8); a suspended channel joined: same (V13h) |
+| S42 | SET 1332-1371 | AUTOJOIN (500): ON the burst join with `+R` and the TS (none sent when X is a member already: `JoinChannel`, src/server.cc 1474-1479), counted always; OFF the status, then counted down and parted always | The count only when X was out; the join skipped as GNUWorld's when X is a member (JOIN alike); OFF parts and counts down only with X in | SM::autojoin_joins_and_parts, channel::tests::join_and_part_helpers, commands::joinpart::tests::join_with_x_already_a_member | fixed (V8); a suspended channel joined: same (V13h) |
 | S43 | SET 1373-1429 | USERFLAGS (450, false below): no value the current setting; `NONE`/`OP`/`VOICE` or a number (`IsNumeric`, `atoi` as `int`), another word 3; outside 0-2 100 (false); written; 101 | R commands/set/manager.rs `userflags` | SM::userflags_by_name_or_number | same |
 | S44 | SET 1459-1496 | DESCRIPTION/DESC (450): over 380 bytes 106 with 380; written (unchecked, `VARCHAR(300)`); 107 or 108; with AUTOTOPIC `doAutoTopic` | Then over 300 characters 106 with 300 | SM::description_and_its_lengths, SM::a_failed_description_write | fixed (V9) |
 | S45 | SET 1498-1535 | URL (450): over 128 bytes 109 with 128; written; 110 or 111; with AUTOTOPIC `doAutoTopic` | R commands/set/manager.rs `url` | SM::url_and_its_length | same |
@@ -768,7 +768,9 @@ store::notify::tests.
   branch (LANG has no level).
 - **Differential stage (task 11)**: tags the tester will need: V2 (phase 9's options), D6 (KEYWORDS), V5 (CERTONLY ON
   without a fingerprint), V8 (AUTOJOIN's count), V9 (a 301-380 character description), V10 (a mode string over 26
-  characters), V13g (an admin's DISABLEAUTH ON adminlog row, X2's copy only), J10 (account flags), B2 and R7 as before.
+  characters), V13g (an admin's DISABLEAUTH ON adminlog row, X2's copy only), V13e (an admin's `SET TOTP CONFIRM x`
+  with the switches off: GNUWorld's adminlog row holds the word, X2's `***`), J10 (account flags), B2 and R7 as
+  before.
 
 Status tally (S1-S49; 49 rows): same 22 (S1-S3, S5-S7, S9, S18, S20, S21, S23, S32-S34, S36-S41, S43, S45), deviation
 15 (S4, S10-S16, S22, S25, S26, S28, S29, S46, S48), fixed 6 (S19, S27, S31, S35, S42, S44; S27 counted by its key,

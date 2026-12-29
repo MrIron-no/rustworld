@@ -357,7 +357,8 @@ async fn autotopic_sets_the_topic() {
 }
 
 /// SETCommand.cc 1332-1371 (V8, V13h): AUTOJOIN ON sets the flag, X joins (`in_chan`, the burst join with `+R`, op
-/// and the channel TS) and the join count goes up, then the reply; ON again joins again but counts nothing. OFF
+/// and the channel TS) and the join count goes up, then the reply; ON again with X in the channel sends no join
+/// (server.cc 1474-1479: `JoinChannel` refuses a second join) and counts nothing. OFF
 /// answers, then X parts with no reason and the count goes down; OFF again (X out) neither parts nor counts.
 #[tokio::test]
 async fn autojoin_joins_and_parts() {
@@ -383,17 +384,19 @@ async fn autojoin_joins_and_parts() {
         channel: "#cs-a".into(),
         reason: String::new(),
     };
-    for count in [1, 1] {
-        assert_eq!(
-            run(&mut m, &ctx, &log, &net, ALICE, "SET #cs-a AUTOJOIN ON").await,
-            (
-                true,
-                vec![join.clone(), notice(ALICE, "AUTOJOIN for #cs-a is ON")]
-            )
-        );
-        assert!(m.cache.channel(id).unwrap().rt.in_chan);
-        assert_eq!(m.join_count, count);
-    }
+    assert_eq!(
+        run(&mut m, &ctx, &log, &net, ALICE, "SET #cs-a AUTOJOIN ON").await,
+        (true, vec![join, notice(ALICE, "AUTOJOIN for #cs-a is ON")])
+    );
+    assert!(m.cache.channel(id).unwrap().rt.in_chan);
+    assert_eq!(m.join_count, 1);
+    let joined = network(true, true);
+    assert_eq!(
+        run(&mut m, &ctx, &log, &joined, ALICE, "SET #cs-a AUTOJOIN ON").await,
+        (true, vec![notice(ALICE, "AUTOJOIN for #cs-a is ON")])
+    );
+    assert!(m.cache.channel(id).unwrap().rt.in_chan);
+    assert_eq!(m.join_count, 1);
     let f = channel_flags::F_AUTOJOIN;
     assert_eq!(chan_row(&db.pool).await.0 as u32 & f, f);
     assert_eq!(cached(&m, id) & f, f);

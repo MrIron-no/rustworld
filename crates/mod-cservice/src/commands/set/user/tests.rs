@@ -387,6 +387,49 @@ async fn disableauth() {
     assert_eq!(adminlog(&db.pool).await.len(), 3);
 }
 
+/// V13g: DISABLEAUTH ON whose UPDATE touches no row (`Written::Done(false)`, the row gone under the cache) does not
+/// set `admin_log_anyway`; one that writes the flag does.
+#[tokio::test]
+async fn disableauth_no_row_is_not_logged_anyway() {
+    let setup = "UPDATE levels SET access = 1 WHERE channel_id = 1 AND user_id = 1;";
+    let Some((mut m, ctx, _log, net, db)) =
+        started_with("set_user_disableauth_no_row", "", setup).await
+    else {
+        return;
+    };
+    let req = crate::dispatch::Request {
+        from: ERIN,
+        nick_user_host: ERIN_MASK.into(),
+        is_oper: false,
+        language: Some(1),
+        words: vec!["SET", "DISABLEAUTH", "ON"],
+        command: crate::dispatch::lookup("SET", false).unwrap(),
+        now: crate::testkit::ASK_NOW,
+        now_db: crate::testkit::ASK_NOW,
+    };
+    let user = m.cache.user(1).unwrap().record.clone();
+    // The row moved away from id 1 under the cache (its foreign keys not checked), so the UPDATE finds nothing.
+    sqlx::raw_sql(
+        "SET session_replication_role = replica; UPDATE users SET id = 999999 WHERE id = 1; \
+         SET session_replication_role = origin;",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    m.admin_log_anyway = false;
+    assert!(super::disableauth(&mut m, &ctx, &net, &req, &user, "ON").await);
+    assert!(!m.admin_log_anyway, "no row written");
+    sqlx::raw_sql(
+        "SET session_replication_role = replica; UPDATE users SET id = 1 WHERE id = 999999; \
+         SET session_replication_role = origin;",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(super::disableauth(&mut m, &ctx, &net, &req, &user, "ON").await);
+    assert!(m.admin_log_anyway, "the flag written");
+}
+
 /// SETCommand.cc 267-313, V13a: NOPURGE by a non-admin is `invalid_option`; an admin sets or clears its own `F_NOPURGE`
 /// (0x20) with ON/OFF ("NOPURGE setting for %s is now ON/OFF", 1033/1034, its name), or another user's named by word 2
 /// (`=nick` too), the value word 3; a target alone is "SYNTAX: SET NOPURGE user ON|OFF" (1032), false; an unknown

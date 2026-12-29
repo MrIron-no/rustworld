@@ -25,7 +25,7 @@ use crate::channel::net_channel;
 use crate::commands::adduser::{MANAGER_NOTE_BELOW, c_atoi};
 use crate::commands::chaninfo::{EV_USER_SUSPEND, EV_USER_UNSUSPEND, NOT_REGISTERED};
 use crate::commands::common::modif_by;
-use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
+use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS, INSUF_ACCESS_TEXT};
 use crate::commands::remuser::DOESNT_HAVE_ACCESS;
 use crate::commands::responses::{self, Response};
 use crate::dispatch::Request;
@@ -71,8 +71,6 @@ pub const MAX_SUSPEND_LEVEL: i32 = 500;
 pub const REASON_LEN: (usize, usize) = (2, 300);
 /// The reason of a suspension given none (SUSPENDCommand.cc 237).
 pub const NO_REASON: &str = "No reason supplied.";
-/// The `insuf_access` default of SUSPEND and UNSUSPEND.
-const INSUF_DEFAULT: &str = "Sorry, you have insufficient access to perform that command.";
 
 /// Whether `word` names a user account rather than a channel (SUSPENDCommand.cc 60, UNSUSPENDCommand.cc 65).
 fn names_account(word: &str) -> bool {
@@ -198,7 +196,7 @@ async fn global_suspend(
         return true;
     }
     if level < LEVEL_GLOBALSUSPEND {
-        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_DEFAULT);
+        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_ACCESS_TEXT);
         m.notice(ctx, req.from, &text);
         return true;
     }
@@ -372,7 +370,7 @@ fn channel_preamble(
     let name = m.cache.channel(chan_id)?.record.name.clone();
     let level = m.effective_access_level(ctx, user.id, chan_id, true, req.now_db);
     if level < min || (req.words[1] == ADMIN_CHANNEL && level < admin_min) {
-        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_DEFAULT);
+        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_ACCESS_TEXT);
         m.notice(ctx, req.from, &text);
         return None;
     }

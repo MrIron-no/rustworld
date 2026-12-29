@@ -11,8 +11,9 @@ use rustworld_mesh::State;
 use super::{ChannelSet, LEVEL_LOCKED, on_off, set_status, status_text, syntax_on_off};
 use crate::Cservice;
 use crate::cache::records::channel_flags;
-use crate::commands::chaninfo::EV_CHANNEL_SUSPEND;
-use crate::commands::force::{IMMUNE_NOFORCE, INSUF_ACCESS, REM_TEMP_ACCESS};
+use crate::commands::chaninfo::{EV_CHANNEL_SUSPEND, EV_CHANNEL_UNSUSPEND};
+use crate::commands::force::{IMMUNE_NOFORCE, INSUF_ACCESS, INSUF_ACCESS_TEXT, REM_TEMP_ACCESS};
+use crate::commands::mode::sender_nick;
 use crate::commands::responses;
 use crate::dispatch::Request;
 use crate::store::channels::ChannelColumn;
@@ -40,12 +41,8 @@ pub const LEVEL_MIA: i32 = 800;
 pub const LEVEL_NOFORCE: i32 = 1000;
 /// `level::set::comment` (levels.h 134).
 pub const LEVEL_COMMENT: i32 = 600;
-/// `sqlChannel::EV_UNSUSPEND` (sqlChannel.cc 102).
-pub const EV_CHANNEL_UNSUSPEND: i32 = 20;
 /// The longest COMMENT, in bytes (SETCommand.cc 1643).
 pub const COMMENT_MAX: usize = 200;
-/// NOFORCE's `insuf_access` default (SETCommand.cc 795-799).
-const INSUF_ACCESS_TEXT: &str = "Sorry, you have insufficient access to perform that command.";
 
 /// The flag and the admin level of an ON/OFF admin option other than LOCKED, SUSPEND and NOFORCE.
 fn plain_flag(option: &str) -> Option<(u32, i32)> {
@@ -62,20 +59,19 @@ fn plain_flag(option: &str) -> Option<(u32, i32)> {
     })
 }
 
-/// SET LOCKED (477-505), before the locked-channel check, so an admin can always turn it off: it always answers
-/// (`Some` with the command's result).
+/// SET LOCKED (477-505), before the locked-channel check, so an admin can always turn it off: it always answers;
+/// the command's result (true).
 pub async fn locked(
     m: &mut Cservice,
     ctx: &Ctx,
     net: &State,
     req: &Request<'_>,
     set: &ChannelSet,
-) -> Option<bool> {
-    if !super::admin_gate(m, ctx, req, &set.user, LEVEL_LOCKED) {
-        return Some(true);
+) -> bool {
+    if super::admin_gate(m, ctx, req, &set.user, LEVEL_LOCKED) {
+        flag(m, ctx, net, req, set, channel_flags::F_LOCKED).await;
     }
-    flag(m, ctx, net, req, set, channel_flags::F_LOCKED).await;
-    Some(true)
+    true
 }
 
 /// Admin channel option `set.option` (one of [`super::ADMIN_OPTIONS`]).
@@ -133,14 +129,6 @@ async fn flag(
     }
 }
 
-/// The sender's nick (`theClient->getNickName()`).
-fn nick(net: &State, req: &Request<'_>) -> String {
-    net.users
-        .get(&req.from)
-        .map(|u| u.nick.clone())
-        .unwrap_or_default()
-}
-
 /// SET SUSPEND (671-721, V13b): after the level, an empty reason is 1039 before the value is looked at; then the flag
 /// written, the `channellog` row (19 "suspend reason: <reason>" on ON, 20 "unsuspend reason: <reason>" on OFF), the
 /// relay line, on ON every op deopped (`deopAllOnChan`, which does nothing unless X is in the channel and opped), then
@@ -173,7 +161,7 @@ async fn suspend(
         .await;
     let line = format!(
         "{} ({}) has {verb} {}",
-        nick(net, req),
+        sender_nick(net, req),
         set.user.user_name,
         set.chan.name
     );

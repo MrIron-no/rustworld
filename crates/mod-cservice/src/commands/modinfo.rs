@@ -25,7 +25,7 @@ use crate::channel::LEVEL_OP;
 use crate::commands::adduser::{INVAL_ACCESS, MANAGER_NOTE_BELOW, MAX_ACCESS, c_atoi};
 use crate::commands::chaninfo::NOT_REGISTERED;
 use crate::commands::common::modif_by;
-use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS};
+use crate::commands::force::{CHAN_NOT_REG, INSUF_ACCESS, INSUF_ACCESS_TEXT};
 use crate::commands::op::LEVEL_VOICE;
 use crate::commands::remuser::DOESNT_HAVE_ACCESS;
 use crate::commands::responses::{self, Response};
@@ -55,8 +55,6 @@ pub const AUTOMODE_NONE: i32 = 81;
 pub const AUTOMODE_INVITE: i32 = 178;
 /// `language::acc_modif` (responses.h 224).
 pub const ACC_MODIF: i32 = 188;
-/// The `insuf_access` default of MODINFO (MODINFOCommand.cc 78 and the others).
-const INSUF_DEFAULT: &str = "Sorry, you have insufficient access to perform that command.";
 
 /// MODINFO (see the module documentation).
 pub async fn modinfo(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {
@@ -97,7 +95,7 @@ pub async fn modinfo(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>
     };
     let level = m.effective_access_level(ctx, user.id, chan_id, true, req.now_db);
     if level < required {
-        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_DEFAULT);
+        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_ACCESS_TEXT);
         m.notice(ctx, req.from, &text);
         return false;
     }
@@ -177,7 +175,7 @@ fn tell(m: &mut Cservice, ctx: &Ctx, req: &Request<'_>, lang: Option<i32>, r: Re
 async fn totp(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>, user: &User) -> bool {
     let lang = Some(user.language_id);
     if m.admin_access_level(Some(ctx), user, false, req.now_db) < ADMIN_LEVEL_MODINFO {
-        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_DEFAULT);
+        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_ACCESS_TEXT);
         m.notice(ctx, req.from, &text);
         return false;
     }
@@ -248,7 +246,7 @@ async fn invite(
 ) -> bool {
     let lang = Some(user.language_id);
     if m.access_level(user.id, chan.id) == 0 {
-        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_DEFAULT);
+        let text = m.texts().response(lang, INSUF_ACCESS, INSUF_ACCESS_TEXT);
         m.notice(ctx, req.from, &text);
         return false;
     }
