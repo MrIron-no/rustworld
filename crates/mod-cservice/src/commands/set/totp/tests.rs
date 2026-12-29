@@ -332,3 +332,78 @@ async fn confirm_without_key_and_failed() {
     );
     assert_eq!(cached_flags(&m, "carol") & user_flags::F_TOTP_ENABLED, 0);
 }
+
+/// The token of CONFIRM is never logged: an admin's CONFIRM, with and without `-force` (any case), gets its command
+/// log record and its `adminlog` row with `***` for the token (GNUWorld's commented-out block would have logged it in
+/// both, cservice.cc 866-904); another SET is logged as typed.
+#[tokio::test]
+async fn confirm_token_is_never_logged() {
+    use crate::commands::acltest::ERIN;
+    use crate::commands::chantest::adminlog;
+    use crate::dispatch::COMMAND_TARGET;
+
+    let setup = format!("UPDATE users SET totp_key = '{KEY}' WHERE id = 1;");
+    let Some((mut m, ctx, log, net, db)) = started_with("set_totp_confirm_log", ON, &setup).await
+    else {
+        return;
+    };
+    let t = token(KEY, 0);
+    let _ = logged();
+    assert_eq!(
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &net,
+            ERIN,
+            &format!("set totp confirm {t}")
+        )
+        .await,
+        (true, vec![notice(ERIN, WARNING)])
+    );
+    assert_eq!(
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &net,
+            ERIN,
+            &format!("SET TOTP CONFIRM {t} -force")
+        )
+        .await,
+        (true, vec![notice(ERIN, "TOTP Authentication is ENABLED")])
+    );
+    let (ok, _) = run(&mut m, &ctx, &log, &net, ERIN, "SET INVISIBLE on").await;
+    assert!(ok);
+    let records = logged();
+    assert!(
+        records.iter().all(|(_, text)| !text.contains(&t)),
+        "{records:?}"
+    );
+    let commands: Vec<&str> = records
+        .iter()
+        .filter(|(target, _)| *target == format!("module::cservice::{COMMAND_TARGET}"))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            "SET totp confirm *** by erin!er@plain.example",
+            "SET TOTP CONFIRM *** -force by erin!er@plain.example",
+            "SET INVISIBLE on by erin!er@plain.example",
+        ]
+    );
+    let rows = adminlog(&db.pool).await;
+    assert!(
+        rows.iter().all(|(_, _, args)| !args.contains(&t)),
+        "{rows:?}"
+    );
+    assert_eq!(
+        rows,
+        [
+            (1, "SET".into(), "totp confirm ***".into()),
+            (1, "SET".into(), "TOTP CONFIRM *** -force".into()),
+            (1, "SET".into(), "INVISIBLE on".into()),
+        ]
+    );
+}

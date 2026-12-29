@@ -47,7 +47,7 @@ use crate::flood::{Limits, Sender, Trip};
 mod ctcp;
 mod lines;
 pub use self::ctcp::{ctcp_reply, version};
-pub use self::lines::{command_log_text, notice_lines, words};
+pub use self::lines::{command_log_text, notice_lines, redacted_args, words};
 
 /// The log sub-target of the commands run (GNUWorld's `commands` logger, cservice.cc 175).
 pub const COMMAND_TARGET: &str = "commands";
@@ -724,8 +724,8 @@ impl Cservice {
 
     /// The `adminlog` row of a command that succeeded (cservice.cc 866-880), when [`Cservice::admin_log_user`] wants
     /// one, or with `anyway` for user `user_id` whatever its admin level is now (V13g): the user, the command, its
-    /// arguments joined by one space, the database time and the client's real `nick!ident@host` (S6: both texts cut
-    /// to 255 bytes). Independent of `log_commands`.
+    /// arguments ([`redacted_args`]) joined by one space, the database time and the client's real `nick!ident@host`
+    /// (S6: both texts cut to 255 bytes). Independent of `log_commands`.
     async fn admin_log(
         &self,
         ctx: &Ctx,
@@ -741,7 +741,7 @@ impl Cservice {
         let Some(store) = &self.store else {
             return;
         };
-        let args = req.words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
+        let args = redacted_args(name, &req.words).join(" ");
         let by = crate::commands::common::real_nick_user_host(net, req.from).unwrap_or_default();
         if let Err(e) =
             crate::store::logs::insert_adminlog(store.pool(), user.id, name, &args, req.now_db, &by)
