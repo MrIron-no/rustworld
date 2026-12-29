@@ -142,8 +142,9 @@ async fn flag(
             m.deop_all_unauthed_on_chan(ctx, net, &set.chan.name, req.now_db);
         }
         (Flag::Autotopic, true) => m.do_auto_topic(ctx, net, id, req.now_db),
-        // V8: the join is counted only when X was out (`join_registered_channel`).
-        (Flag::Autojoin, true) => m.join_registered_channel(ctx, id),
+        // V8: the join is counted only when X was out, and not sent when X is a member already
+        // (`join_registered_channel`).
+        (Flag::Autojoin, true) => m.join_registered_channel(ctx, net, id),
         (Flag::Autojoin, false) => {
             set_status(m, ctx, req, &set.option, &set.chan.name, on);
             // V8 (CS-70): GNUWorld parts and counts down whether or not X is in the channel (1357-1360).

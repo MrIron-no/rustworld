@@ -272,10 +272,8 @@ pub async fn set(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) ->
         value,
         reason,
     };
-    if set.option == "LOCKED"
-        && let Some(done) = admin::locked(m, ctx, net, req, &set).await
-    {
-        return done;
+    if set.option == "LOCKED" {
+        return admin::locked(m, ctx, net, req, &set).await;
     }
     if set.chan.has(channel_flags::F_LOCKED)
         && m.admin_access_level(Some(ctx), &set.user, false, req.now_db) < LEVEL_LOCKED

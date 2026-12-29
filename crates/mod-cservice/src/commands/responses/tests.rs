@@ -116,7 +116,7 @@ fn the_set_texts_are_gnuworlds() {
     );
     assert_eq!(
         by_id(1052),
-        "TOTP key validation failed due to an error, please contact a CService representative"
+        "TOTP key validation failed due to an error, please contact CService representative"
     );
     assert_eq!(
         by_id(1054),

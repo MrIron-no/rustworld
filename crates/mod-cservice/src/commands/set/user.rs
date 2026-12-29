@@ -10,8 +10,10 @@ use super::{invalid_option, on_off, syntax_on_off};
 use crate::Cservice;
 use crate::cache::records::{User, user_flags};
 use crate::commands::chaninfo::NOT_REGISTERED;
+use crate::commands::mode::sender_nick;
 use crate::commands::responses;
 use crate::dispatch::Request;
+use crate::levels::Written;
 use crate::store::texts::{Arg, atoi, fill};
 
 /// `language::invis_on` (responses.h 132).
@@ -105,14 +107,6 @@ fn own(m: &mut Cservice, ctx: &Ctx, req: &Request<'_>, r: responses::Response, a
     m.notice(ctx, req.from, &fill(&text, args));
 }
 
-/// The sender's nick (`theClient->getNickName()`).
-fn nick(net: &State, req: &Request<'_>) -> String {
-    net.users
-        .get(&req.from)
-        .map(|u| u.nick.clone())
-        .unwrap_or_default()
-}
-
 /// INVISIBLE, NOADDUSER, AUTOHIDE and CERTONLY (SETCommand.cc 82-197): ON sets the flag, OFF clears it, each with its
 /// reply; another value is the syntax line; all true. CERTONLY ON needs a fingerprint (V5: GNUWorld's `hasFP` always
 /// finds one, CS-65); its account flag is pushed by the reload of the row (V6, CS-68). AUTOHIDE is read at login
@@ -155,9 +149,9 @@ async fn flag(
 }
 
 /// DISABLEAUTH (SETCommand.cc 223-265): ON by an admin (admin level above 0) sets `F_NOADMIN`, 1030 and the relay
-/// line, and sets `admin_log_anyway` when the flag was written, so the row is logged as the admin it was (V13g,
-/// CS-74); OFF with the flag clears it, 1031 and the relay line; else `invalid_option`; another value the syntax line.
-/// All true.
+/// line, and sets `admin_log_anyway` when the UPDATE touched the row (`Written::Done(true)`), so the row is logged as
+/// the admin it was (V13g, CS-74); OFF with the flag clears it, 1031 and the relay line; else `invalid_option`; another
+/// value the syntax line. All true.
 async fn disableauth(
     m: &mut Cservice,
     ctx: &Ctx,
@@ -181,13 +175,13 @@ async fn disableauth(
                     &req.nick_user_host,
                 )
                 .await;
-            if written.ok() {
+            if written == Written::Done(true) {
                 m.admin_log_anyway = true;
             }
             own(m, ctx, req, responses::DISABLEAUTH_ON, &[]);
             let line = format!(
                 "{} ({}) set DISABLEAUTH on!",
-                nick(net, req),
+                sender_nick(net, req),
                 user.user_name
             );
             m.log_admin_message(ctx, net, &line);
@@ -208,7 +202,7 @@ async fn disableauth(
             own(m, ctx, req, responses::DISABLEAUTH_OFF, &[]);
             let line = format!(
                 "{} ({}) set DISABLEAUTH off!",
-                nick(net, req),
+                sender_nick(net, req),
                 user.user_name
             );
             m.log_admin_message(ctx, net, &line);

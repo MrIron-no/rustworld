@@ -321,8 +321,10 @@ impl Cservice {
 
     /// X into registered channel `channel_id`, as JOIN (JOINCommand.cc 87-89) and SET AUTOJOIN ON (SETCommand.cc
     /// 1341-1343) do it: `in_chan` set, a burst join with op, `+R` and the channel's TS (`xClient::Join(name, "+R",
-    /// channel_ts, true)`; a TS of 0 is the channel's own), the join count up unless X was in it already.
-    pub fn join_registered_channel(&mut self, ctx: &Ctx, channel_id: i32) {
+    /// channel_ts, true)`; a TS of 0 is the channel's own), the join count up unless X was in it already. When X is
+    /// already a member of the network channel the join is not sent: `JoinChannel` (server.cc 1474-1479) logs "Client
+    /// attempted to join channel more than once" and sends nothing; `in_chan` and the count are still set.
+    pub fn join_registered_channel(&mut self, ctx: &Ctx, net: &State, channel_id: i32) {
         let Some(c) = self.cache.channel_mut(channel_id) else {
             return;
         };
@@ -334,6 +336,9 @@ impl Cservice {
         let Some(me) = ctx.my_pseudo() else {
             return;
         };
+        if net_channel(net, &name).is_some_and(|chan| chan.members.contains_key(&me)) {
+            return;
+        }
         self.act(
             ctx,
             Action::BurstJoin {

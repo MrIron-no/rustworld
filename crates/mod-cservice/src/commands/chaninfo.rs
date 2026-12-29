@@ -57,6 +57,8 @@ pub const EV_USER_COMMENT: i32 = 5;
 pub const EV_CHANNEL_PURGE: i32 = 8;
 /// `sqlChannel::EV_SUSPEND` (sqlChannel.cc 101).
 pub const EV_CHANNEL_SUSPEND: i32 = 19;
+/// `sqlChannel::EV_UNSUSPEND` (sqlChannel.cc 102).
+pub const EV_CHANNEL_UNSUSPEND: i32 = 20;
 /// The level of a channel's owners, whose channels an IRC operator is shown (CHANINFOCommand.cc 239, 403).
 pub const OWNER_LEVEL: i32 = 500;
 /// `adminlevel::linkedusers` (levels.h).

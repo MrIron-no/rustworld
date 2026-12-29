@@ -282,7 +282,7 @@ OFF it clears.
     true); no stored key → "Before confirming TOTP it must be enabled using /msg %s set TOTP on" (1051, true); the
     token is word 3 as typed, checked with `auth::crypto::totp_valid(&user.totp_key, token, req.now)` (the check
     LOGIN uses, auth/mod.rs 312-318, at the local clock as `time(NULL)`): `Err` → "TOTP key validation failed due to
-    an error, please contact a CService representative" (1052) and an ERROR log naming the user (not the token),
+    an error, please contact CService representative" (1052) and an ERROR log naming the user (not the token),
     **false**; `Ok(false)` → "TOTP validation failed, invalid key, please make sure your device is configured
     properly with the correct key" (1053), **false**; exactly 4 words → "WARNING:  This will enable time-based OTP
     (one time passwords).  Once enabled, in order to login you will require a device to generate the OTP token which
@@ -775,7 +775,8 @@ the one target directory.
     a fingerprint; V9 a 301-380 character description; V10 a mode string over 26 characters, which X's copy A,
     still at `VARCHAR(26)`, does not store while X2's widened copy B does (the reseed restores copy B from A, and X2's
     restart widens it again); V13d nothing, since TOTP is off on X2; V13g an admin's DISABLEAUTH ON adminlog row,
-    in X2's copy only; V8; B2 and R7 as before; J10 for account flags). Earlier stages' cases that expected SET to be unknown (tag P5) are re-tagged.
+    in X2's copy only; V13e an admin's `SET TOTP CONFIRM x`, whose adminlog row holds the word on X and `***` on X2;
+    V8; B2 and R7 as before; J10 for account flags). Earlier stages' cases that expected SET to be unknown (tag P5) are re-tagged.
   - Then the regression with the phase 7 binary on the csdiff mesh, each after a fresh reseed and an X2 restart and
     warm-up: `diff.py` (stages 1-2), `--login-only`, `--read-only`, `--presence-only`, `--acl-only`, `--set-only`.
   - Results in `specs/cservice-diff-phase-7.md` (as phase 6's: the run's setup, the result table per stage, the

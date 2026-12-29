@@ -33,8 +33,10 @@ pub const IMMUNE_NOFORCE: i32 = 1000;
 /// `sqlChannel::EV_FORCE` (sqlChannel.cc 84).
 pub const EV_FORCE: i32 = 6;
 
-/// The insufficient-access text of FORCE and UNFORCE (FORCECommand.cc 53-55, UNFORCECommand.cc 52-53).
-const INSUF_ACCESS_TEXT: &str = "Sorry, you have insufficient access to perform that command.";
+/// The `insuf_access` default of FORCE and UNFORCE (FORCECommand.cc 53-55, UNFORCECommand.cc 52-53), the same in
+/// MODINFO, SUSPEND, UNSUSPEND and SET NOFORCE (SETCommand.cc 795-799).
+pub(crate) const INSUF_ACCESS_TEXT: &str =
+    "Sorry, you have insufficient access to perform that command.";
 
 /// FORCE `<#channel>`.
 pub async fn force(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -> bool {

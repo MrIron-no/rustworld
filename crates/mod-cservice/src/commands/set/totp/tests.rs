@@ -26,7 +26,7 @@ const TO_CONFIRM: &str = "To confirm TOTP activation please configure your devic
 const USAGE: &str = "Usage: /msg X set totp CONFIRM <token>";
 const ENABLE_FIRST: &str = "Before confirming TOTP it must be enabled using /msg X set TOTP on";
 const KEY_ERROR: &str =
-    "TOTP key validation failed due to an error, please contact a CService representative";
+    "TOTP key validation failed due to an error, please contact CService representative";
 const BAD_TOKEN: &str = "TOTP validation failed, invalid key, please make sure your device is configured properly with the correct key";
 const WARNING: &str = "WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to \
                        login you will require a device to generate the OTP token which has the stored secret key.  \

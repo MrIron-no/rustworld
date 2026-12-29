@@ -342,11 +342,17 @@ pub enum Install {
 
 /// The schema of the search path that holds GNUWorld's `users` table.
 async fn gnuworld_schema(pool: &PgPool) -> Result<String, sqlx::Error> {
+    schema_of(pool, "users").await
+}
+
+/// The first schema of the search path that holds a table named `table`.
+async fn schema_of(pool: &PgPool, table: &str) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT table_schema::text FROM information_schema.tables \
-         WHERE table_name = 'users' AND table_schema = ANY (current_schemas(false)) \
+         WHERE table_name = $1 AND table_schema = ANY (current_schemas(false)) \
          ORDER BY array_position(current_schemas(false), table_schema::name) LIMIT 1",
     )
+    .bind(table)
     .fetch_one(pool)
     .await
 }
@@ -525,7 +531,8 @@ pub(crate) async fn widen_channel_mode_waiting(
     pool: &PgPool,
     lock_timeout_ms: u32,
 ) -> Result<Widen, sqlx::Error> {
-    let schema = gnuworld_schema(pool).await?;
+    // `channels` found as the install script finds it (cservice-triggers.sql), not through `users`.
+    let schema = schema_of(pool, "channels").await?;
     let mut tx = pool.begin().await?;
     sqlx::query(&format!("SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
         .execute(&mut *tx)

@@ -597,7 +597,7 @@ level included; a suspended channel gives 0): below the option's level `You do n
 | NOOP | 500 | ON/OFF; ON deops every op (but `+k` services), when X is in the channel and opped |
 | STRICTOP | 500 | ON/OFF; ON deops every op not logged in with access 100 or more |
 | AUTOTOPIC | 450 | ON/OFF; ON sets the topic `<description> ( <url> )` (the description alone without a URL) |
-| AUTOJOIN | 500 | ON/OFF; ON makes X join (opped, with `+R` and the channel's TS), OFF makes it part after the reply. The join count of `STATUS *` goes up only when X was not in the channel, and OFF parts and counts down only when X is in it (GNUWorld counts and parts regardless: V8). A forced admin on a suspended channel can make X join it, as JOIN (V13h) |
+| AUTOJOIN | 500 | ON/OFF; ON makes X join (opped, with `+R` and the channel's TS; nothing is sent when X is in the channel already, as GNUWorld), OFF makes it part after the reply. The join count of `STATUS *` goes up only when X was not in the channel, and OFF parts and counts down only when X is in it (GNUWorld counts and parts regardless: V8). A forced admin on a suspended channel can make X join it, as JOIN (V13h) |
 | USERFLAGS | 450 | `NONE`, `OP`, `VOICE` or 0-2: the automode ADDUSER gives a new level; without a value the current one is shown. Anything else is `Invalid USERFLAGS setting. Correct values are NONE, OP or VOICE.`; this and too low an access fail the command |
 | DESCRIPTION, DESC | 450 | `… DESC [text]`: at most 380 bytes and 300 characters (`The DESCRIPTION can be a maximum of 380 chars!`, then `… 300 chars!`; GNUWorld takes 380 bytes, which the database's 300-character column cannot hold: V9); `DESCRIPTION for <channel> is: <text>` or `… is cleared.`; with AUTOTOPIC the topic follows |
 | URL | 450 | `… URL [url]`: at most 128 bytes; `URL for <channel> is: <url>` or `… is cleared.`; with AUTOTOPIC the topic follows |
@@ -614,8 +614,7 @@ enforcement in phase 9; until then they are `ERROR: Invalid channel setting.` (V
 The texts SET hard-codes in English, and those of GNUWorld's commented-out SET TOTP, are looked up in the sender's
 language under RustWorld's ids 1030-1056 (V11, V3; free as 1001-1029 are, [Access-list
 commands](#access-list-commands)), GNUWorld's English the default, so English output is GNUWorld's but for the TOTP
-texts' typos, corrected ("representitive", "represetitive" and "youre"; 1052 also gains an "a": GNUWorld's reads
-"please contact CService represetitive"). [`docs/mod/cservice-responses.sql`](cservice-responses.sql) adds their
+texts' typos, corrected ("representitive", "represetitive" and "youre"). [`docs/mod/cservice-responses.sql`](cservice-responses.sql) adds their
 English rows with the others. The relay-channel lines stay English.
 
 | Id | Default text | Where |
@@ -642,7 +641,7 @@ English rows with the others. The relay-channel lines stay English.
 | 1049 | `To confirm TOTP activation please configure your device with the above key and type /msg %s set TOTP confirm <token>` | SET TOTP ON |
 | 1050 | `Usage: /msg %s set totp CONFIRM <token>` | SET TOTP CONFIRM without a token |
 | 1051 | `Before confirming TOTP it must be enabled using /msg %s set TOTP on` | SET TOTP CONFIRM without a key |
-| 1052 | `TOTP key validation failed due to an error, please contact a CService representative` | SET TOTP CONFIRM whose stored key does not decode |
+| 1052 | `TOTP key validation failed due to an error, please contact CService representative` | SET TOTP CONFIRM whose stored key does not decode |
 | 1053 | `TOTP validation failed, invalid key, please make sure your device is configured properly with the correct key` | SET TOTP CONFIRM with a wrong token |
 | 1054 | `WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to login you will require a device to generate the OTP token which has the stored secret key.  If you are sure, type: /msg %s set totp CONFIRM <token> -force` | SET TOTP CONFIRM with a right token |
 | 1055 | `TOTP Authentication is ENABLED` | SET TOTP CONFIRM -force |
