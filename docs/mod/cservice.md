@@ -101,7 +101,8 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 | `allow_hello` | build switch `ALLOW_HELLO` | false | The HELLO command |
 | `hello_block_period` | `hello_block_period` | `3600` | HELLO floods blocked this long (with `allow_hello`) |
 | `allow_set_maxlogins` | build switch `USE_SETMAXLOGINS` | false | SET MAXLOGINS |
-| `allow_set_totp` | commented out in GNUWorld | false | SET TOTP |
+| `allow_irc_totp` | commented out in GNUWorld | false | SET TOTP ON and CONFIRM (commented out in GNUWorld, SETCommand.cc 349-435); needs `enable_totp` |
+| `totp_qr_url` | hard-coded in GNUWorld's commented-out SET TOTP (SETCommand.cc 384-385) | unset | The URL of SET TOTP ON's QR line, the base32 key in place of its one `%s` (no other `%` allowed); unset or `""`: no QR line |
 | `welcome_newchan_message`, `welcome_newchan_topic` | the same | GNUWorld's congratulations | A newly accepted channel's notice and topic; `""` for none (phase 12) |
 | `neverloggedin_users_expiretime`, `users_expire_days`, `day_seconds` | the same | `21600`, 60, `86400` | Account expiry (phase 12); `users_expire_days = 0` never; a day at least one second |
 | `required_supporters`, `judge_day_seconds`, `noreg_days_on_nosupport`, `require_review`, `decide_on_object`, `decide_on_complete`, `reviews_expire_time`, `pendings_expire_time`, `max_days`, `unique_joins`, `joins`, `min_supporters`, `min_supporters_joins`, `notify_days`, `support_days`, `reviewer_id`, `log_to_admin_console` | the same | 5, `3600`, 1, true, true, false, 100, 30, 2, 3, 5, 3, 1, 1, 1, 1, true | The judge (phase 12); `min_supporters` at most `required_supporters`, as GNUWorld clamps it |
@@ -113,8 +114,11 @@ schema `rustworld_cservice` ([The notify triggers](#the-notify-triggers)).
 ### Switches
 
 GNUWorld's build switches that the port keeps are keys, off by default as in GNUWorld's build: `enable_totp` (TOTP),
-`allow_hello` (HELLO), `allow_set_maxlogins` (SET MAXLOGINS) and `allow_set_totp` (SET TOTP). `enable_totp` and
-`allow_hello` work from phase 3 ([Logins](#logins)); SET lands in phase 7.
+`allow_hello` (HELLO), `allow_set_maxlogins` (SET MAXLOGINS) and `allow_irc_totp` (SET TOTP, which GNUWorld has
+commented out; it also needs `enable_totp`, and with `allow_irc_totp` on and `enable_totp` off the load logs one
+warning that SET TOTP is not available). With its switch off, `SET MAXLOGINS` or `SET TOTP` is answered "Invalid
+option.", as GNUWorld's build answers it. `enable_totp` and `allow_hello` work from phase 3 ([Logins](#logins)); SET
+lands in phase 7.
 
 ### Keys not taken
 

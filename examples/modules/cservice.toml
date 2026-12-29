@@ -57,7 +57,9 @@ enable_totp = false                     # TOTP logins
 allow_hello = false                     # the HELLO command
 hello_block_period = "3600"             # HELLO floods blocked this long (with allow_hello)
 allow_set_maxlogins = false             # SET MAXLOGINS
-allow_set_totp = false                  # SET TOTP
+allow_irc_totp = false                  # SET TOTP ON and CONFIRM (needs enable_totp)
+# The URL of SET TOTP ON's QR line, the key in place of its %s; unset or "": no QR line.
+# totp_qr_url = "https://cservice.undernet.org/genqr.php?code=%s&name=UnderNet"
 
 # Newly accepted channels; "" for none.
 welcome_newchan_message = "Congratulations! Channel %s has been registered!"

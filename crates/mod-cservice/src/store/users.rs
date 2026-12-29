@@ -69,6 +69,86 @@ pub async fn set_flags(pool: &PgPool, id: i32, flags: u32, by: &str) -> Result<(
     Ok(())
 }
 
+/// SET's flag write (V1; `sqlUser::commit`, sqlUser.cc 150-175, of the record with its flags changed): `flags =
+/// (flags | set) & ~clear` in the database, so a bit the web changed since the cache read the row is kept, with
+/// `F_LOGGEDIN` taken out of both masks (never written, R7); `last_updated` and `last_updated_by`. The flags written,
+/// or `None` when the row is gone.
+pub async fn update_flags(
+    pool: &PgPool,
+    id: i32,
+    set: u32,
+    clear: u32,
+    by: &str,
+) -> Result<Option<u32>, sqlx::Error> {
+    let set = set & !user_flags::F_LOGGEDIN;
+    let clear = clear & !user_flags::F_LOGGEDIN;
+    let flags: Option<i32> = sqlx::query_scalar(&format!(
+        "UPDATE users SET flags = (flags | $1) & ~$2, last_updated = {NOW}, last_updated_by = $3 WHERE id = $4 \
+         RETURNING flags"
+    ))
+    // The column is an INT4: the `unsigned int` flags converted as C converts them, and back.
+    .bind(set as i32)
+    .bind(clear as i32)
+    .bind(by)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(flags.map(|f| f as u32))
+}
+
+/// The UPDATE of one column of a user (`$1`) with `last_updated` and `last_updated_by` (`$2`), for id `$3`.
+fn column_update(column: &str) -> String {
+    format!(
+        "UPDATE users SET {column} = $1, last_updated = {NOW}, last_updated_by = $2 WHERE id = $3"
+    )
+}
+
+/// SET LANG's write (SETCommand.cc 331-347): `language_id`; whether the row was there.
+pub async fn set_language(
+    pool: &PgPool,
+    id: i32,
+    language_id: i32,
+    by: &str,
+) -> Result<bool, sqlx::Error> {
+    let sql = column_update("language_id");
+    let done = sqlx::query(&sql)
+        .bind(language_id)
+        .bind(by)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// SET MAXLOGINS' write (SETCommand.cc 315-329): `maxlogins`; whether the row was there.
+pub async fn set_maxlogins(pool: &PgPool, id: i32, n: i32, by: &str) -> Result<bool, sqlx::Error> {
+    let sql = column_update("maxlogins");
+    let done = sqlx::query(&sql)
+        .bind(n)
+        .bind(by)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// SET TOTP ON's write (SETCommand.cc 375-376): `totp_key`; whether the row was there.
+pub async fn set_totp_key(
+    pool: &PgPool,
+    id: i32,
+    key: &str,
+    by: &str,
+) -> Result<bool, sqlx::Error> {
+    let sql = column_update("totp_key");
+    let done = sqlx::query(&sql)
+        .bind(key)
+        .bind(by)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
 /// A `user_sec_history` row (`InsertUserHistory`, cservice.cc 9053-9075).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecHistory<'a> {
