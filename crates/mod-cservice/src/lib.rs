@@ -60,6 +60,7 @@ pub mod sync;
 #[allow(clippy::unwrap_used)]
 pub(crate) mod testkit;
 pub mod text;
+pub mod writes;
 
 use std::time::Duration;
 
@@ -201,6 +202,9 @@ pub struct Cservice {
     sweep_due: bool,
     /// The channel acts refused while the current event is handled (logged once at its end).
     refusals: crate::channel::Refusals,
+    /// Set by a command that wants its adminlog row although the sender's admin level is 0 after it (SET DISABLEAUTH
+    /// ON, V13g); cleared before each command ([`dispatch`]).
+    admin_log_anyway: bool,
 }
 
 impl Cservice {
@@ -229,6 +233,7 @@ impl Cservice {
             last_sweep_ms: None,
             sweep_due: false,
             refusals: crate::channel::Refusals::default(),
+            admin_log_anyway: false,
         }
     }
 
@@ -300,13 +305,16 @@ impl Cservice {
         }
     }
 
-    /// What the load does once the cache is up, at local time `now_ms`: the login delay (R2), the TOTP switch warning
-    /// (R11) and the bindings of the snapshot.
+    /// What the load does once the cache is up, at local time `now_ms`: the login delay (R2), the TOTP switch warnings
+    /// (R11, V3) and the bindings of the snapshot.
     pub(crate) fn loaded(&mut self, ctx: &Ctx, now_ms: u64) {
         let now = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
         self.loaded_at = now;
         self.start_login_delay(self.current_time(now));
         self.warn_totp_switch(ctx);
+        if let Some(warning) = self.config.irc_totp_warning() {
+            ctx.log_event(tracing::Level::WARN, None, warning);
+        }
         self.bind_all(ctx, &ctx.snapshot(), now);
     }
 

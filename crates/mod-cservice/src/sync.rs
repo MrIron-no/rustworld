@@ -379,8 +379,20 @@ impl Cservice {
         }
     }
 
-    /// Reloads the rows of `keys` and applies them.
+    /// Reloads the rows of `keys` and applies them, as notified rows ([`Cservice::reload_with`] from
+    /// [`Origin::Notify`]).
     pub(crate) async fn reload(&mut self, ctx: &Ctx, net: &State, keys: BTreeSet<Key>) {
+        self.reload_with(ctx, net, keys, Origin::Notify).await;
+    }
+
+    /// Reloads the rows of `keys` and applies them, the changes acted on as from `origin`.
+    pub(crate) async fn reload_with(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        keys: BTreeSet<Key>,
+        origin: Origin,
+    ) {
         let Some(pool) = self.store.as_ref().map(|s| s.pool().clone()) else {
             return;
         };
@@ -447,10 +459,11 @@ impl Cservice {
                 ),
             }
         }
-        self.on_changes(ctx, net, Origin::Notify, &changes);
+        self.on_changes(ctx, net, origin, &changes);
     }
 
-    /// Acts on what the cache reports, from `origin`.
+    /// Acts on what the cache reports, from `origin`: the web's auto-topic only for notified rows (not for X's own
+    /// writes, [`Origin::Own`], T4).
     fn on_changes(&mut self, ctx: &Ctx, net: &State, origin: Origin, changes: &[CacheChange]) {
         self.log_clashes(ctx, changes);
         let now_db = self.current_time(Cservice::now());
