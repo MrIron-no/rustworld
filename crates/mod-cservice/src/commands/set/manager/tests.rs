@@ -810,6 +810,47 @@ async fn mode_stores_the_channels_modes() {
     assert_eq!(m.cache.channel(id).unwrap().record.channel_mode, "+n");
 }
 
+/// A DESCRIPTION the database refuses (here a column narrowed to `VARCHAR(10)`): the write fails (logged), the reply
+/// is still GNUWorld's echo (U3), the row and the cache keep the old description, and no topic is set.
+#[tokio::test]
+async fn a_failed_description_write() {
+    let setup = "UPDATE channels SET description = 'old' WHERE name = '#cs-a';";
+    let Some((mut m, ctx, log, net, id, db)) = mgr_started("set_mgr_desc_fail", setup).await else {
+        return;
+    };
+    sqlx::raw_sql(
+        "ALTER TABLE channels ALTER COLUMN description TYPE VARCHAR(10) USING left(description, 10)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let _ = logged();
+    let long = "a much longer description";
+    assert_eq!(
+        run(
+            &mut m,
+            &ctx,
+            &log,
+            &net,
+            ALICE,
+            &format!("SET #cs-a DESC {long}")
+        )
+        .await,
+        (
+            true,
+            vec![notice(ALICE, &format!("DESCRIPTION for #cs-a is: {long}"))]
+        )
+    );
+    assert!(
+        logged()
+            .iter()
+            .any(|(_, t)| t.contains("description") && t.contains(&format!("channel {id}"))),
+        "the failed write logged"
+    );
+    assert_eq!(chan_row(&db.pool).await.1, "old");
+    assert_eq!(m.cache.channel(id).unwrap().record.description, "old");
+}
+
 /// SETCommand.cc 998-1303, 1431-1457, 1661-2027 (V2): phase 9's options, and any other name, are `mode_invalid`
 /// (117), true, for a channel manager too.
 #[tokio::test]

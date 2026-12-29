@@ -29,15 +29,18 @@
 //!
 //! # The `channel_mode` widening
 //!
-//! The same install widens GNUWorld's `channels.channel_mode` from `VARCHAR(26)` to [`CHANNEL_MODE_WIDTH`]
-//! (specs/cservice-deviations.md V10, GNUWorld bug CS-72): SET MODE stores the network channel's whole mode string,
-//! up to 52 characters from ircu2 (`+`, the 14 letters `tnspmirRDcCuMZ`, `k` and `l`, a space, a 23-character key
-//! and its space, a 10-digit limit). It is the one change RustWorld makes to a GNUWorld column. The column's width is
-//! read at every install (`information_schema.columns`, no version needed); below 52 it is altered, which in
-//! PostgreSQL changes only the catalogue (no table rewrite) under a brief ACCESS EXCLUSIVE lock that the lock timeout
-//! bounds. A column at 52 or wider, or `text`, is never touched: the column is never narrowed. The alteration needs
-//! the ownership of `channels`; without it the install is [`Install::NoPrivilege`], naming the column. The uninstall
-//! leaves the column wide (narrowing it could fail on stored rows; GNUWorld reads and writes it whole as a string).
+//! A step of its own after the install, [`widen_channel_mode`], widens GNUWorld's `channels.channel_mode` from
+//! `VARCHAR(26)` to [`CHANNEL_MODE_WIDTH`] (specs/cservice-deviations.md V10, GNUWorld bug CS-72): SET MODE stores the
+//! network channel's whole mode string, up to 52 characters from ircu2 (`+`, the 14 letters `tnspmirRDcCuMZ`, `k` and
+//! `l`, a space, a 23-character key and its space, a 10-digit limit). It is the one change RustWorld makes to a
+//! GNUWorld column. The column's width is read at every load (`information_schema.columns`, no version needed); below
+//! 52 it is altered, in a transaction of its own, which in PostgreSQL changes only the catalogue (no table rewrite)
+//! under a brief ACCESS EXCLUSIVE lock that [`LOCK_TIMEOUT_MS`] bounds. A column at 52 or wider, or `text`, is never
+//! touched: the column is never narrowed. The alteration needs the ownership of `channels`; without it the widening
+//! is [`Widen::NoPrivilege`], and a lock not had in time [`Widen::Locked`]. Neither touches the triggers, which a user
+//! with TRIGGER rights but no ownership still installs: the module logs a warning and a SET MODE string longer than
+//! the column fails to be stored. The install script widens the column too; the uninstall leaves it wide (narrowing
+//! it could fail on stored rows; GNUWorld reads and writes it whole as a string).
 
 use sqlx::PgPool;
 
@@ -159,8 +162,6 @@ struct Found {
     triggers: std::collections::BTreeMap<String, bool>,
     /// Whether the server has `CREATE OR REPLACE TRIGGER` (PostgreSQL 14).
     replace: bool,
-    /// Whether `channels.channel_mode` is narrower than [`CHANNEL_MODE_WIDTH`] (V10).
-    narrow_mode: bool,
 }
 
 impl Found {
@@ -247,17 +248,6 @@ fn steps(schema: Option<&str>, database: &str, found: &Found) -> Vec<Step> {
             privilege: format!("INSERT and UPDATE on table {SCHEMA}.meta"),
         });
     }
-    if found.narrow_mode {
-        let on = qualified(schema, "channels");
-        steps.push(Step {
-            sql: widen_mode(&on),
-            privilege: format!(
-                "ownership of table {on} (to widen channels.channel_mode to VARCHAR({CHANNEL_MODE_WIDTH}): a SET MODE \
-                 string over 26 characters fails to be stored until docs/mod/cservice-triggers.sql is run by the \
-                 table's owner)"
-            ),
-        });
-    }
     steps
 }
 
@@ -287,13 +277,13 @@ pub fn install_script() -> String {
             .map(|(t, _, _)| ((*t).to_owned(), true))
             .collect(),
         replace: true,
-        narrow_mode: false,
     };
     for step in steps(None, "", &found) {
         out.push_str(&step.sql);
         out.push_str(";\n");
     }
-    // The widening only when the column is narrower (never narrowing a wider one or `text`), as the install does.
+    // The widening only when the column is narrower (never narrowing a wider one or `text`), as
+    // [`widen_channel_mode`] does.
     out.push_str(&format!(
         "DO $widen$ BEGIN\n\
          IF (SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'channels' \
@@ -476,7 +466,7 @@ pub(crate) async fn install_waiting(
     Ok(Install::Installed)
 }
 
-/// What [`survey`] finds but the version: the server's version, the triggers and the width of `channel_mode`.
+/// What [`survey`] finds but the version: the server's version and the triggers.
 async fn survey_triggers_only(
     conn: &mut sqlx::PgConnection,
     schema: &str,
@@ -495,21 +485,81 @@ async fn survey_triggers_only(
     .bind(&tables)
     .fetch_all(&mut *conn)
     .await?;
-    // `None` for `text` (or no such column, which the schema check refuses).
-    let width: Option<i32> = sqlx::query_scalar(
-        "SELECT character_maximum_length::int4 FROM information_schema.columns \
-         WHERE table_schema = $1 AND table_name = 'channels' AND column_name = 'channel_mode'",
-    )
-    .bind(schema)
-    .fetch_optional(&mut *conn)
-    .await?
-    .flatten();
     Ok(Found {
         version: None,
         triggers: rows.into_iter().collect(),
         replace: version_num.parse::<u32>().is_ok_and(|v| v >= 140_000),
-        narrow_mode: width.is_some_and(|w| w < CHANNEL_MODE_WIDTH),
     })
+}
+
+/// What [`widen_channel_mode`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Widen {
+    /// `channels.channel_mode` was widened to [`CHANNEL_MODE_WIDTH`].
+    Widened,
+    /// It was already that wide or wider, or `text`, or there is no such column: nothing done.
+    Current,
+    /// The database user may not alter the column (it does not own `channels`): PostgreSQL's message.
+    NoPrivilege {
+        /// PostgreSQL's message.
+        message: String,
+    },
+    /// The alteration waited longer than [`LOCK_TIMEOUT_MS`] for its lock on `channels`, or deadlocked: PostgreSQL's
+    /// message.
+    Locked {
+        /// PostgreSQL's message.
+        message: String,
+    },
+}
+
+/// Widens GNUWorld's `channels.channel_mode` to [`CHANNEL_MODE_WIDTH`] when it is narrower (V10; see the module
+/// documentation), in a transaction of its own, apart from the trigger install. A refusal for want of the table's
+/// ownership is [`Widen::NoPrivilege`], a lock not had within [`LOCK_TIMEOUT_MS`] (or a deadlock) [`Widen::Locked`];
+/// any other failure is the error.
+pub async fn widen_channel_mode(pool: &PgPool) -> Result<Widen, sqlx::Error> {
+    widen_channel_mode_waiting(pool, LOCK_TIMEOUT_MS).await
+}
+
+/// [`widen_channel_mode`] waiting at most `lock_timeout_ms` for its lock.
+pub(crate) async fn widen_channel_mode_waiting(
+    pool: &PgPool,
+    lock_timeout_ms: u32,
+) -> Result<Widen, sqlx::Error> {
+    let schema = gnuworld_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(&format!("SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
+        .execute(&mut *tx)
+        .await?;
+    // No row: no such column (which the schema check refuses); a `NULL` width: `text`.
+    let width: Option<Option<i32>> = sqlx::query_scalar(
+        "SELECT character_maximum_length::int4 FROM information_schema.columns \
+         WHERE table_schema = $1 AND table_name = 'channels' AND column_name = 'channel_mode'",
+    )
+    .bind(&schema)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if !width.flatten().is_some_and(|w| w < CHANNEL_MODE_WIDTH) {
+        tx.commit().await?;
+        return Ok(Widen::Current);
+    }
+    let sql = widen_mode(&qualified(Some(&schema), "channels"));
+    if let Err(e) = sqlx::query(&sql).execute(&mut *tx).await {
+        let outcome = if denied(&e) {
+            Widen::NoPrivilege {
+                message: message(&e),
+            }
+        } else if locked(&e) {
+            Widen::Locked {
+                message: message(&e),
+            }
+        } else {
+            return Err(e);
+        };
+        tx.rollback().await?;
+        return Ok(outcome);
+    }
+    tx.commit().await?;
+    Ok(Widen::Widened)
 }
 
 #[cfg(test)]
