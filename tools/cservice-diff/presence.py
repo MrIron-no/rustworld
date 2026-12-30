@@ -60,6 +60,10 @@ class Bots:
         self.args = args
         self.env = dict(os.environ, DOCKER_CONTEXT=diff.DOCKER_CONTEXT)
         self.env.update(read_env(f"{CS_DIR}/artifacts/irc-up/gateway/gnuworld.env"))
+        # compose.yml's default image is the stock build: with NEW_IRCU_FEATURES on (the env file says so) use the image built with it
+        # (gnuworld-up.sh's choice; GW_IMAGE in the environment wins).
+        if "GW_IMAGE" not in self.env and self.env.get("GNUWORLD_NEW_IRCU_FEATURES") == "1":
+            self.env["GW_IMAGE"] = "ircu3-gw/gnuworld:master-dc3d0d43-nif1"
         self.rw_dir = os.path.abspath(args.rw_dir)
         self.pid = None
         self.base_cfg = None

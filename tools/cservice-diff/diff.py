@@ -1409,8 +1409,17 @@ class LoginStage:
         name = f"{n}. {label}: {shown if len(shown) < 70 else shown[:67] + '...'}"
         mesh = None
         if opts.get("mesh"):
+            # With the gateway's network_features on, GNUWorld's AC (a flag push) reaches the mesh a moment after its reply: read until two
+            # reads a second apart agree (at most 8 s); X2's pushes are in the mesh before its reply.
             time.sleep(0.4)
-            st = mesh_accounts(self.token, [c.nick for c in side.clients.values()])
+            nicks = [c.nick for c in side.clients.values()]
+            st = mesh_accounts(self.token, nicks)
+            for _ in range(8):
+                time.sleep(1.0)
+                st2 = mesh_accounts(self.token, nicks)
+                if st2 == st:
+                    break
+                st = st2
             mesh = [f"{lab}: {st.get(c.nick)}" for lab, c in side.clients.items()]
         return name, self.replies(side, marks), mesh
 

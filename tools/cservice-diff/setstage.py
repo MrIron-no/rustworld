@@ -343,58 +343,50 @@ def users_of(steps):
     return out
 
 
-# H1: the image's GNUWorld is built without NEW_IRCU_FEATURES (include/gnuworld_config.h), which compiles SETCommand.cc's AUTOHIDE and
-# CERTONLY (136-199) out: X answers `Invalid option.` to both, whatever the value. X2's replies are checked against what the source
-# would answer (the texts of responses 195-198 and 225, and the usage line), by the user's fingerprints.
+# V5 (bug CS-65): GNUWorld's `hasFP` is always true, so X accepts `SET CERTONLY ON` with no fingerprint; X2 counts the fingerprints
+# (D1) and refuses with `no_fingerprints_registered` (225). The users that have a fingerprint in the seed:
 FP_USERS = {"set_certfp", "set_certon"}
-H1_OPTIONS = {"AUTOHIDE", "CERTONLY"}
+CERTONLY_NOFP = "You currently don't have any fingerprints added to your account\\. For more information, use '/msg X help cert'"
 
 
-def h1_expected(option, value, user):
-    if option == "AUTOHIDE" and value in ("ON", "OFF"):
-        return rf"Your AUTOHIDE setting is now {value}\."
-    if option == "CERTONLY" and value == "ON":
-        return r"Your CERTONLY setting is now ON\." if user in FP_USERS else r"You currently don't have any fingerprints added to your account\. .*"
-    if option == "CERTONLY" and value == "OFF":
-        return r"Your CERTONLY setting is now OFF\."
-    return rf"value of {option} must be ON or OFF"
-
-
-def rule_h1(g, r, kind, step, steps):
-    """H1 (replies): `SET AUTOHIDE` / `SET CERTONLY` (word 1 without `#`) is an invalid option in the image's X; X2's answer is the
-    one the source gives (V5's refusal without a fingerprint included)."""
+def rule_v5(g, r, kind, step, steps):
+    """V5 (replies): `SET CERTONLY ON` by a user with no fingerprint: X says `Your CERTONLY setting is now ON.`, X2 refuses (225)."""
     lab, text = aclstage.step_of(step)
     if kind != "replies" or not lab:
         return None
     ch, opt, rest = step_option(text)
-    if ch is not None or opt not in H1_OPTIONS or g != [f"{lab}: NOTICE Invalid option."] or len(r) != 1:
+    if ch is not None or opt != "CERTONLY" or (rest.split() or [""])[0].upper() != "ON" or len(g) != 1 or len(r) != 1:
         return None
-    value = (rest.split() or [""])[0].upper()
-    user = users_of(steps).get(lab, "")
-    if re.fullmatch(re.escape(lab) + ": NOTICE " + h1_expected(opt, value, user), r[0]):
+    if users_of(steps).get(lab, "") in FP_USERS:
+        return None
+    if g[0] == f"{lab}: NOTICE Your CERTONLY setting is now ON." and re.fullmatch(re.escape(lab) + ": NOTICE " + CERTONLY_NOFP, r[0]):
         return list(g), list(g)
     return None
 
 
-USER_ROW = re.compile(r"^(\S+): flags=(0x[0-9a-f]+) (language_id=.*) last_updated_by=(.*) (totp_key=\S+) last_updated=(\S+)$")
+X_CERTONLY = 16  # the account flag of F_CERTONLY (cservice.h 391-398)
 
 
-def rule_h1_rows(g, r, kind, step, steps):
-    """H1 (rows): the user rows of the users who sent AUTOHIDE or CERTONLY: X2 changed the flag bits (0x9000) and the last update, X did not."""
-    if kind != "db:users":
+def mesh_tag(case, kind, g, r):
+    """The tag of a mesh-account difference, or None. V6 (bug CS-68): `scenario user-certonly`: X's SET CERTONLY never pushes the account
+    flags (`sendAccountFlags` is not called), so the mesh keeps X's old `X_CERTONLY` (a stale 16 after OFF, no 16 after ON) where X2 pushed
+    at once; only that bit differs. Else J10 (the generic rule of aclstage: the flags only)."""
+    if kind != "mesh":
         return None
-    uo = users_of(steps)
-    who = {uo[st[0]] for st in steps if st[0] in uo and step_option(st[1])[0] is None and step_option(st[1])[1] in H1_OPTIONS}
-    gm = {m.group(1): m for m in map(USER_ROW.match, g) if m}
-    nr = []
-    for l in r:
-        m = USER_ROW.match(l)
-        if m and m.group(1) in who and m.group(1) in gm:
-            x = gm[m.group(1)]
-            fl = int(m.group(2), 16) & ~0x9000 | int(x.group(2), 16) & 0x9000
-            l = f"{m.group(1)}: flags={fl:#06x} {m.group(3)} last_updated_by={x.group(4)} {m.group(5)} last_updated={x.group(6)}"
-        nr.append(l)
-    return (g, nr) if nr != r else None
+    if case == "user-certonly" and len(g) == len(r):
+        pat = re.compile(r"^(.*, )(\d+)\)$")
+        ok = False
+        for a, b in zip(g, r):
+            ma, mb = pat.match(a), pat.match(b)
+            if not ma or not mb or ma.group(1) != mb.group(1):
+                return j10(kind, g, r)
+            if ma.group(2) != mb.group(2):
+                if int(ma.group(2)) ^ int(mb.group(2)) != X_CERTONLY:
+                    return j10(kind, g, r)
+                ok = True
+        if ok:
+            return "V6"
+    return j10(kind, g, r)
 
 
 def _drop_extra(r, g, pat):
@@ -536,7 +528,7 @@ def rule_v14(g, r, kind, step, steps):
     return None
 
 
-DECISION_RULES = [("H1", rule_h1), ("H1", rule_h1_rows), ("V2", rule_v2), ("D6", rule_d6), ("D17", rule_d17), ("D7", rule_d7), ("V13g", rule_v13g), ("V13e", rule_v13e), ("V2", rule_v2_rows), ("V9", rule_v9), ("V10", rule_v10), ("V14", rule_v14)]
+DECISION_RULES = [("V5", rule_v5), ("V2", rule_v2), ("D6", rule_d6), ("D17", rule_d17), ("D7", rule_d7), ("V13g", rule_v13g), ("V13e", rule_v13e), ("V2", rule_v2_rows), ("V9", rule_v9), ("V10", rule_v10), ("V14", rule_v14)]
 _CASE_STEPS = {}
 
 
@@ -650,7 +642,8 @@ class SetStage(AclStage):
 
     def record(self, sc, step, kind, gw, rw, extra=None):
         if kind == "mesh":
-            return super().record(sc, step, kind, gw, rw, extra)
+            sc.expect = {"all": lambda k, g, r, case=sc.name: mesh_tag(case, k, g, r)}
+            return diff.LoginStage.record(self, sc, step, kind, gw, rw, extra)
         if kind == "replies-vs-source":
             res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": "same" if gw == rw else "unexpected", "tags": [], "gw": gw, "rw": rw}
             self.results.append(res)
@@ -749,7 +742,7 @@ def reeval(path):
             v, t = ("same", []) if r["gw"] == r["rw"] else ("unexpected", [])
             g, w = r["gw"], r["rw"]
         elif r["kind"] == "mesh":
-            v, t = ("same", []) if r["gw"] == r["rw"] else (("expected", ["J10"]) if j10("mesh", r["gw"], r["rw"]) else ("unexpected", []))
+            v, t = ("same", []) if r["gw"] == r["rw"] else ((("expected", [mesh_tag(r["case"], "mesh", r["gw"], r["rw"])]) if mesh_tag(r["case"], "mesh", r["gw"], r["rw"]) else ("unexpected", [])))
             g, w = r["gw"], r["rw"]
         else:
             v, t, g, w = set_normalise(r["gw"], r["rw"], r["kind"], r["step"], r["case"])

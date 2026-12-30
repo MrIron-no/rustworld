@@ -714,8 +714,8 @@ store::notify::tests.
 
 | # | GNUWorld | Behaviour | RustWorld | Test | Status |
 |---|---|---|---|---|---|
-| S18 | SET 82-161 | INVISIBLE, NOADDUSER, AUTOHIDE: ON/OFF the flag and 96/97, 174/175, 197/198 in the sender's language; another value the syntax line; true | R commands/set/user.rs `flag` | SU::invisible_noadduser_autohide, SU::the_replies_are_in_the_senders_language | same (the write: V1) |
-| S19 | SET 163-197; cs:1702-1712 | CERTONLY: ON accepted whatever the fingerprints (`hasFP` always 1); the account flag not pushed | No fingerprint: 225, nothing written; the flags pushed by the reload | SU::certonly | fixed (V5, V6) |
+| S18 | SET 82-161 | INVISIBLE, NOADDUSER, AUTOHIDE: ON/OFF the flag and 96/97, 174/175, 197/198 in the sender's language; another value the syntax line; true | R commands/set/user.rs `flag` | SU::invisible_noadduser_autohide, SU::the_replies_are_in_the_senders_language | same (the write: V1; AUTOHIDE compared live on the NEW_IRCU_FEATURES image, diff-phase-7: all same) |
+| S19 | SET 163-197; cs:1702-1712 | CERTONLY: ON accepted whatever the fingerprints (`hasFP` always 1); the account flag not pushed | No fingerprint: 225, nothing written; the flags pushed by the reload | SU::certonly | fixed (V5, V6; both seen live on the NEW_IRCU_FEATURES image, diff-phase-7) |
 | S20 | SET 223-265 | DISABLEAUTH: ON by an admin `F_NOADMIN`, 1030, the relay line; OFF with it set clears it, 1031, the relay line; else `invalid_option`; another value the syntax line; true | R commands/set/user.rs `disableauth` | SU::disableauth | same (V11; the adminlog row: V13g) |
 | S21 | SET 267-313 | The user NOPURGE: admin level 0 `invalid_option`; self ON/OFF, or the user of word 2 (`=nick`) with word 3; unknown 73 (true); no value 1032 (false); 1033/1034 with the target's name | R commands/set/user.rs `nopurge` | SU::nopurge | same (V13a, V11) |
 | S22 | SET 315-329 | MAXLOGINS: `atoi` as `unsigned int`; 0 or above 3 1035 (false); else `maxlogins` written, 1036 | R commands/set/user.rs `maxlogins` | SU::maxlogins_off, SU::maxlogins_on | deviation (V12) |

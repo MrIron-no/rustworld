@@ -1,5 +1,8 @@
 # mod.cservice differential run, phase 7
 
+Two runs: the first (stock GNUWorld image, below) and the **NEW_IRCU_FEATURES run** of 2026-12-30 (last section), which compares `SET AUTOHIDE` and
+`SET CERTONLY` live and so supersedes the `H1` row and finding 3 of the first run.
+
 The seventh stage of the differential harness (`tools/cservice-diff/`, "Stage 7" in its README), run on 2026-12-29 and 2026-12-30
 against the irc-up run `irc-up-cs` (port base 34000): GNUWorld's X (master, image `ircu3-gw/gnuworld:master-dc3d0d43-render2`, nick `X`,
 server `services.testnet`, database copy A) and RustWorld's X2 (branch `feat/mod-cservice-phase-7` at b27b94f, the phase 7 binary, linked
@@ -130,3 +133,81 @@ python3 -I tools/cservice-diff/diff.py --set-only --json set.json
 python3 -I tools/cservice-diff/setstage.py --reeval set.json
 python3 -I tools/cservice-diff/diff.py [--login-only | --read-only | --presence-only --rw-dir <X2's directory> | --acl-only] --json run.json
 ```
+
+## The NEW_IRCU_FEATURES run (2026-12-30)
+
+The run of the first section on GNUWorld built **with** `NEW_IRCU_FEATURES`, which the stock image leaves undefined. Master's `SETCommand.cc` 136-199
+(`SET AUTOHIDE`, `SET CERTONLY`) sits behind it, so the first run could only check X2 against the source (`H1`). Setup:
+
+- **Image** `ircu3-gw/gnuworld:master-dc3d0d43-nif1` (55.2 MB content, 247 MB on disk), built from `~/Code/gnuworld-master` (clean, dc3d0d43) with
+  `~/Code/ircu3/contrib/gnuworld-link`'s `Dockerfile.gnuworld`, `GNUWORLD_NEW_IRCU_FEATURES=1`; label `org.ircu3.gnuworld.new-ircu-features=1`; the
+  build log says `==> NEW_IRCU_FEATURES defined` (gnuworld-features.sh sets `#define NEW_IRCU_FEATURES` in `include/gnuworld_config.h`). The
+  `render2` image is kept.
+- **Mesh** restarted (run `5bd3118f`) with the gateway's `[p10] network_features` on (`IRCU3_P10_NETWORK_FEATURES=1`); the env file says
+  `GNUWORLD_NEW_IRCU_FEATURES=1`. The csdiff scripts have a switch for it (`~/.config/ircu3/irc-up-cs/nif` or `CSDIFF_NIF`, its README.txt); the off setup
+  is `CSDIFF_NIF=0 ./start.sh` and the old scripts are `start.sh.pre-nif`, `gnuworld-up.sh.pre-nif`.
+- **X2**: the same phase 7 binary and module config (TOTP, MAXLOGINS off). The restarted mesh needs the phase 5 grant (`channel.burst.ts`,
+  `channel.register`) and `[features] opmode = true`, which the earlier runs had posted by hand and `start.sh` does not give: **the first attempt of this
+  run lacked them** (X2 joined no channel: `STATUS *` said `I am in 0 channels`), so its stage 4 differed for that reason alone; it was discarded and
+  everything reran after `tools/cservice-diff/netcfg-extra.sh` posted the grant. Every stage ran after a reseed and an X2 restart and warm-up
+  (`nifrun.sh`, a copy of `p7run.sh` writing `res/nif/`).
+
+### Result
+
+| Stage | Compared | Same | Expected | Unexpected | First run (stock image) |
+|---|---|---|---|---|---|
+| 1-2 regression (195 cases) | 195 | 180 | 15 | 0 | 180 / 15 / 0 |
+| 3 login | 389 | 326 | 62 | 1 (a flake, below) | 325 / 64 / 0 |
+| 4 read | 442 | 295 | 147 | 0 (`read2`; the first full run had 12, below) | 296 / 144 / 2 |
+| 5 presence | 457 | 403 | 54 | 0 | 403 / 54 / 0 |
+| 6 acl | 529 | 465 | 64 | 0 | 464 / 65 / 0 |
+| 7 SET (33 scenarios) | 758 | 670 | 88 | 0 (rules updated and `setstage.py --reeval` of the saved run; the live run had the `V5` reply unexpected) | 658 / 100 / 0 |
+
+Stage 3 and 6 after the harness fix below (the scenarios that differed rerun alone): stage 3 328 same / 61 expected / 0 unexpected, stage 6 466 / 63 / 0.
+Stages 1, 2 and 5 are the first run's counts exactly (stage 5 plays one service at a time, so X's `AC`s do not meet X2's).
+
+**Tag changes against the first run.**
+
+- `H1` is gone (13 replies and 2 `users` rows). `SET AUTOHIDE` is the same on both sides in all 5 replies; `SET CERTONLY` is the same in 10 of 11.
+- `V5` (new, 1 reply): `user-certonly` step 3, `SET CERTONLY ON` by a user with no fingerprint. X: `Your CERTONLY setting is now ON.` (bug CS-65, `hasFP`
+  is always true); X2: `You currently don't have any fingerprints added to your account. For more information, use '/msg X help cert'` (225). The user's row
+  is the same afterwards (step 4 turns it off again). The rule `V5` checks both texts and that the user has no fingerprint in the seed.
+- `V6` (new, 2 mesh comparisons): `user-certonly`: X never calls `sendAccountFlags` after SET CERTONLY (bug CS-68), so the mesh account of the user keeps the old
+  `X_CERTONLY` bit (16): after ON it still has 0, after OFF it still has 16; X2 pushes at once. Probed apart from the stage: a user with a fingerprint
+  logs in to X, `SET CERTONLY ON` and `OFF`, the mesh reads flags 0 for 60 s. The first full run showed the difference at the OFF steps (X 16, X2 0) and
+  the rerun at the ON steps (X 0, X2 16): X's poll (`update_interval`, 180 s) pushes the flags it has stored, so when it happens between two steps X catches up for
+  a while. The rule tags a mesh difference of the `X_CERTONLY` bit alone in that scenario `V6`.
+- `J10` is gone from stage 3 (2) and stage 6 (2 in the first run, 1 here): with `network_features` on, X's `AC` for `SUSPENDME`, `SUSPEND` and `UNSUSPEND`
+  (`sendAccountFlags`, `#ifdef NEW_IRCU_FEATURES`) reaches the mesh and the flags equal X2's. The README's claim that X sends no flags over the J10 link
+  holds for the stock setup only. Nothing in stage 7 is tagged `J10` now (the earlier two were H1 side effects).
+- Stage 3 `R7` (the final check that no user has `F_LOGGEDIN` in `users.flags`: X 1 user, X2 0 in the first run) is 0 and 0 here: the count depends on whether a
+  session is still bound at the check, not on the setup.
+
+**New differences, classified.**
+
+1. *Mesh account flags read before X's `AC` arrived* (harness artefact). The first full runs of stages 3 and 6 showed `J10` mesh differences for `SUSPENDME`
+   (`suspendme-two-sessions` steps 3, 4) and `strict-global` step 8 (X 4, X2 0: the opposite direction of the first run's). Probing `SUSPENDME` by hand: X's
+   flag push shows in the mesh about a second after its reply (the harness read it 0.4 s after). `diff.py` now reads the mesh until two reads a second apart
+   agree (at most 8 s); the scenarios rerun with it (`suspendme`, the three `*-global` ones) are all `same`.
+2. *`failed-logins-reset-then-alert-again` (R26), one unexpected in the first full stage 3 run*: X sent one failed-login alert to the relay channel, not the two it
+   sends every other time (X2 two). The scenario alone, and the two failed-logins scenarios again, passed. No NEW_IRCU_FEATURES link (the first nif attempt
+   and the first run passed it). Unexplained, not reproduced: one flake of X's alert.
+3. *Stage 4 `STATUS #rd-main` (12 unexpected in the first full run)*: X said `has 2 users (1 operators)` and the channel limit was `+Rl 7`, X2 said 3 users (2 operators);
+   nine `STATUS #rd-main` (`S11`) and three `FORCE` comparisons (`force` steps 10, 15, 42), all the same line pair. A rerun of `status` alone (53 compared, 0 unexpected) and a second full read run
+   `read2` (442 / 295 / 147 / 0) did not show it. Not reproduced, so unclassified: the two services disagreed on how many members the channel had (the channel limit was `+Rl 7`, one
+   below the other runs'), and the evidence does not say which was right; it is one run of two without it, and the first attempt (X2 in no channel) and the stock-image run did not show it.
+4. *`STATUS *`* after the first run's X2 grant gap: `I am in 0 channels` (X2), the effect of the missing scopes (above), not a difference.
+
+No RustWorld parity bug. No new GNUWorld bug: CS-65 and CS-68 are now seen live (`docs/gnuworld-bugs.md` Found column updated; the counts stay 113). Pre-existing tags all hold: stage 1-2 and 5 have the first run's tag counts exactly; stage 3 has its first-run tags (`R26` 2 after the rerun; `J10` and `R7` gone, above); stage 4's
+`read2` has the tags of the first run's phase 6 comparison (`S2` 39, `D19` 56, `S11` 37, `S10c` 20, `S4` 10, `S9` 8, `B2` 8, `R28` 7, `S7` 5, `S12` 4) against `S2` 38 and `D19` 55 in the first
+run, whose two unexpected comparisons were timing and became expected; stage 6 has `B2` 28, `U4c` 14, `U4e` 6, `U4b` 5, `U4d` 4, `R7` 3, `U7` 2, `S6` 2, `U4a` 1, `U4i` 1 as before (`J10` 2 to 1 to 0);
+stage 7's are listed above (`V2` 28, `B2` 31, `R7` 14, `V9` 4, `P11` 4, `V10` 2, `V13g` 2, `D6` 2, `S6` 2, `V13e` 1, `V14` 1, `R28` 1, plus `V5` 1, `V6` 2).
+
+### Harness changes of this run
+
+- `setstage.py`: the `H1` rules removed; `rule_v5`, `mesh_tag` (V6, else `J10`); the live and the `--reeval` verdicts use them.
+- `diff.py`: the mesh read settles (above). `presence.py`: GNUWorld's image follows the env file (`nif1` when `GNUWORLD_NEW_IRCU_FEATURES=1`; the compose default is the
+  stock image, which the presence stage's recreate would have started).
+- `tools/cservice-diff/netcfg-extra.sh` (the grant and opmode post), README "The NEW_IRCU_FEATURES setup".
+- Raw outputs: the session's `scratchpad/res/nif/` (`reg`, `login`, `read`, `read2`, `presence`, `acl`, `set` and the reruns `login-sm`, `login-fl2`, `acl-gl`, `set-cert`, `set-cert2`, `read-st`, `acl-sg`)
+  and `res/nif-noburstts/` (the discarded first attempt).

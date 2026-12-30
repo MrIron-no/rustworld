@@ -42,6 +42,19 @@ base 34000 for this run), each with its own nick and ident.
    run some cases, `--no-flood` to skip the flood case, `-v` to print every reply, `--json FILE` to keep the results).
    The exit status is 1 when a reply differs unexpectedly.
 
+## The NEW_IRCU_FEATURES setup
+
+GNUWorld's `NEW_IRCU_FEATURES` (`include/gnuworld_config.h`, undefined as shipped) turns on the TLS fingerprint after `+z`, `AC` updates for
+account flags (`cservice::sendAccountFlags`, `xServer::UpdateAccountFlags`), the SASL/`CF` announce and `SET AUTOHIDE` / `SET CERTONLY`.
+The gateway's `[p10] network_features` must equal it. `~/.config/ircu3/irc-up-cs/` has a switch (its README.txt): the file `nif` (1 or 0) or
+`CSDIFF_NIF=1|0`; `start.sh` then starts irc-up with `IRCU3_P10_NETWORK_FEATURES=1` and `gnuworld-up.sh` runs the image built with the macro
+(`ircu3-gw/gnuworld:master-dc3d0d43-nif1`, from `~/Code/ircu3/contrib/gnuworld-link` with `GNUWORLD_NEW_IRCU_FEATURES=1`, label
+`org.ircu3.gnuworld.new-ircu-features=1`). After every `start.sh` run `netcfg-extra.sh` there: it signs and posts a network config version with
+X2's extra scopes (`channel.burst.ts`, `channel.register`: without them X2 joins no channel and stages 4-7 differ for that reason alone) and
+`[features] opmode = true` (stage 5). Differences against the stock setup, run for run (2026-12-30): stages 1, 5 and 6 as before, stage 3 loses
+the two `J10` mesh comparisons, stage 6 one `J10` (X now pushes `SUSPEND`'s flag), stage 7 compares AUTOHIDE and CERTONLY (`V5`, `V6`).
+The mesh comparisons wait until two reads a second apart agree: X's `AC` reaches the mesh up to a second after its reply, X2's before.
+
 ## What it compares
 
 Replies from X and X2 to the same client are normalised (X2 becomes X, `cs.testnet` becomes `services.testnet`,
@@ -338,7 +351,7 @@ scenarios of `acl_scenarios()` (`aclstage.py`), 29 of them, about 400 steps:
 
 What is compared, per scenario: the replies of every client for each step (the sender's, the target's when it is online, the
 manager's notes: `ac_o500` is logged in), the channel events, the relay lines (B2 / R28 as stage 3), the mesh account of the
-clients after the steps marked so (J10: the gateway carries no account flags from X), and the rows each copy holds afterwards:
+clients after the steps marked so (J10: on the stock setup the gateway carries no account flags from X; with NEW_IRCU_FEATURES on it does, and the J10 differences go away except `V6`, below), and the rows each copy holds afterwards:
 `levels` of the scenario's channels (access, flags, `suspend_*`, `added_by`, `last_modif_by`; times near now `<now>`, an expiry
 `<now+N s>`), `users` (flags, `last_updated_by`), `userlog`, `notices` and `adminlog`. The suspension forms' durations
 (`prettyDuration`) are rounded to the minute. Expected differences are tagged in `RULES` (R7: X's `F_LOGGEDIN` bit in `users.flags`;
@@ -387,24 +400,26 @@ second topic would show), the mesh account after the steps marked so, the relay 
 `comment`, `channel_mode`, `userflags`), `levels` of the scenario's channels, `channellog` and `adminlog`. A scenario that
 changes something X reacts to (NOOP, STRICTOP, SUSPEND, AUTOTOPIC, AUTOJOIN, X in the channel) ends by undoing it after `!snap`.
 
-Expected differences (`DECISION_RULES` in `setstage.py`; R7, S6, P11, B2 and R28 as before): `H1` (below), `V2` (phase 9's options: X
+Expected differences (`DECISION_RULES` in `setstage.py`; R7, S6, P11, B2 and R28 as before): `V5` and `V6` (below), `V2` (phase 9's options: X
 answers them, X2 says `ERROR: Invalid channel setting.`; the flag bit and the adminlog rows follow), `D6` (KEYWORDS), `V9` (a description of 301-380
 characters: X answers it and its commit fails, X2 refuses it), `V10` (a mode string over 26 characters: X's copy A is `VARCHAR(26)`, X2's is widened),
 `V13g` (the adminlog row of a successful DISABLEAUTH ON, X2 only), `V13e` (`SET TOTP CONFIRM <token>`: `***` in X2's row), `V14` (an operator that was
 in the channel before X's JOIN: X does not know it, so it does not deop it; X2 does) and `J10`. The results are in
-`specs/cservice-diff-phase-7.md`.
+`specs/cservice-diff-phase-7.md` (the first run, on the stock image, and the NEW_IRCU_FEATURES run).
 
 **`noforce-forced` runs on X2 alone.** X segfaults on `SET NOFORCE ON` when a forced admin below 1000 has to be removed (bug CS-69: the erased
 `forceMap` iterator is incremented), and stays down: `reseed.sh` does not start a container that was not running, so a run that crashed X needs
 `docker start ircu3-csdiff-gnuworld` (and a minute) after its next reseed. The scenario's `source` dict holds the replies SETCommand.cc 786-854 sends;
 X2's are compared with them (`replies-vs-source`).
 
-**The image's X has no SET AUTOHIDE and no SET CERTONLY.** The image `ircu3-gw/gnuworld:master-dc3d0d43-render2` is built from master
-(dc3d0d43), whose `SETCommand.cc` puts AUTOHIDE and CERTONLY (136-199) inside `#ifdef NEW_IRCU_FEATURES`; `include/gnuworld_config.h` ships it
-`#undef`ined, so both answer `Invalid option.` (the binary has no `Your CERTONLY setting` string). The snapshot RustWorld follows has no such guard,
-and X2 ports both (V5, V6). Rule `H1` takes X's refusal and checks X2's answer against what the source would say (the texts of responses 195-198,
-225 and the usage line); the `users` rows of those senders are compared with the AUTOHIDE and CERTONLY bits and the last update taken from X. The
-flag writes and the account push of V5 and V6 are covered by the unit tests only.
+**`SET AUTOHIDE` and `SET CERTONLY` need a GNUWorld built with `NEW_IRCU_FEATURES` (H1, retired).** Master (dc3d0d43)'s `SETCommand.cc`
+puts both (136-199) inside `#ifdef NEW_IRCU_FEATURES`, which `include/gnuworld_config.h` ships `#undef`ined. With the stock image
+(`ircu3-gw/gnuworld:master-dc3d0d43-render2`) X answers `Invalid option.`; the stage's first run (2026-12-29/30) could only check X2's answers
+against the source and called that difference `H1`. Run the stage on the NEW_IRCU_FEATURES setup instead (`ircu3-gw/gnuworld:master-dc3d0d43-nif1`
+with the gateway's `[p10] network_features` on: "The NEW_IRCU_FEATURES setup" below) and both options are compared live: AUTOHIDE is the same on
+both sides, and CERTONLY shows `V5` (X accepts `SET CERTONLY ON` with no fingerprint, bug CS-65; X2 refuses with response 225) and `V6` (X
+never pushes the account flag `X_CERTONLY` after `SET CERTONLY`, bug CS-68: the mesh keeps X's old flag; X2 pushes at once). On the stock image
+both options are `Invalid option.` on X and the stage reports them as unexpected (the retired `H1` rule is in the history, commit 03c39cc).
 
 **`V14` (bug CS-75).** `strictop-before`: an unauthed operator is in the channel before X's `JOIN`. X sends `J <chan> <the registered, older TS>`
 and wipes the ops from its own table (`xClient::Join`, `removeAllModes`) while the network keeps them (`@` in NAMES), so its STRICTOP ON deops
