@@ -107,6 +107,7 @@ ledger row that records it, and update the counts at the end.
 | CS-72 | SETCommand.cc:1618-1623 with doc/cservice.sql:159 | SET MODE stores the whole mode string, up to 52 characters from ircu2, in `channel_mode VARCHAR(26)`; the commit's failure is not checked. | A channel with a long key reports modes that are not stored. | code reading | `V10` cservice-deviations | fixed (column widened) |
 | CS-73 | src/Channel.cc:505-523 | `getModeString` writes the limit with no space after it, so an Apass or Upass that follows is joined to it, as in `+lA 50secret `. | With `FEAT_OPLEVELS` on, the stored and burst mode string is garbled. | code reading (sizing the `channel_mode` column, V10) | `V10` cservice-deviations | not ported (`A` and `U` do not exist on the mesh) |
 | CS-74 | cservice.cc:866-868 with SETCommand.cc:223-240 | The adminlog row is decided by the admin level after the command, which SET DISABLEAUTH ON has just made 0. | An admin turning its own access off is never logged. | code reading | `V13g` cservice-deviations | changed |
+| CS-75 | src/client.cc:743-751 with src/Channel.cc:537-545, JOINCommand.cc:88, SETCommand.cc:1332-1345 and cservice.cc:4618-4660 | `xClient::Join` of a channel that already exists, with a join TS older than the channel's creation time (X passes the registered `channel_ts`), calls `Channel::removeAllModes()` on X's own table (every member's op and voice, the modes, the limit) and sends `J <chan> <older ts>`; the network keeps the members' modes. | X's table then has no operators for members that were in the channel before its JOIN or SET AUTOJOIN ON, so `deopAllUnAuthedOnChan` (STRICTOP ON, OPERJOIN) and `deopAllOnChan` (NOOP ON) deop nobody although the network shows them opped (`@` in NAMES). | the differential run of 2026-12-30 (`strictop-before`: J at TS 1798600838 against a channel created at 1798600867, obs still `@` in NAMES from two clients after STRICTOP ON; specs/cservice-diff-phase-7.md) | `V14` cservice-deviations | fixed |
 
 ## mod.ccontrol
 
@@ -169,8 +170,8 @@ ledger row that records it, and update the counts at the end.
 
 | Module | Bugs |
 |---|---|
-| mod.cservice | 74 |
+| mod.cservice | 75 |
 | mod.ccontrol | 16 |
 | mod.dronescan | 20 |
 | core | 2 |
-| **Total** | **112** |
+| **Total** | **113** |

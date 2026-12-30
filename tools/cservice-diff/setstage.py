@@ -413,10 +413,15 @@ def _drop_extra(r, g, pat):
 
 def rule_v13g(g, r, kind, step, steps):
     """V13g: an admin's DISABLEAUTH ON that succeeded has its adminlog row on X2 (GNUWorld decides the row after the command, by the
-    admin level it left, 0)."""
+    admin level it left, 0). Only the rows of the users who sent `SET DISABLEAUTH ON` in this scenario."""
     if kind != "db:adminlog":
         return None
-    nr = _drop_extra(r, g, re.compile(r": SET 'DISABLEAUTH ON' by "))
+    uo = users_of(steps)
+    who = {uo[st[0]] for st in steps if st[0] in uo and step_option(st[1])[0] is None and step_option(st[1])[1] == "DISABLEAUTH"
+           and (step_option(st[1])[2].split() or [""])[0].upper() == "ON"}
+    if not who:
+        return None
+    nr = _drop_extra(r, g, re.compile(r"^(?:" + "|".join(map(re.escape, sorted(who))) + r"): SET 'DISABLEAUTH ON' by "))
     return (g, nr) if nr != r else None
 
 
@@ -434,19 +439,26 @@ CHAN_ROW = re.compile(r"^(\S+): flags=(0x[0-9a-f]+) (.*)$")
 
 
 def rule_v2_rows(g, r, kind, step, steps):
-    """V2: a phase 9 option X accepted left its flag bit in X's `channels` row (X2 answered `mode_invalid` and changed nothing)."""
-    if kind == "db:adminlog" and any(step_option(st[1])[1] in PHASE9 for st in steps):
-        # X's own return value for an option it rejects (TAKEREVENGE ON, JOINMAX 3: false) writes no row; X2's `mode_invalid` is true
-        pat = re.compile(r": SET '#\S+ (?:" + "|".join(sorted(PHASE9)) + r")\b", re.I)
+    """V2: a phase 9 option X accepted left its flag bit in X's `channels` row, and X's own return value (false for an option it rejects,
+    TAKEREVENGE ON, JOINMAX 3) wrote no adminlog row where X2's `mode_invalid` (true) did. Only the channels and options the scenario's
+    phase 9 steps named."""
+    touched = {(step_option(st[1])[0].lower(), step_option(st[1])[1]) for st in steps
+               if step_option(st[1])[0] and step_option(st[1])[1] in PHASE9}
+    if not touched:
+        return None
+    if kind == "db:adminlog":
+        pat = re.compile(r": SET '(?:" + "|".join(re.escape(f"{c} {o}") for c, o in sorted(touched)) + r")\b", re.I)
         nr = _drop_extra(r, g, pat)
         return (g, nr) if nr != r else None
-    if kind != "db:channels" or not any(step_option(st[1])[1] in PHASE9 for st in steps):
+    if kind != "db:channels":
         return None
+    chans = {c for c, _ in touched}
+
     def mask(ls):
         out = []
         for l in ls:
             m = CHAN_ROW.match(l)
-            out.append(f"{m.group(1)}: flags={int(m.group(2), 16) & ~PHASE9_BITS:#010x} {m.group(3)}" if m else l)
+            out.append(f"{m.group(1)}: flags={int(m.group(2), 16) & ~PHASE9_BITS:#010x} {m.group(3)}" if m and m.group(1).lower() in chans else l)
         return out
     ng, nr = mask(g), mask(r)
     return (ng, nr) if (ng, nr) != (g, r) else None
@@ -511,9 +523,10 @@ def rule_v10(g, r, kind, step, steps):
     return (g, nr) if nr != r else None
 
 
-def rule_g1(g, r, kind, step, steps):
-    """G1: an operator who was in the channel before X joined it: X deops only the ops it knows (its channel state has none from
-    before its JOIN); X2 deops the network's. The extra deop line of X2's STRICTOP ON / NOOP ON step."""
+def rule_v14(g, r, kind, step, steps):
+    """V14 (bug CS-75; only `strictop-before`, see `set_normalise`): an operator who was in the channel before X joined it. X's JOIN
+    (`xClient::Join` with the older registered TS) wipes its own table's ops (`removeAllModes`) while the network keeps them, so X deops
+    nobody; X2 deops the network's. The extra deop line of X2's STRICTOP ON step."""
     lab, text = aclstage.step_of(step)
     if kind != "replies" or not lab or step_option(text)[1] not in ("STRICTOP", "NOOP", "AUTOJOIN", "SUSPEND"):
         return None
@@ -523,7 +536,7 @@ def rule_g1(g, r, kind, step, steps):
     return None
 
 
-DECISION_RULES = [("H1", rule_h1), ("H1", rule_h1_rows), ("V2", rule_v2), ("D6", rule_d6), ("D17", rule_d17), ("D7", rule_d7), ("V13g", rule_v13g), ("V13e", rule_v13e), ("V2", rule_v2_rows), ("V9", rule_v9), ("V10", rule_v10), ("G1", rule_g1)]
+DECISION_RULES = [("H1", rule_h1), ("H1", rule_h1_rows), ("V2", rule_v2), ("D6", rule_d6), ("D17", rule_d17), ("D7", rule_d7), ("V13g", rule_v13g), ("V13e", rule_v13e), ("V2", rule_v2_rows), ("V9", rule_v9), ("V10", rule_v10), ("V14", rule_v14)]
 _CASE_STEPS = {}
 
 
@@ -534,8 +547,11 @@ def case_steps(case):
 
 
 def set_normalise(g, r, kind="replies", step="", case=""):
-    g = [mask_dur(l).rstrip() for l in g]
-    r = [mask_dur(l).rstrip() for l in r]
+    # a MODE reply keeps its trailing space (the mode string is compared as sent); everything else is stripped
+    lab, text = aclstage.step_of(step)
+    strip = (lambda l: l) if (kind == "replies" and step_option(text)[1] == "MODE") else (lambda l: l.rstrip())
+    g = [strip(mask_dur(l)) for l in g]
+    r = [strip(mask_dur(l)) for l in r]
     if g == r:
         return "same", [], g, r
     tags = []
@@ -548,6 +564,8 @@ def set_normalise(g, r, kind="replies", step="", case=""):
     for tag, fn in DECISION_RULES:
         if g == r:
             break
+        if tag == "V14" and case != "strictop-before":
+            continue
         res = fn(g, r, kind, step, steps)
         if res:
             g, r = res
@@ -634,7 +652,6 @@ class SetStage(AclStage):
         if kind == "mesh":
             return super().record(sc, step, kind, gw, rw, extra)
         if kind == "replies-vs-source":
-            tags = ["CS-69"] if gw == rw else []
             res = {"case": sc.name, "step": step, "group": sc.group, "kind": kind, "verdict": "same" if gw == rw else "unexpected", "tags": [], "gw": gw, "rw": rw}
             self.results.append(res)
             print(f"{res['verdict'].upper():10s} {sc.name}: {step} (vs source)  (source {len(gw)}, X2 {len(rw)})", flush=True)

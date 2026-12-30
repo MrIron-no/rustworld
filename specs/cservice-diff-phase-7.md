@@ -18,8 +18,8 @@ at `VARCHAR(26)`. No `ERROR` line in X2's log during the runs.
 | 3 login (`--login-only`) | 389 | 325 | 64 | 0 |
 | 4 read (`--read-only`) | 442 | 296 | 144 | 2 (timing, below; clean on rerun) |
 | 5 presence (`--presence-only`) | 457 | 403 | 54 | 0 |
-| 6 acl (`--acl-only`, 29 scenarios) | 529 | 464 | 65 | 0 (after the harness fix below; 5 in the run) |
-| 7 SET (`--set-only`, 33 scenarios, 622 steps) | 758 | 658 | 100 | 0 |
+| 6 acl (`--acl-only`, 29 scenarios) | 529 | 464 | 65 | 0 (fresh run `acl2f` with the final scripts; the first run had 5, below) |
+| 7 SET (`--set-only`, 33 scenarios, 622 steps) | 758 | 658 | 100 | 0 (fresh run `setf` with the final scripts, tags narrowed per case) |
 
 Stages 1-3 are the phase 6 counts exactly. The differences in stages 4-6 and what explains them:
 
@@ -73,7 +73,7 @@ client, the observer's events as a sorted list (so a second topic or join would 
 | V10 | `mode` (the relay line `... varying(26)`, the `channels` row) | The mode string `+tnsmirRDcCuMkl <key> 30` (29 characters): X's commit fails, the row keeps `+smiRkl secretkey 30`; X2's widened copy stores it. |
 | V13g | `disableauth` (the row of each successful DISABLEAUTH ON, 5 rows), `user-misc` (1 row) | X2 writes the adminlog row of an admin's DISABLEAUTH ON (X decides by the level the command left, 0). |
 | V13e | `user-misc` (adminlog) | `SET TOTP CONFIRM 123456` and `SET TOTP CONFIRM x`: the word is in X's row, `***` in X2's (the switches are off, so the reply is `Invalid option.` on both). |
-| G1 | `strictop-before` (1 reply) | An unauthed operator who was in the channel before X joined it: X's STRICTOP ON does not deop him (X's channel state has no op mode for users that were in the channel before its own JOIN: `deopAllUnAuthedOnChan` found no op to deop); X2 deops him. Where the member is opped after X joined (`strictop`, `noop`, `suspend`), both deop the same. Reported below. |
+| V14 | `strictop-before` (1 reply) | An unauthed operator that was in the channel before X joined it: X's STRICTOP ON does not deop it, X2's does (bug CS-75, finding 4). Where the member is opped after X joined (`strictop`, `noop`, `suspend`), both deop the same. |
 | B2, R7, R28, S6, P11 | relay lines (31), `users` rows (13), 1 relay line, 2 (`desc`: an adminlog row of over 255 bytes), 4 (the French replies) | As in the earlier stages. |
 
 ## Findings
@@ -88,12 +88,19 @@ client, the observer's events as a sorted list (so a second topic or join would 
    each forced admin in user-id order its status and `Removed your temporary access of <level> from channel #set-force`; after it the removed
    admins have no access: `insufficient access` for SET, `You don't appear to have a forced access ...` for UNFORCE): 8 comparisons, all same. CS-69's
    **Found** in `docs/gnuworld-bugs.md` says X's crash was observed.
-3. **The image's X is built without `NEW_IRCU_FEATURES`** (H1): SET AUTOHIDE and SET CERTONLY do not exist in it. X2 ports both (V5, V6), so no
-   comparison against X is possible; the harness checks X2's answers against the source (above). Whether the image should be rebuilt with the
-   macro is for the user (it also compiles in the TLS fingerprint burst and the CERT command).
-4. **G1** (above) is X's channel state: a channel that existed before X's own JOIN has no known operators in X. Not added to the bug log: whether it
-   is GNUWorld's (the `JOIN` command's `Channel` object) or the P10 gateway's (no state sent to a service that joins an existing channel) was not
-   checked. X's own AUTOJOIN-at-startup burst sees the channel (stage 6's `strict-*` scenarios).
+3. **The image's X has no SET AUTOHIDE and no SET CERTONLY** (H1). The image is built from master (dc3d0d43), whose `SETCommand.cc` line 136 opens an
+   `#ifdef NEW_IRCU_FEATURES` over AUTOHIDE and CERTONLY (136-199); `gnuworld_config.h` ships the macro undefined. The snapshot RustWorld
+   follows has no such guard (X2 ports both, V5, V6). So no comparison against X is possible; the harness checks X2's answers against the source
+   (above), and V5's refusal and V6's flag push are covered by the unit tests only. Whether the image should be rebuilt with the macro (it also
+   compiles in the TLS fingerprint burst and the CERT command) is for the user.
+4. **V14, GNUWorld bug CS-75 (new): X's JOIN wipes the ops from its own table while the network keeps them.** Probed live (`tools/cservice-diff/g1probe.py <X|X2>`, X
+   and X2, a client creating `#set-strict` at 1798600867, then `set_e500` sends JOIN): X's socket line is `J #set-strict 1798600838`, the
+   registered `channel_ts` of the seed, older than the channel. `xClient::Join` (src/client.cc 743-751) sees a join time older than the
+   channel's creation and calls `removeAllModes()` (src/Channel.cc 537-545) on X's own table, then sends the older TS (JOINCommand.cc 88). The
+   network was not wiped: NAMES from the creator and from a third client after the JOIN and after `SET STRICTOP ON` both show `@gp867o`, so the
+   creator stayed opped; X deopped nobody (`deopAllUnAuthedOnChan` found no op in its table). X2 sends the same J (TS 1798600838), and after
+   `SET STRICTOP ON` its NAMES show the creator without `@` (`M #set-strict -o`). JOIN and SET AUTOJOIN ON share the path. Logged as CS-75 and
+   V14 (X2 deops every unauthed op in the network's state).
 
 Not observable here: V8 (the join count drift of AUTOJOIN ON twice and OFF twice: the count is in memory, and the network sees no second JOIN or PART from either
 side: `autojoin` is the same in all 18 comparisons), V7 beyond the X2-alone check, V1's no-second-topic (`autotopic`: one TOPIC per SET on both sides, the
@@ -111,7 +118,7 @@ topic lines are compared as a list), V3/V12 (switches off).
 
 `set1` (the first complete SET run) had 66 unexpected comparisons: 52 of them after X crashed at the NOFORCE scenario (the rest of the run, `comment`, `chsusp`
 and `misc-options`, had no X to compare); the others were rules not yet written (P11 in the French replies, H1, V13g, V13e, V9, V10, V2's rows and
-adminlog, G1) and `strictop`, whose observer was opped before X joined (G1; the scenario now ops it after, and `strictop-before` keeps the case).
+adminlog, V14) and `strictop`, whose observer was opped before X joined (V14; the scenario now ops it after, and `strictop-before` keeps the case).
 `set2` re-ran the affected scenarios (and found `noforce-forced`'s UNFORCE expectation wrong: the source's text for a user with no forced entry), and
 `set` is the complete run of the final harness.
 

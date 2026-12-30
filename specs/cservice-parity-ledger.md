@@ -766,11 +766,13 @@ store::notify::tests.
   superseded: the token is `***` there and in the command log (S11, V13e).
 - GNUWorld's `level::set::lang` (500), `alwaysop`, `oponly`, `novoice`, `keywords` and `welcome` are read by no ported
   branch (LANG has no level).
-- **Differential stage (task 11)**: tags the tester will need: V2 (phase 9's options), D6 (KEYWORDS), V5 (CERTONLY ON
-  without a fingerprint), V8 (AUTOJOIN's count), V9 (a 301-380 character description), V10 (a mode string over 26
-  characters), V13g (an admin's DISABLEAUTH ON adminlog row, X2's copy only), V13e (an admin's `SET TOTP CONFIRM x`
-  with the switches off: GNUWorld's adminlog row holds the word, X2's `***`), J10 (account flags), B2 and R7 as
-  before.
+- **Differential stage (task 11)**: run 2026-12-29/30 (specs/cservice-diff-phase-7.md): stage 7 0 unexpected. Compared live and expected: V2 (phase 9's
+  options), D6 (KEYWORDS), V9 (a 301-380 character description), V10 (a mode string over 26 characters), V13g (an admin's DISABLEAUTH ON
+  adminlog row, X2's copy only), V13e (the word in X's adminlog row, `***` in X2's), V14 (a member that was in the channel before X's JOIN:
+  X2 deops it, X does not; CS-75), J10, B2, R7. Not comparable live: V3 and V12 (the switches are off in both builds), V8 (the join count is in
+  memory; the network sees no second JOIN), V5 and V6 (the image's X has no SET CERTONLY and no SET AUTOHIDE: master's `#ifdef NEW_IRCU_FEATURES`
+  at SET 136, undefined in the image; X2's replies are checked against the source's texts, the flag write and its push are covered by the unit
+  tests only; H1 in the report).
 
 Status tally (S1-S49; 49 rows): same 22 (S1-S3, S5-S7, S9, S18, S20, S21, S23, S32-S34, S36-S41, S43, S45), deviation
 15 (S4, S10-S16, S22, S25, S26, S28, S29, S46, S48), fixed 6 (S19, S27, S31, S35, S42, S44; S27 counted by its key,

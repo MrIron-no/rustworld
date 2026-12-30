@@ -390,7 +390,7 @@ changes something X reacts to (NOOP, STRICTOP, SUSPEND, AUTOTOPIC, AUTOJOIN, X i
 Expected differences (`DECISION_RULES` in `setstage.py`; R7, S6, P11, B2 and R28 as before): `H1` (below), `V2` (phase 9's options: X
 answers them, X2 says `ERROR: Invalid channel setting.`; the flag bit and the adminlog rows follow), `D6` (KEYWORDS), `V9` (a description of 301-380
 characters: X answers it and its commit fails, X2 refuses it), `V10` (a mode string over 26 characters: X's copy A is `VARCHAR(26)`, X2's is widened),
-`V13g` (the adminlog row of a successful DISABLEAUTH ON, X2 only), `V13e` (`SET TOTP CONFIRM <token>`: `***` in X2's row), `G1` (an operator that was
+`V13g` (the adminlog row of a successful DISABLEAUTH ON, X2 only), `V13e` (`SET TOTP CONFIRM <token>`: `***` in X2's row), `V14` (an operator that was
 in the channel before X's JOIN: X does not know it, so it does not deop it; X2 does) and `J10`. The results are in
 `specs/cservice-diff-phase-7.md`.
 
@@ -399,9 +399,13 @@ in the channel before X's JOIN: X does not know it, so it does not deop it; X2 d
 `docker start ircu3-csdiff-gnuworld` (and a minute) after its next reseed. The scenario's `source` dict holds the replies SETCommand.cc 786-854 sends;
 X2's are compared with them (`replies-vs-source`).
 
-**The image's X has no SET AUTOHIDE and no SET CERTONLY.** `SETCommand.cc` 136-199 sit inside `#ifdef NEW_IRCU_FEATURES`, which
-`include/gnuworld_config.h` ships `#undef`ined, and the image `ircu3-gw/gnuworld:master-dc3d0d43-render2` is built that way: both
-answer `Invalid option.` (the binary has no `Your CERTONLY setting` string). X2 ports both (V5, V6). Rule `H1` takes X's refusal
-and checks X2's answer against what the source would say (the texts of responses 195-198, 225 and the usage line); the `users`
-rows of those senders are compared with the AUTOHIDE and CERTONLY bits and the last update taken from X.
+**The image's X has no SET AUTOHIDE and no SET CERTONLY.** The image `ircu3-gw/gnuworld:master-dc3d0d43-render2` is built from master
+(dc3d0d43), whose `SETCommand.cc` puts AUTOHIDE and CERTONLY (136-199) inside `#ifdef NEW_IRCU_FEATURES`; `include/gnuworld_config.h` ships it
+`#undef`ined, so both answer `Invalid option.` (the binary has no `Your CERTONLY setting` string). The snapshot RustWorld follows has no such guard,
+and X2 ports both (V5, V6). Rule `H1` takes X's refusal and checks X2's answer against what the source would say (the texts of responses 195-198,
+225 and the usage line); the `users` rows of those senders are compared with the AUTOHIDE and CERTONLY bits and the last update taken from X. The
+flag writes and the account push of V5 and V6 are covered by the unit tests only.
 
+**`V14` (bug CS-75).** `strictop-before`: an unauthed operator is in the channel before X's `JOIN`. X sends `J <chan> <the registered, older TS>`
+and wipes the ops from its own table (`xClient::Join`, `removeAllModes`) while the network keeps them (`@` in NAMES), so its STRICTOP ON deops
+nobody; X2 deops it. The rule applies to that scenario only.
