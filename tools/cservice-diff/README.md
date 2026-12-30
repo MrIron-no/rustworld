@@ -352,7 +352,7 @@ and `ac_sus01-15` (suspended levels) on `#ac-rem`, `#ac-mod`, `#ac-uf1`, `#ac-uf
 ## Stage 7: the SET stage (phase 7)
 
 ```
-python3 -I tools/cservice-diff/diff.py --set-only --json set.json          # about 75 minutes
+python3 -I tools/cservice-diff/diff.py --set-only --json set.json          # about 85 minutes
 python3 -I tools/cservice-diff/diff.py --set-only --only noop --only mode   # scenarios whose name contains a word
 python3 -I tools/cservice-diff/setstage.py --reeval set.json               # the verdicts again with the current rules
 ```
@@ -360,8 +360,8 @@ python3 -I tools/cservice-diff/setstage.py --reeval set.json               # the
 Needs what stage 6 needs (a fresh reseed with this directory's `seed.sql`, X2 restarted and warmed up). X2's module config keeps
 `allow_irc_totp`, `enable_totp` and `allow_set_maxlogins` off, as the image's GNUWorld has them (`SET TOTP` and `SET MAXLOGINS`
 are an `Invalid option.` on both sides; the switches-on paths are the unit tests'). `SetStage` (`setstage.py`) is stage 6's
-`AclStage` with SET's scenarios (`set_scenarios()`, 31 of them, about 600 steps) and rows. The pseudo-steps are stage 6's
-(`!connect`, `!quit`, `!join #chan`, `!snap`) and `!raw <line>` (a raw line from a client, for the observer's `MODE`).
+`AclStage` with SET's scenarios (`set_scenarios()`, 33 of them, 622 steps) and rows. The pseudo-steps are stage 6's
+(`!connect`, `!quit`, `!join #chan`, `!snap`) and `!raw <line>` (a raw line from a client, `<<label>>` is that client's nick; for the observer's `MODE`).
 
 - **User options** (`set_x*`, exempt admins of level 1 on `*`; `set_pl*`, plain users): INVISIBLE, NOADDUSER, AUTOHIDE, CERTONLY (a
   user with and one without a fingerprint, the mesh account after each step), LANG (an account in English and one in French,
@@ -387,9 +387,17 @@ second topic would show), the mesh account after the steps marked so, the relay 
 `comment`, `channel_mode`, `userflags`), `levels` of the scenario's channels, `channellog` and `adminlog`. A scenario that
 changes something X reacts to (NOOP, STRICTOP, SUSPEND, AUTOTOPIC, AUTOJOIN, X in the channel) ends by undoing it after `!snap`.
 
-Expected differences (`DECISION_RULES` in `setstage.py`; R7, U7, S6, P11 and B2 as before): `H1` (below), `V2` (phase 9's
-options), `D6` (KEYWORDS), `D17` (NOVOICE, WELCOME), `V8`, `V9`, `V10`, `V13e`, `V13g` and the others the run explains
-(`specs/cservice-diff-phase-7.md`).
+Expected differences (`DECISION_RULES` in `setstage.py`; R7, S6, P11, B2 and R28 as before): `H1` (below), `V2` (phase 9's options: X
+answers them, X2 says `ERROR: Invalid channel setting.`; the flag bit and the adminlog rows follow), `D6` (KEYWORDS), `V9` (a description of 301-380
+characters: X answers it and its commit fails, X2 refuses it), `V10` (a mode string over 26 characters: X's copy A is `VARCHAR(26)`, X2's is widened),
+`V13g` (the adminlog row of a successful DISABLEAUTH ON, X2 only), `V13e` (`SET TOTP CONFIRM <token>`: `***` in X2's row), `G1` (an operator that was
+in the channel before X's JOIN: X does not know it, so it does not deop it; X2 does) and `J10`. The results are in
+`specs/cservice-diff-phase-7.md`.
+
+**`noforce-forced` runs on X2 alone.** X segfaults on `SET NOFORCE ON` when a forced admin below 1000 has to be removed (bug CS-69: the erased
+`forceMap` iterator is incremented), and stays down: `reseed.sh` does not start a container that was not running, so a run that crashed X needs
+`docker start ircu3-csdiff-gnuworld` (and a minute) after its next reseed. The scenario's `source` dict holds the replies SETCommand.cc 786-854 sends;
+X2's are compared with them (`replies-vs-source`).
 
 **The image's X has no SET AUTOHIDE and no SET CERTONLY.** `SETCommand.cc` 136-199 sit inside `#ifdef NEW_IRCU_FEATURES`, which
 `include/gnuworld_config.h` ships `#undef`ined, and the image `ircu3-gw/gnuworld:master-dc3d0d43-render2` is built that way: both
