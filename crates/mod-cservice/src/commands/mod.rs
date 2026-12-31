@@ -4,8 +4,8 @@
 //! what they share ([`common`]). Phase 5: OP, DEOP, VOICE and DEVOICE ([`op`]), INVITE ([`invite`]), TOPIC
 //! ([`topic`]), MODE and CLEARMODE ([`mode`]), KICK ([`kick`]), JOIN and PART ([`joinpart`]). Phase 6: ADDUSER
 //! ([`adduser`]), REMUSER ([`remuser`]), MODINFO ([`modinfo`]), SUSPEND and UNSUSPEND
-//! ([`suspend`]) and ADDCOMMENT ([`addcomment`]), their responses of RustWorld's own ([`responses`]). Each is the
-//! handler of its row of [`crate::dispatch::COMMANDS`].
+//! ([`suspend`]) and ADDCOMMENT ([`addcomment`]), their responses of RustWorld's own ([`responses`]). Phase 7: SET
+//! ([`set`]). Each is the handler of its row of [`crate::dispatch::COMMANDS`].
 
 pub mod access;
 pub mod account;
@@ -24,6 +24,7 @@ pub mod modinfo;
 pub mod op;
 pub mod remuser;
 pub mod responses;
+pub mod set;
 pub mod status;
 pub mod suspend;
 pub mod topic;

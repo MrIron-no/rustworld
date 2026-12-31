@@ -9,7 +9,7 @@
 //! The pseudo-user's keys are RustWorld's (`nick`, `ident`, `host`, `realname`, `umodes`, as the other modules), for
 //! GNUWorld's `nickname`, `username`, `hostname`, `userdescription` and `mode`. GNUWorld's compile switches that the
 //! port keeps are config keys, off by default as in GNUWorld's build: `enable_totp`, `allow_hello`,
-//! `allow_set_maxlogins` and `allow_set_totp`.
+//! `allow_set_maxlogins` and `allow_irc_totp`.
 //!
 //! GNUWorld keys of features that are not ported, and keys nothing reads in RustWorld, are refused naming the key and
 //! why ([`REFUSED`]); the database is the `[core.database]` pool of the module's file, required at load
@@ -154,7 +154,9 @@ struct RawConfig {
     #[serde(default)]
     allow_set_maxlogins: bool,
     #[serde(default)]
-    allow_set_totp: bool,
+    allow_irc_totp: bool,
+    #[serde(default)]
+    totp_qr_url: String,
     #[serde(default = "d_welcome_newchan_message")]
     welcome_newchan_message: String,
     #[serde(default = "d_welcome_newchan_topic")]
@@ -393,8 +395,13 @@ pub struct Config {
     pub allow_hello: bool,
     /// SET MAXLOGINS (GNUWorld's `USE_SETMAXLOGINS` build switch, SETCommand.cc 315-329; off in its build).
     pub allow_set_maxlogins: bool,
-    /// SET TOTP (commented out in GNUWorld, SETCommand.cc 349-434).
-    pub allow_set_totp: bool,
+    /// SET TOTP ON and CONFIRM (commented out in GNUWorld, SETCommand.cc 349-435); needs `enable_totp`
+    /// (specs/cservice-deviations.md V3, D15).
+    pub allow_irc_totp: bool,
+    /// The URL of SET TOTP ON's QR line, the base32 key in place of its one `%s` (GNUWorld's commented-out block
+    /// hard-codes `https://cservice.undernet.org/genqr.php?code=%s&name=UnderNet`, SETCommand.cc 384-385); unset (or
+    /// `""`): no QR line (V3).
+    pub totp_qr_url: Option<String>,
     /// The notice to a newly accepted channel; empty: none (`welcome_newchan_message`, 270).
     pub welcome_newchan_message: String,
     /// The topic of a newly accepted channel; empty: none (`welcome_newchan_topic`, 276).
@@ -541,7 +548,27 @@ fn check_channels(raw: &RawConfig) -> Result<(), ModuleError> {
     Ok(())
 }
 
+/// `totp_qr_url` checked: `""` is unset; else exactly one `%s` and no other `%`.
+fn totp_qr_url(url: String) -> Result<Option<String>, ModuleError> {
+    if url.is_empty() {
+        return Ok(None);
+    }
+    if url.matches('%').count() != 1 || url.matches("%s").count() != 1 {
+        return Err(invalid(
+            "totp_qr_url",
+            "must contain exactly one %s (the key) and no other %",
+        ));
+    }
+    Ok(Some(url))
+}
+
 impl Config {
+    /// The load's warning about the SET TOTP switch (V3): `allow_irc_totp` on while `enable_totp` is off.
+    pub fn irc_totp_warning(&self) -> Option<&'static str> {
+        (self.allow_irc_totp && !self.enable_totp)
+            .then_some("allow_irc_totp is on but enable_totp is off: SET TOTP is not available")
+    }
+
     /// Parses and validates a config table.
     pub fn parse(table: &toml::Table) -> Result<Config, ModuleError> {
         check_refused(table)?;
@@ -609,7 +636,8 @@ impl Config {
             enable_totp: raw.enable_totp,
             allow_hello: raw.allow_hello,
             allow_set_maxlogins: raw.allow_set_maxlogins,
-            allow_set_totp: raw.allow_set_totp,
+            allow_irc_totp: raw.allow_irc_totp,
+            totp_qr_url: totp_qr_url(raw.totp_qr_url)?,
             welcome_newchan_message: raw.welcome_newchan_message,
             welcome_newchan_topic: raw.welcome_newchan_topic,
             users_expire_days: raw.users_expire_days,

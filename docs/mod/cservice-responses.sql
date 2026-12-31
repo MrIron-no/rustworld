@@ -1,4 +1,4 @@
--- mod.cservice: the English rows of RustWorld's own response ids 1007-1029 (docs/mod/cservice.md, "Response ids
+-- mod.cservice: the English rows of RustWorld's own response ids 1007-1056 (docs/mod/cservice.md, "Response ids
 -- of RustWorld's own"). Generated from crates/mod-cservice/src/commands/responses.rs; a test checks that they
 -- agree. Optional: without them X shows the same English texts. A row already there (a translator's) is kept.
 -- Run with GNUWorld's schema on the search path:
@@ -28,6 +28,33 @@ INSERT INTO translations (language_id, response_id, text, last_updated, deleted)
     (1, 1026, 'Done. Added comment to %s', extract(epoch FROM now())::int4, 0),
     (1, 1027, 'Error updating channel status.', extract(epoch FROM now())::int4, 0),
     (1, 1028, 'An error occured while performing this action, the database may be unavailable. Please try again later.', extract(epoch FROM now())::int4, 0),
-    (1, 1029, 'TOTP Authentication is not enabled', extract(epoch FROM now())::int4, 0)
+    (1, 1029, 'TOTP Authentication is not enabled', extract(epoch FROM now())::int4, 0),
+    (1, 1030, 'You have lost the force :(', extract(epoch FROM now())::int4, 0),
+    (1, 1031, 'Welcome back, brave Jedi.', extract(epoch FROM now())::int4, 0),
+    (1, 1032, 'SYNTAX: SET NOPURGE user ON|OFF', extract(epoch FROM now())::int4, 0),
+    (1, 1033, 'NOPURGE setting for %s is now ON', extract(epoch FROM now())::int4, 0),
+    (1, 1034, 'NOPURGE setting for %s is now OFF', extract(epoch FROM now())::int4, 0),
+    (1, 1035, 'Max Logins cannot be greater than 3 or less than 1', extract(epoch FROM now())::int4, 0),
+    (1, 1036, 'Max Logins now set to %i', extract(epoch FROM now())::int4, 0),
+    (1, 1037, 'ERROR: Invalid language selection.', extract(epoch FROM now())::int4, 0),
+    (1, 1038, 'The channel settings for %s have been locked by a cservice administrator and cannot be changed.', extract(epoch FROM now())::int4, 0),
+    (1, 1039, 'No reason given!  You must specify a reason after ON/OFF', extract(epoch FROM now())::int4, 0),
+    (1, 1040, 'The COMMENT can be a maximum of 200 chars!', extract(epoch FROM now())::int4, 0),
+    (1, 1041, 'COMMENT for %s is cleared.', extract(epoch FROM now())::int4, 0),
+    (1, 1042, 'COMMENT for %s is: %s', extract(epoch FROM now())::int4, 0),
+    (1, 1043, 'TOTP is already enabled for your account', extract(epoch FROM now())::int4, 0),
+    (1, 1044, 'Failed to enable TOTP authentication, please contact a cservice representative', extract(epoch FROM now())::int4, 0),
+    (1, 1045, 'TOTP key set.  Your base 32 encoded secret key is: %s', extract(epoch FROM now())::int4, 0),
+    (1, 1046, 'Your key in hex string: %s', extract(epoch FROM now())::int4, 0),
+    (1, 1047, 'For QR representation of your key, visit : %s', extract(epoch FROM now())::int4, 0),
+    (1, 1048, 'Please note, this key will never be presented to you again.  NEVER GIVE YOUR KEY TO ANYONE!', extract(epoch FROM now())::int4, 0),
+    (1, 1049, 'To confirm TOTP activation please configure your device with the above key and type /msg %s set TOTP confirm <token>', extract(epoch FROM now())::int4, 0),
+    (1, 1050, 'Usage: /msg %s set totp CONFIRM <token>', extract(epoch FROM now())::int4, 0),
+    (1, 1051, 'Before confirming TOTP it must be enabled using /msg %s set TOTP on', extract(epoch FROM now())::int4, 0),
+    (1, 1052, 'TOTP key validation failed due to an error, please contact CService representative', extract(epoch FROM now())::int4, 0),
+    (1, 1053, 'TOTP validation failed, invalid key, please make sure your device is configured properly with the correct key', extract(epoch FROM now())::int4, 0),
+    (1, 1054, 'WARNING:  This will enable time-based OTP (one time passwords).  Once enabled, in order to login you will require a device to generate the OTP token which has the stored secret key.  If you are sure, type: /msg %s set totp CONFIRM <token> -force', extract(epoch FROM now())::int4, 0),
+    (1, 1055, 'TOTP Authentication is ENABLED', extract(epoch FROM now())::int4, 0),
+    (1, 1056, 'Invalid option %s', extract(epoch FROM now())::int4, 0)
 ON CONFLICT (language_id, response_id) DO NOTHING;
 COMMIT;

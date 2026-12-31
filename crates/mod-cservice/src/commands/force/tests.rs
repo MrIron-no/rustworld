@@ -255,7 +255,8 @@ async fn adminlog_rows() {
 
 /// The decision of the `adminlog` row (cservice.cc 866-868): an admin's command gets one, but never LOGIN, NEWPASS or
 /// SUSPENDME (`SECURE_ONLY`, whatever it returns); a user with no admin level never; nor does an admin suspended on
-/// `*` (its admin level is 0 after the command).
+/// `*` (its admin level is 0 after the command). With `anyway` (V13g) the admin level is not looked at, but
+/// `SECURE_ONLY` still gets none.
 #[tokio::test]
 async fn the_adminlog_decision() {
     let Some((mut m, ctx, _log, _net, _db)) =
@@ -263,14 +264,23 @@ async fn the_adminlog_decision() {
     else {
         return;
     };
-    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW).is_some());
+    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW, false).is_some());
     for name in crate::dispatch::SECURE_ONLY {
-        assert!(m.admin_log_user(&ctx, 1, name, NOW).is_none(), "{name}");
+        assert!(
+            m.admin_log_user(&ctx, 1, name, NOW, false).is_none(),
+            "{name}"
+        );
+        assert!(
+            m.admin_log_user(&ctx, 1, name, NOW, true).is_none(),
+            "{name}"
+        );
     }
     let alice = user_id(&m, "alice");
-    assert!(m.admin_log_user(&ctx, alice, "HELP", NOW).is_none());
+    assert!(m.admin_log_user(&ctx, alice, "HELP", NOW, false).is_none());
+    assert!(m.admin_log_user(&ctx, alice, "HELP", NOW, true).is_some());
     m.cache.level_mut(1, 1).unwrap().record.suspend_expires = NOW + 1;
-    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW).is_none());
+    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW, false).is_none());
+    assert!(m.admin_log_user(&ctx, 1, "HELP", NOW, true).is_some());
 }
 
 /// `writeChannelLog` for a client not logged in (cservice.cc 5891-5892): `Not Logged In` in place of the user.

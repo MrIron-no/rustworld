@@ -1409,8 +1409,17 @@ class LoginStage:
         name = f"{n}. {label}: {shown if len(shown) < 70 else shown[:67] + '...'}"
         mesh = None
         if opts.get("mesh"):
+            # With the gateway's network_features on, GNUWorld's AC (a flag push) reaches the mesh a moment after its reply: read until two
+            # reads a second apart agree (at most 8 s); X2's pushes are in the mesh before its reply.
             time.sleep(0.4)
-            st = mesh_accounts(self.token, [c.nick for c in side.clients.values()])
+            nicks = [c.nick for c in side.clients.values()]
+            st = mesh_accounts(self.token, nicks)
+            for _ in range(8):
+                time.sleep(1.0)
+                st2 = mesh_accounts(self.token, nicks)
+                if st2 == st:
+                    break
+                st = st2
             mesh = [f"{lab}: {st.get(c.nick)}" for lab, c in side.clients.items()]
         return name, self.replies(side, marks), mesh
 
@@ -1621,6 +1630,8 @@ def main():
     p.add_argument("--read-only", action="store_true", help="run only the phase 4 read stage")
     p.add_argument("--acl", action="store_true", help="after the other stages, run the phase 6 access-list stage (README.md)")
     p.add_argument("--acl-only", action="store_true", help="run only the phase 6 access-list stage")
+    p.add_argument("--set", action="store_true", help="after the other stages, run the phase 7 SET stage (README.md)")
+    p.add_argument("--set-only", action="store_true", help="run only the phase 7 SET stage")
     p.add_argument("--presence", action="store_true", help="after the other stages, run the phase 5 presence stage (README.md)")
     p.add_argument("--presence-only", action="store_true", help="run only the phase 5 presence stage")
     p.add_argument("--rw-dir", help="the presence stage: the directory of X2's rustworld.toml (modules/cservice.toml is rewritten for the idle half)")
@@ -1632,7 +1643,7 @@ def main():
     p.add_argument("-v", "--verbose", action="store_true", help="print the replies of every case")
     args = p.parse_args()
     r = Runner(args)
-    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only or args.acl_only
+    only_stage = args.sync_only or args.login_only or args.read_only or args.presence_only or args.acl_only or args.set_only
     if not only_stage:
         r.run_cases(args.only)
     if not args.no_flood and not args.only and not only_stage:
@@ -1670,6 +1681,11 @@ def main():
         As = aclstage.AclStage(args, r)
         bad += As.run()
         r.results += As.results
+    if args.set or args.set_only:
+        import setstage
+        ss7 = setstage.SetStage(args, r)
+        bad += ss7.run()
+        r.results += ss7.results
     if args.presence or args.presence_only:
         if not args.rw_dir:
             sys.exit("--rw-dir is needed by the presence stage")

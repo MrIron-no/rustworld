@@ -3,7 +3,8 @@
 //!
 //! - `JOIN <#channel>`: after the login check, not registered (7), an access below 450 (3) and X already in the
 //!   channel (167), in that order (access before presence); then the `EV_JOIN` channellog row and X's join with
-//!   `+R`, the channel's TS and op ([`Cservice::join_registered_channel`]).
+//!   `+R`, the channel's TS and op ([`Cservice::join_registered_channel`]; not sent when X is a member of the network
+//!   channel already, as GNUWorld's `JoinChannel`).
 //! - `PART <#channel>`: after the login check, not registered (7), X not in the channel (18) and an access below 500
 //!   (3), in that order (presence before access); then X's part ([`Cservice::part_registered_channel`]) with the
 //!   reason "At the request of `<user>`" and an `EV_PART` row, or for an admin with forced access "At the request of a
@@ -83,7 +84,7 @@ pub async fn join(m: &mut Cservice, ctx: &Ctx, net: &State, req: &Request<'_>) -
     }
     m.write_channel_log(ctx, net, id, req.from, EV_JOIN, "", req.now_db)
         .await;
-    m.join_registered_channel(ctx, id);
+    m.join_registered_channel(ctx, net, id);
     true
 }
 

@@ -11,8 +11,9 @@ Each entry points at the row that records it in a parity ledger or deviations fi
 holds the full detail and the decision. This file only collects the bugs in one place.
 
 GNUWorld source: `/Users/erik/Code/gnuworld`. Paths in **Where** are relative to the module's directory
-(`mod.cservice/`, `mod.ccontrol/`, `mod.dronescan/`). In the core section they are relative to the tree's
-root. Line numbers were checked against that tree when the entry was written.
+(`mod.cservice/`, `mod.ccontrol/`, `mod.dronescan/`). In the core section, and for the `doc/` and `src/` files a
+module's entry names, they are relative to the tree's root. Line numbers were checked against that tree when the
+entry was written. The line numbers refer to GNUWorld branch `feat/core-overhaul` (`ad5b36fc`).
 
 Columns:
 
@@ -91,13 +92,22 @@ ledger row that records it, and update the counts at the end.
 | CS-57 | cservice.cc:6582-6589, 6630-6646 | `NoteChannelManager` passes the already formatted text to `NoteAllAuthedClients` as its printf format. | A `%` in a channel or user name is undefined behaviour: garbage or a crash. | code reading | `U1` cservice-deviations | fixed |
 | CS-58 | cservice.cc:6606-6611 | The notice trim, `DELETE FROM notices WHERE last_updated IN (SELECT MIN(last_updated) ... WHERE user_id = <id> ...)`, has no `user_id` in its outer condition. | Trimming one user's saved notices also deletes every other user's notices of that same second. | differential run (`specs/cservice-diff-phase-6.md`, tag U7) | `U7` cservice-deviations | fixed |
 | CS-59 | cservice.cc:6603-6624; doc/cservice.sql:636 | A note is saved into `notices.message VARCHAR(300)` after the trim has already run, and a failed INSERT is not reported. | A note over 300 bytes is lost silently, and the oldest saved notice has already been trimmed for it. | code reading | phase 6 Notes, cservice-parity-ledger | kept as GNUWorld (RustWorld logs the failure) |
-| CS-60 | REMUSERCommand.cc:176-182; the commits of MODINFO and SUSPEND | The cached level is changed before the commit and kept whether the commit worked or not. REMUSER drops the cached level even when its DELETE failed. | After a failed write, memory and database disagree until a restart. | code reading | `U3`, `U8` cservice-deviations | fixed |
+| CS-60 | REMUSERCommand.cc:176-182; the commits of MODINFO and SUSPEND; SETCommand.cc (every `commit`) | The cached level is changed before the commit and kept whether the commit worked or not. REMUSER drops the cached level even when its DELETE failed. | After a failed write, memory and database disagree until a restart. | code reading | `U3`, `U8`, `V1` cservice-deviations | fixed |
 | CS-61 | UNSUSPENDCommand.cc:51-55 | When the client is not logged in, UNSUSPEND sends `isAuthed`'s notice, then `no_longer_auth` for a NULL user. | The client gets two refusal notices, the second always in English. | code reading | `U4a` cservice-deviations | changed |
 | CS-62 | UNSUSPENDCommand.cc:182-190 | UNSUSPEND asks for a reason and refuses one outside 2-300 bytes, then never stores it. | The reason the admin gave is lost. | code reading | `U4b` cservice-deviations | changed |
 | CS-63 | MODINFOCommand.cc:174, 186, 353, 369, 385 | MODINFO INVITE and the three AUTOMODE branches return false when they succeed. | These changes get no `adminlog` row and are not counted. | code reading | `U4d` cservice-deviations | changed |
 | CS-64 | UNSUSPENDCommand.cc:143-151 | A target without a level on the channel is answered with `not_registered`. | A known user is reported as "I don't know who <user> is." | code reading | `U4i` cservice-deviations | changed |
-| CS-65 | cservice.cc:1702-1712 | `hasFP` returns the row count of `SELECT COUNT(*)`, which is always 1. | CERT ADD's limit on fingerprints never applies. CERT DEL refuses to remove any fingerprint of a CERTONLY user. SET CERTONLY ON is accepted with no fingerprint registered. | code reading | phase 3 Notes, cservice-parity-ledger | not ported (CERT and SET come in later phases) |
+| CS-65 | cservice.cc:1702-1712 | `hasFP` returns the row count of `SELECT COUNT(*)`, which is always 1. | CERT ADD's limit on fingerprints never applies. CERT DEL refuses to remove any fingerprint of a CERTONLY user. SET CERTONLY ON is accepted with no fingerprint registered. | code reading; differential run on the NEW_IRCU_FEATURES image (`specs/cservice-diff-phase-7.md`, tag V5): X accepts `SET CERTONLY ON` with no fingerprint | `V5` cservice-deviations | fixed (SET CERTONLY; CERT comes in phase 10) |
 | CS-66 | cservice.cc:2147-2152 | `rehashMOTD` builds `language_id = 1AND response_id = ...` with no space, after it has erased the MOTD from the cache. | Current PostgreSQL rejects the query, so after a rehash the MOTD is gone. | code reading | phase 1 Notes, cservice-parity-ledger | not ported (MOTD, D19) |
+| CS-67 | SETCommand.cc:359-367 (commented out) | The TOTP key is drawn from `rand()` seeded with the clock (`clock()*745+time(NULL)`), 20 printable bytes (`rand() % 95 + 32`). | A key guessable from the time it was made, of about 131 bits. | code reading | `V4` cservice-deviations | fixed |
+| CS-68 | SETCommand.cc:163-189 | SET CERTONLY changes `F_CERTONLY` without `sendAccountFlags`. The commented-out TOTP CONFIRM (421-428) has the same gap for `F_TOTP_ENABLED`. | The network keeps the old `X_CERTONLY` until the user's next login. | code reading; differential run on the NEW_IRCU_FEATURES image (`specs/cservice-diff-phase-7.md`, tag V6): no `AC` follows `SET CERTONLY ON` or `OFF`, the mesh keeps the old flag | `V6` cservice-deviations | fixed |
+| CS-69 | SETCommand.cc:825-850 | NOFORCE ON erases the current `forceMap` entry inside its loop, then increments the erased iterator, and uses `getUserRecord(<name>)` unchecked. | Undefined behaviour; a crash when a forced user was renamed or deleted. In the differential run X segfaulted on the first NOFORCE ON that removed a forced admin (`specs/cservice-diff-phase-7.md`, `noforce-forced`). | code reading; observed (differential run, 2026-12-30) | `V7` cservice-deviations | fixed |
+| CS-70 | SETCommand.cc:1339-1360 | SET AUTOJOIN ON counts a join when X is in the channel already; OFF counts a part and parts when X is not in it. | The channel count `STATUS *` shows drifts (as CS-54). No second join reaches the network: `xClient::Join` (SETCommand.cc:1342) reaches `JoinChannel` (src/server.cc:1474-1479), which logs "Client attempted to join channel more than once" and sends nothing. | code reading | `V8` cservice-deviations | fixed |
+| CS-71 | SETCommand.cc:1466 | DESCRIPTION allows 380 bytes, but `channels.description` is `VARCHAR(300)` (doc/cservice.sql:152); the commit's failure is not checked. | A description of 301-380 characters is answered and used (its auto-topic shows it) until a restart, but the database never stores it. | code reading | `V9` cservice-deviations | fixed |
+| CS-72 | SETCommand.cc:1618-1623 with doc/cservice.sql:159 | SET MODE stores the whole mode string, up to 52 characters from ircu2, in `channel_mode VARCHAR(26)`; the commit's failure is not checked. | A channel with a long key reports modes that are not stored. | code reading | `V10` cservice-deviations | fixed (column widened) |
+| CS-73 | src/Channel.cc:505-523 | `getModeString` writes the limit with no space after it, so an Apass or Upass that follows is joined to it, as in `+lA 50secret `. | With `FEAT_OPLEVELS` on, the stored and burst mode string is garbled. | code reading (sizing the `channel_mode` column, V10) | `V10` cservice-deviations | not ported (`A` and `U` do not exist on the mesh) |
+| CS-74 | cservice.cc:866-868 with SETCommand.cc:223-240 | The adminlog row is decided by the admin level after the command, which SET DISABLEAUTH ON has just made 0. | An admin turning its own access off is never logged. | code reading | `V13g` cservice-deviations | changed |
+| CS-75 | src/client.cc:743-751 with src/Channel.cc:537-545, JOINCommand.cc:88, SETCommand.cc:1332-1345 and cservice.cc:4618-4660 | `xClient::Join` of a channel that already exists, with a join TS older than the channel's creation time (X passes the registered `channel_ts`), calls `Channel::removeAllModes()` on X's own table (every member's op and voice, the modes, the limit) and sends `J <chan> <older ts>`; the network keeps the members' modes. | X's table then has no operators for members that were in the channel before its JOIN or SET AUTOJOIN ON, so `deopAllUnAuthedOnChan` (STRICTOP ON, OPERJOIN) and `deopAllOnChan` (NOOP ON) deop nobody although the network shows them opped (`@` in NAMES). | the differential run of 2026-12-30 (`strictop-before`: J at TS 1798600838 against a channel created at 1798600867, obs still `@` in NAMES from two clients after STRICTOP ON; specs/cservice-diff-phase-7.md) | `V14` cservice-deviations | fixed |
 
 ## mod.ccontrol
 
@@ -160,8 +170,8 @@ ledger row that records it, and update the counts at the end.
 
 | Module | Bugs |
 |---|---|
-| mod.cservice | 66 |
+| mod.cservice | 75 |
 | mod.ccontrol | 16 |
 | mod.dronescan | 20 |
 | core | 2 |
-| **Total** | **104** |
+| **Total** | **113** |

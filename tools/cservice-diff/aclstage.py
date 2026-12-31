@@ -258,11 +258,19 @@ DECISION_RULES = [("U4a", rule_u4a), ("U4b", rule_u4b), ("U4c", rule_u4c), ("U4d
 _CASE_STEPS = {}
 
 
-def case_steps(case):
-    """The steps of scenario `case` (empty for an unknown one)."""
+def case_steps(case, cumulative=False):
+    """The steps of scenario `case` (empty for an unknown one); cumulative: those of every scenario up to and including it (the rows
+    a scenario leaves in the databases stay for the later ones, so a difference an earlier scenario made on purpose shows in theirs)."""
     if not _CASE_STEPS:
         _CASE_STEPS.update({sc.name: sc.steps for sc in acl_scenarios()})
-    return _CASE_STEPS.get(case, [])
+    if not cumulative:
+        return _CASE_STEPS.get(case, [])
+    out = []
+    for name, steps in _CASE_STEPS.items():
+        out += steps
+        if name == case:
+            return out
+    return []
 
 
 def acl_normalise(g, r, kind="replies", step="", case=""):
@@ -278,7 +286,7 @@ def acl_normalise(g, r, kind="replies", step="", case=""):
         if res:
             g, r = res
             tags.append(tag)
-    steps = case_steps(case) if case else []
+    steps = case_steps(case, kind.startswith("db:")) if case else []
     for tag, fn in DECISION_RULES:
         if g == r:
             break
@@ -286,6 +294,11 @@ def acl_normalise(g, r, kind="replies", step="", case=""):
         if res:
             g, r = res
             tags.append(tag)
+    if g != r and kind == "db:notices":   # X's notice trim (U7) after the decisions took their rows out
+        res = rule_u7(g, r)
+        if res:
+            g, r = res
+            tags.append("U7")
     return ("expected" if g == r else "unexpected"), tags, g, r
 
 

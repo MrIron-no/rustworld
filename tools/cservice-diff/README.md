@@ -12,7 +12,8 @@ compares ACCESS, CHANINFO / INFO, STATUS, ISREG, VERIFY, SHOWCOMMANDS, FORCE and
 **one at a time, the other stopped**, and compares what plain clients see in the channels they hold: the burst, auto-op and
 auto-voice, enforcement, the auto-topic, the idle part and the eleven channel commands (the "Stage 5" section). Each later phase adds its cases to `diff.py` (or a module it
 imports). Stage 6 (phase 6, `--acl`, `aclstage.py`) compares the access-list commands ADDUSER, REMUSER, MODINFO, SUSPEND, UNSUSPEND
-and ADDCOMMENT (the "Stage 6" section). The results of each run are in `specs/cservice-diff-phase-<n>.md`.
+and ADDCOMMENT (the "Stage 6" section). Stage 7 (phase 7, `--set`, `setstage.py`) compares SET: the user options, the admin channel
+flags and the channel manager options (the "Stage 7" section). The results of each run are in `specs/cservice-diff-phase-<n>.md`.
 
 Python 3, standard library only (the sync stage also runs `docker --context colima-rekey exec ... psql`). Clients are plain IRC connections to 127.0.0.1 ports 34000-34004 (irc-up's port
 base 34000 for this run), each with its own nick and ident.
@@ -40,6 +41,19 @@ base 34000 for this run), each with its own nick and ident.
 4. Run the script: `python3 -I tools/cservice-diff/diff.py` (`--help` for the options; `--only <name or group>` to
    run some cases, `--no-flood` to skip the flood case, `-v` to print every reply, `--json FILE` to keep the results).
    The exit status is 1 when a reply differs unexpectedly.
+
+## The NEW_IRCU_FEATURES setup
+
+GNUWorld's `NEW_IRCU_FEATURES` (`include/gnuworld_config.h`, undefined as shipped) turns on the TLS fingerprint after `+z`, `AC` updates for
+account flags (`cservice::sendAccountFlags`, `xServer::UpdateAccountFlags`), the SASL/`CF` announce and `SET AUTOHIDE` / `SET CERTONLY`.
+The gateway's `[p10] network_features` must equal it. `~/.config/ircu3/irc-up-cs/` has a switch (its README.txt): the file `nif` (1 or 0) or
+`CSDIFF_NIF=1|0`; `start.sh` then starts irc-up with `IRCU3_P10_NETWORK_FEATURES=1` and `gnuworld-up.sh` runs the image built with the macro
+(`ircu3-gw/gnuworld:master-dc3d0d43-nif1`, from `~/Code/ircu3/contrib/gnuworld-link` with `GNUWORLD_NEW_IRCU_FEATURES=1`, label
+`org.ircu3.gnuworld.new-ircu-features=1`). After every `start.sh` run `netcfg-extra.sh` there: it signs and posts a network config version with
+X2's extra scopes (`channel.burst.ts`, `channel.register`: without them X2 joins no channel and stages 4-7 differ for that reason alone) and
+`[features] opmode = true` (stage 5). Differences against the stock setup, run for run (2026-12-30): stages 1, 5 and 6 as before, stage 3 loses
+the two `J10` mesh comparisons, stage 6 one `J10` (X now pushes `SUSPEND`'s flag), stage 7 compares AUTOHIDE and CERTONLY (`V5`, `V6`).
+The mesh comparisons wait until two reads a second apart agree: X's `AC` reaches the mesh up to a second after its reply, X2's before.
 
 ## What it compares
 
@@ -337,7 +351,7 @@ scenarios of `acl_scenarios()` (`aclstage.py`), 29 of them, about 400 steps:
 
 What is compared, per scenario: the replies of every client for each step (the sender's, the target's when it is online, the
 manager's notes: `ac_o500` is logged in), the channel events, the relay lines (B2 / R28 as stage 3), the mesh account of the
-clients after the steps marked so (J10: the gateway carries no account flags from X), and the rows each copy holds afterwards:
+clients after the steps marked so (J10: on the stock setup the gateway carries no account flags from X; with NEW_IRCU_FEATURES on it does, and the J10 differences go away except `V6`, below), and the rows each copy holds afterwards:
 `levels` of the scenario's channels (access, flags, `suspend_*`, `added_by`, `last_modif_by`; times near now `<now>`, an expiry
 `<now+N s>`), `users` (flags, `last_updated_by`), `userlog`, `notices` and `adminlog`. The suspension forms' durations
 (`prettyDuration`) are rounded to the minute. Expected differences are tagged in `RULES` (R7: X's `F_LOGGEDIN` bit in `users.flags`;
@@ -347,3 +361,66 @@ The seed's phase 6 block (`seedgen.AC_*`): senders `ac_o500` (the manager), `ac_
 the flood checks) and `ac_p400` .. `ac_p99` (plain users: 31 s wait after the LOGIN, at most 6 commands each); targets `ac_t<level><a-d>`
 and `ac_sus01-15` (suspended levels) on `#ac-rem`, `#ac-mod`, `#ac-uf1`, `#ac-uf2`, `#ac-susp`, `#ac-uns`, `#ac-strict`, `#ac-chsusp`;
 `ac_n01-24` (registered, no access); admin senders `ac_a1` .. `ac_a800` and targets (`ac_x*`, `ac_g*`, `ac_gs*`, `ac_tp*`).
+
+## Stage 7: the SET stage (phase 7)
+
+```
+python3 -I tools/cservice-diff/diff.py --set-only --json set.json          # about 85 minutes
+python3 -I tools/cservice-diff/diff.py --set-only --only noop --only mode   # scenarios whose name contains a word
+python3 -I tools/cservice-diff/setstage.py --reeval set.json               # the verdicts again with the current rules
+```
+
+Needs what stage 6 needs (a fresh reseed with this directory's `seed.sql`, X2 restarted and warmed up). X2's module config keeps
+`allow_irc_totp`, `enable_totp` and `allow_set_maxlogins` off, as the image's GNUWorld has them (`SET TOTP` and `SET MAXLOGINS`
+are an `Invalid option.` on both sides; the switches-on paths are the unit tests'). `SetStage` (`setstage.py`) is stage 6's
+`AclStage` with SET's scenarios (`set_scenarios()`, 33 of them, 622 steps) and rows. The pseudo-steps are stage 6's
+(`!connect`, `!quit`, `!join #chan`, `!snap`) and `!raw <line>` (a raw line from a client, `<<label>>` is that client's nick; for the observer's `MODE`).
+
+- **User options** (`set_x*`, exempt admins of level 1 on `*`; `set_pl*`, plain users): INVISIBLE, NOADDUSER, AUTOHIDE, CERTONLY (a
+  user with and one without a fingerprint, the mesh account after each step), LANG (an account in English and one in French,
+  codes in either case, a bad code), DISABLEAUTH (an admin of 600, of level 1, a user with F_NOADMIN already, an alumnus, a plain
+  user), the user NOPURGE (self, another user, `=nick`, no value, an unknown user, a plain user), MAXLOGINS, TOTP and NONOTES (not
+  routed or not ported), `*` as a name.
+- **Channel manager options** on `#set-*` (senders `set_e449`, `set_e450`, `set_e499`, `set_e500`: exempt admins of level 1;
+  `set_p450` and `set_p500`: plain users): NOOP, STRICTOP, OPLOG, AUTOTOPIC, AUTOJOIN, USERFLAGS (NONE, OP, VOICE, 0-3, -1,
+  abc, 99999999999), MODE (not on the network, a mode string set by the observer, `+rcCDMk 99999 <23-character key>` over 26
+  characters, a FLOATLIM channel), DESC and DESCRIPTION (empty, quotes, 300, 301, 380 and 381 bytes or characters, multi-byte
+  text), URL (128 and 129), and every option at the level edge (449/450, 499/500). An observer without an account (`obs`) joins
+  first and watches the channel: the deops, X's JOIN and PART, the topics.
+- **Admin channel flags** (admins `set_a1` .. `set_a1000` on `*`): CAUTION, NOPURGE, TEMPMAN, VACATION at 500/501; NOREG, SPECIAL,
+  NEVERREG at 749/750; MIA at 799/800; LOCKED and SUSPEND at 599/600 (a locked channel refuses a manager and an admin of 599;
+  SUSPEND's missing reason, its reasons, the deop of the members); NOFORCE (1/999/1000; the forced admins' notices); COMMENT (200
+  and 201 bytes); an alumnus, a user with F_NOADMIN, a plain user and a manager on the admin options.
+- **Unknown and not ported**: phase 9's options (FLOODPRO ... FLOATMAX), KEYWORDS, NOVOICE, WELCOME, NONOTES and a bad name
+  (`misc-options`: the `channels` rows are not compared, X changes them).
+
+What is compared, per scenario: the replies of every client per step, the observer's channel events (as a sorted list, so a
+second topic would show), the mesh account after the steps marked so, the relay lines, and the rows each copy ends with: `users`
+(flags, `language_id`, `maxlogins`, `last_updated_by`, whether `totp_key` is set), `channels` (flags, `description`, `url`,
+`comment`, `channel_mode`, `userflags`), `levels` of the scenario's channels, `channellog` and `adminlog`. A scenario that
+changes something X reacts to (NOOP, STRICTOP, SUSPEND, AUTOTOPIC, AUTOJOIN, X in the channel) ends by undoing it after `!snap`.
+
+Expected differences (`DECISION_RULES` in `setstage.py`; R7, S6, P11, B2 and R28 as before): `V5` and `V6` (below), `V2` (phase 9's options: X
+answers them, X2 says `ERROR: Invalid channel setting.`; the flag bit and the adminlog rows follow), `D6` (KEYWORDS), `V9` (a description of 301-380
+characters: X answers it and its commit fails, X2 refuses it), `V10` (a mode string over 26 characters: X's copy A is `VARCHAR(26)`, X2's is widened),
+`V13g` (the adminlog row of a successful DISABLEAUTH ON, X2 only), `V13e` (`SET TOTP CONFIRM <token>`: `***` in X2's row), `V14` (an operator that was
+in the channel before X's JOIN: X does not know it, so it does not deop it; X2 does) and `J10`. The results are in
+`specs/cservice-diff-phase-7.md` (the first run, on the stock image, and the NEW_IRCU_FEATURES run).
+
+**`noforce-forced` runs on X2 alone.** X segfaults on `SET NOFORCE ON` when a forced admin below 1000 has to be removed (bug CS-69: the erased
+`forceMap` iterator is incremented), and stays down: `reseed.sh` does not start a container that was not running, so a run that crashed X needs
+`docker start ircu3-csdiff-gnuworld` (and a minute) after its next reseed. The scenario's `source` dict holds the replies SETCommand.cc 786-854 sends;
+X2's are compared with them (`replies-vs-source`).
+
+**`SET AUTOHIDE` and `SET CERTONLY` need a GNUWorld built with `NEW_IRCU_FEATURES` (H1, retired).** Master (dc3d0d43)'s `SETCommand.cc`
+puts both (136-199) inside `#ifdef NEW_IRCU_FEATURES`, which `include/gnuworld_config.h` ships `#undef`ined. With the stock image
+(`ircu3-gw/gnuworld:master-dc3d0d43-render2`) X answers `Invalid option.`; the stage's first run (2026-12-29/30) could only check X2's answers
+against the source and called that difference `H1`. Run the stage on the NEW_IRCU_FEATURES setup instead (`ircu3-gw/gnuworld:master-dc3d0d43-nif1`
+with the gateway's `[p10] network_features` on: "The NEW_IRCU_FEATURES setup" below) and both options are compared live: AUTOHIDE is the same on
+both sides, and CERTONLY shows `V5` (X accepts `SET CERTONLY ON` with no fingerprint, bug CS-65; X2 refuses with response 225) and `V6` (X
+never pushes the account flag `X_CERTONLY` after `SET CERTONLY`, bug CS-68: the mesh keeps X's old flag; X2 pushes at once). On the stock image
+both options are `Invalid option.` on X and the stage reports them as unexpected (the retired `H1` rule is in the history, commit 03c39cc).
+
+**`V14` (bug CS-75).** `strictop-before`: an unauthed operator is in the channel before X's `JOIN`. X sends `J <chan> <the registered, older TS>`
+and wipes the ops from its own table (`xClient::Join`, `removeAllModes`) while the network keeps them (`@` in NAMES), so its STRICTOP ON deops
+nobody; X2 deops it. The rule applies to that scenario only.

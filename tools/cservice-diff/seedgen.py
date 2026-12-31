@@ -360,6 +360,58 @@ for _n in ("ac_ls", "ac_gsu", "ac_ow2"):
     AC_USERS[_n] = USERS[_n]
 AC_USERS["ac_d100"] = USERS["ac_d100"] = {}
 
+# Phase 7 SET stage (`setstage.py`, `diff.py --set-only`): users `set_*`, channels `#set-*`.
+#  - channel senders on every SET channel at 449, 450, 499 and 500: `set_e*` (admins of level 1 on `*` with the allowed address,
+#    exempt from the flood checks) and the plain `set_p450` and `set_p500` (the flood limits apply, 31 s after the LOGIN);
+#  - `set_o200` (auto-op) and `set_v100` (auto-voice) are the members the NOOP, STRICTOP and SUSPEND deops are seen on;
+#  - admin senders on `*` at the edges of the admin options (SET_ADMINS), an alumnus and a user with F_NOADMIN;
+#  - the user options' users: `set_x*` (exempt, one scenario each), plain `set_pl*`, a user with a fingerprint and one without,
+#    the NOPURGE targets `set_npt*`.
+SET_SENDERS = [("set_e449", 449, True), ("set_e450", 450, True), ("set_e499", 499, True), ("set_e500", 500, True),
+               ("set_p450", 450, False), ("set_p500", 500, False)]
+SET_ADMINS = {f"set_a{_n}": _n for _n in (1, 500, 501, 599, 600, 749, 750, 799, 800, 999, 1000)}
+SET_MEMBERS = [("set_o200", 200, 1), ("set_v100", 100, 8)]
+SET_CHANNELS = {   # name: (flags, userflags, channel_mode, description)
+    "#set-noop": (0, 0, "", "SET NOOP"), "#set-strict": (0, 0, "", "SET STRICTOP"), "#set-oplog": (0, 0, "", "SET OPLOG"),
+    "#set-topic": (0, 0, "", "SET AUTOTOPIC"), "#set-join": (0, 0, "", "SET AUTOJOIN"), "#set-uf": (0, 0, "", "SET USERFLAGS"),
+    "#set-mode": (0, 0, "", "SET MODE"), "#set-float": (0x200, 0, "+ntl 25", "SET MODE on a FLOATLIM channel"),
+    "#set-desc": (0, 0, "", "SET DESCRIPTION"), "#set-url": (0, 0, "", "SET URL"), "#set-adm": (0, 0, "", "Admin flags"),
+    "#set-adm2": (0, 0, "", "Admin flags, second channel"), "#set-susp": (0, 0, "", "SET SUSPEND"), "#set-force": (0, 0, "", "SET NOFORCE"),
+    "#set-locked": (0x100, 0, "", "A LOCKED channel"), "#set-misc": (0, 0, "", "Unknown and phase 9 options"),
+    "#set-chsusp": (SUSP, 0, "", "A suspended channel"), "#set-comment": (0, 0, "", "SET COMMENT"), "#set-plain": (0, 0, "", "Plain senders"),
+    "#set-lockmgr": (0x100, 0, "", "LOCKED, settings by managers"),
+}
+SET_USERS = {}
+for _n, _lv, _ex in SET_SENDERS:
+    SET_USERS[_n] = {"level": 1, "ipr": [(ALLOW, None)]} if _ex else {}
+for _n, _lv in SET_ADMINS.items():
+    SET_USERS[_n] = {"level": _lv, "ipr": [(ALLOW, None)]}
+SET_USERS["set_alum"] = {"level": 600, "flags": ALUMNI, "ipr": [(ALLOW, None)]}
+SET_USERS["set_noadm"] = {"level": 1000, "flags": NOADMIN, "ipr": [(ALLOW, None)]}
+for _n, _lv, _fl in SET_MEMBERS:
+    SET_USERS[_n] = {}
+for _i in range(1, 9):
+    SET_USERS[f"set_x{_i}"] = {"level": 1, "ipr": [(ALLOW, None)]}      # exempt users of the user options
+SET_USERS["set_xfr"] = {"level": 1, "ipr": [(ALLOW, None)], "language": 2}   # an account in French
+SET_USERS["set_certno"] = {"level": 1, "ipr": [(ALLOW, None)]}               # no fingerprint
+SET_USERS["set_certfp"] = {"level": 1, "ipr": [(ALLOW, None)], "fp": ["ab:cd:ef:01:23:45:67:89"]}
+SET_USERS["set_certon"] = {"level": 1, "flags": CERTONLY, "ipr": [(ALLOW, None)], "fp": ["12:34:56:78:9a:bc:de:f0"]}   # F_CERTONLY set
+SET_USERS["set_npadm"] = {"level": 1, "ipr": [(ALLOW, None)]}               # NOPURGE's sender (admin level 1)
+SET_USERS["set_da1"] = {"level": 1, "ipr": [(ALLOW, None)]}                 # DISABLEAUTH at the lowest admin level
+SET_USERS["set_daoff"] = {"level": 600, "flags": NOADMIN, "ipr": [(ALLOW, None)]}   # F_NOADMIN already: DISABLEAUTH OFF
+for _i in range(1, 7):
+    SET_USERS[f"set_pl{_i}"] = {}                                           # plain: no admin level
+SET_USERS["set_npt1"] = {}
+SET_USERS["set_npt2"] = {}
+SET_USERS["set_npt3"] = {"flags": 0x20}                                     # F_NOPURGE already
+USERS.update(SET_USERS)
+SET_LEVELS = []   # (channel, user, access, levels.flags)
+for _c in SET_CHANNELS:
+    for _n, _lv, _ex in SET_SENDERS:
+        SET_LEVELS.append((_c, _n, _lv, 0))
+    for _n, _lv, _fl in SET_MEMBERS:
+        SET_LEVELS.append((_c, _n, _lv, _fl))
+
 
 DEFAULT_PW = "Pw-{name}-1"
 
@@ -489,6 +541,24 @@ def sql():
         out.append(
             "INSERT INTO levels (channel_id, user_id, access, flags, suspend_expires, suspend_level, suspend_by, suspend_reason, "
             f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, {se}, {sl}, {sb}, {sr}, "
+            f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
+            f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
+    out.append("")
+    out.append("-- phase 7 SET stage: fingerprints, channels and levels")
+    for name, u in SET_USERS.items():
+        for i, fp in enumerate(u.get("fp", [])):
+            out.append(f"INSERT INTO users_fingerprints (user_id, fingerprint, added_ts, added_by, note) SELECT u.id, {q(fp)}, {now}, "
+                       f"'seed', 'set seed' FROM users u WHERE u.user_name = {q(name)};")
+    for name, (fl, uf, mode, desc) in SET_CHANNELS.items():
+        cols = {"flags": fl, "description": q(desc), "channel_ts": now, "registered_ts": f"{now} - 86400 * 20",
+                "last_updated": now, "mass_deop_pro": 0, "userflags": uf}
+        if mode:
+            cols["channel_mode"] = q(mode)
+        out.append(f"INSERT INTO channels (name, {', '.join(cols)}) VALUES ({q(name)}, {', '.join(str(v) for v in cols.values())});")
+    for ch, user, access, flags in SET_LEVELS:
+        out.append(
+            "INSERT INTO levels (channel_id, user_id, access, flags, suspend_expires, suspend_level, suspend_by, suspend_reason, "
+            f"added, added_by, last_modif, last_modif_by, last_updated) SELECT c.id, u.id, {access}, {flags}, 0, 0, NULL, NULL, "
             f"{now} - 86400 * 3, 'seed-adder', {now} - 7200, 'seed-modifier', {now} FROM channels c, users u "
             f"WHERE c.name = {q(ch)} AND u.user_name = {q(user)};")
     out.append("-- END login seed")

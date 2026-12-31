@@ -370,6 +370,38 @@ fn the_command_log_text() {
     }
 }
 
+/// SET TOTP CONFIRM's token (any case of TOTP and CONFIRM) is `***` in the arguments; the other words and other
+/// commands, SET's included, are as typed.
+#[test]
+fn the_redacted_arguments() {
+    assert_eq!(
+        redacted_args("SET", &["set", "totp", "Confirm", "123456", "-force"]),
+        ["totp", "Confirm", "***", "-force"]
+    );
+    assert_eq!(
+        redacted_args("SET", &["SET", "TOTP", "CONFIRM", "123456"]),
+        ["TOTP", "CONFIRM", "***"]
+    );
+    assert_eq!(
+        redacted_args("SET", &["SET", "TOTP", "CONFIRM"]),
+        ["TOTP", "CONFIRM"]
+    );
+    assert_eq!(redacted_args("SET", &["SET", "TOTP", "ON"]), ["TOTP", "ON"]);
+    assert_eq!(
+        redacted_args("SET", &["SET", "#chan", "TOTP", "CONFIRM"]),
+        ["#chan", "TOTP", "CONFIRM"]
+    );
+    assert_eq!(
+        redacted_args("HELP", &["HELP", "TOTP", "CONFIRM", "123456"]),
+        ["TOTP", "CONFIRM", "123456"]
+    );
+    assert_eq!(redacted_args("STATUS", &["status"]), Vec::<&str>::new());
+    assert_eq!(
+        command_log_text("SET", &["set", "totp", "confirm", "123456"], "n!i@h", None),
+        "SET totp confirm *** by n!i@h"
+    );
+}
+
 /// StringTokenizer splits on spaces only (libgnuworld/StringTokenizer.cc 71-170): a line of a tab or a CR is a word,
 /// an unknown command (silent, 3 points), not `Incomplete command`.
 #[tokio::test]

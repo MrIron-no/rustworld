@@ -37,11 +37,26 @@ pub fn words(line: &str) -> Vec<&str> {
     line.split(' ').filter(|w| !w.is_empty()).collect()
 }
 
+/// The arguments of command `name` run with the line's `words` (the words after the command) as the logs show them:
+/// SET TOTP CONFIRM's token (`SET TOTP CONFIRM <token> [-force]`, TOTP and CONFIRM in any case), a live one-time
+/// password, is `***`; every other word is as typed.
+pub fn redacted_args<'a>(name: &str, words: &[&'a str]) -> Vec<&'a str> {
+    let mut args: Vec<&str> = words.iter().skip(1).copied().collect();
+    if name == "SET"
+        && args.len() > 2
+        && args[0].eq_ignore_ascii_case("TOTP")
+        && args[1].eq_ignore_ascii_case("CONFIRM")
+    {
+        args[2] = "***";
+    }
+    args
+}
+
 /// The command log record's text (cservice.cc 883-904) of command `name` run with the line's `words` by the client
 /// shown as `nick_user_host`, whose network account is `account` (its name and id), if any:
 /// `<COMMAND> [<arguments>] by <nick!ident@host>[ (user <account>, ID <id>)]`. The arguments are the words after the
-/// command joined by one space (`assemble(1)`), left out for LOGIN, NEWPASS and SUSPENDME ([`SECURE_ONLY`]), whose
-/// lines hold a password. GNUWorld's record carries them as fields (`command_line`, `user_id`, `user_name`, `client`);
+/// command joined by one space (`assemble(1)`, [`redacted_args`]), left out for LOGIN, NEWPASS and SUSPENDME
+/// ([`SECURE_ONLY`]), whose lines hold a password. GNUWorld's record carries them as fields (`command_line`, `user_id`, `user_name`, `client`);
 /// the core's module log takes a text (P7).
 pub fn command_log_text(
     name: &str,
@@ -51,7 +66,7 @@ pub fn command_log_text(
 ) -> String {
     let mut text = name.to_owned();
     if !SECURE_ONLY.contains(&name) {
-        for word in words.iter().skip(1) {
+        for word in redacted_args(name, words) {
             text.push(' ');
             text.push_str(word);
         }

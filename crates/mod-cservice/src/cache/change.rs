@@ -26,6 +26,9 @@ pub enum Origin {
     Notify,
     /// A reconcile.
     Reconcile,
+    /// X's own write read back ([`crate::writes`], specs/cservice-deviations.md V1): acted on as a notified batch,
+    /// less the web's auto-topic (T4), since the command that wrote sets its own.
+    Own,
 }
 
 /// A change to the cache. The changes come in batches with their [`Origin`]: the initial load and the reconciles

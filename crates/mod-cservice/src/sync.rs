@@ -42,7 +42,7 @@ use crate::Cservice;
 use crate::cache::load::{self, Key, Row, Table};
 use crate::cache::{CacheChange, Origin};
 use crate::store::Store;
-use crate::store::notify::{self, CHANNEL, Install};
+use crate::store::notify::{self, CHANNEL, Install, Widen};
 
 /// The log sub-target of the sync.
 pub const LOG_TARGET: &str = "sync";
@@ -163,6 +163,49 @@ impl Cservice {
         ctx.log_event(level, Some(LOG_TARGET), text);
     }
 
+    /// The `channels.channel_mode` widening (V10, [`notify::widen_channel_mode`]), after the trigger install whatever
+    /// its outcome: a refusal or a lock not had is a warning (a SET MODE string over 26 characters then fails to be
+    /// stored), never a failed load, and leaves the triggers as they are.
+    async fn widen_channel_mode(ctx: &Ctx, pool: &PgPool) {
+        let width = notify::CHANNEL_MODE_WIDTH;
+        let consequence = "SET MODE strings over 26 characters will not be stored";
+        match notify::widen_channel_mode(pool).await {
+            Ok(Widen::Widened) => Self::sync_log(
+                ctx,
+                Level::INFO,
+                &format!("channels.channel_mode widened to VARCHAR({width})"),
+            ),
+            Ok(Widen::Current) => {}
+            Ok(Widen::NoPrivilege { message }) => Self::sync_log(
+                ctx,
+                Level::WARN,
+                &format!(
+                    "cannot widen channels.channel_mode to VARCHAR({width}): the database user lacks the ownership \
+                     of table channels ({message}); {consequence}. Run docs/mod/cservice-triggers.sql as the \
+                     table's owner"
+                ),
+            ),
+            Ok(Widen::Locked { message }) => Self::sync_log(
+                ctx,
+                Level::WARN,
+                &format!(
+                    "cannot widen channels.channel_mode to VARCHAR({width}): a lock was not had within {} ms \
+                     ({message}); {consequence} until the next load, or until docs/mod/cservice-triggers.sql is run \
+                     by the table's owner",
+                    notify::LOCK_TIMEOUT_MS
+                ),
+            ),
+            Err(e) => Self::sync_log(
+                ctx,
+                Level::WARN,
+                &format!(
+                    "cannot widen channels.channel_mode to VARCHAR({width}): {e}; {consequence}. Run \
+                     docs/mod/cservice-triggers.sql as the table's owner"
+                ),
+            ),
+        }
+    }
+
     /// The start of the sync (see the module documentation): `pool_name` is the pool to LISTEN on (`None`: none,
     /// in tests). The store is opened first; a failure to open it or to load the cache fails the load.
     pub(crate) async fn start(
@@ -212,6 +255,7 @@ impl Cservice {
                 )));
             }
         }
+        Self::widen_channel_mode(ctx, &pool).await;
         if let Some(name) = pool_name
             && !ctx.listen(name, CHANNEL)
         {
@@ -379,8 +423,20 @@ impl Cservice {
         }
     }
 
-    /// Reloads the rows of `keys` and applies them.
+    /// Reloads the rows of `keys` and applies them, as notified rows ([`Cservice::reload_with`] from
+    /// [`Origin::Notify`]).
     pub(crate) async fn reload(&mut self, ctx: &Ctx, net: &State, keys: BTreeSet<Key>) {
+        self.reload_with(ctx, net, keys, Origin::Notify).await;
+    }
+
+    /// Reloads the rows of `keys` and applies them, the changes acted on as from `origin`.
+    pub(crate) async fn reload_with(
+        &mut self,
+        ctx: &Ctx,
+        net: &State,
+        keys: BTreeSet<Key>,
+        origin: Origin,
+    ) {
         let Some(pool) = self.store.as_ref().map(|s| s.pool().clone()) else {
             return;
         };
@@ -447,10 +503,11 @@ impl Cservice {
                 ),
             }
         }
-        self.on_changes(ctx, net, Origin::Notify, &changes);
+        self.on_changes(ctx, net, origin, &changes);
     }
 
-    /// Acts on what the cache reports, from `origin`.
+    /// Acts on what the cache reports, from `origin`: the web's auto-topic only for notified rows (not for X's own
+    /// writes, [`Origin::Own`], T4).
     fn on_changes(&mut self, ctx: &Ctx, net: &State, origin: Origin, changes: &[CacheChange]) {
         self.log_clashes(ctx, changes);
         let now_db = self.current_time(Cservice::now());

@@ -110,12 +110,13 @@ fn every_switch_defaults_off() {
     assert!(!c.enable_totp);
     assert!(!c.allow_hello);
     assert!(!c.allow_set_maxlogins);
-    assert!(!c.allow_set_totp);
+    assert!(!c.allow_irc_totp);
+    assert_eq!(c.totp_qr_url, None);
     let on = parse(
-        "enable_totp = true\nallow_hello = true\nallow_set_maxlogins = true\nallow_set_totp = true",
+        "enable_totp = true\nallow_hello = true\nallow_set_maxlogins = true\nallow_irc_totp = true",
     )
     .unwrap();
-    assert!(on.enable_totp && on.allow_hello && on.allow_set_maxlogins && on.allow_set_totp);
+    assert!(on.enable_totp && on.allow_hello && on.allow_set_maxlogins && on.allow_irc_totp);
 }
 
 /// Every key of a feature not ported (and every key nothing reads) is refused, naming it.
@@ -200,10 +201,73 @@ fn the_example_file_is_the_defaults() {
         parse(&on).unwrap().chanfix_servername.as_deref(),
         Some("gnuworld6.undernet.org")
     );
+    // So does the commented totp_qr_url, GNUWorld's URL (SETCommand.cc 384-385).
+    let qr = example.replace("# totp_qr_url", "totp_qr_url");
+    assert_eq!(
+        parse(&qr).unwrap().totp_qr_url.as_deref(),
+        Some("https://cservice.undernet.org/genqr.php?code=%s&name=UnderNet")
+    );
     assert_eq!(
         parse("chanfix_servername = \"\"")
             .unwrap()
             .chanfix_servername,
         None
     );
+}
+
+/// V3: `allow_set_totp` is renamed `allow_irc_totp` with no alias, so the old key is an unknown key.
+#[test]
+fn allow_set_totp_is_an_unknown_key() {
+    let e = config_error("allow_set_totp = true");
+    assert!(e.contains("allow_set_totp"), "{e}");
+    assert!(e.contains("unknown field"), "{e}");
+}
+
+/// V3: `totp_qr_url` (SETCommand.cc 384-385's URL) holds exactly one `%s` and no other `%`; `""` is unset.
+#[test]
+fn totp_qr_url_needs_one_percent_s() {
+    let url = "https://cservice.undernet.org/genqr.php?code=%s&name=UnderNet";
+    assert_eq!(
+        parse(&format!("totp_qr_url = \"{url}\""))
+            .unwrap()
+            .totp_qr_url
+            .as_deref(),
+        Some(url)
+    );
+    assert_eq!(parse("totp_qr_url = \"\"").unwrap().totp_qr_url, None);
+    for bad in [
+        "https://example.test/qr",
+        "https://example.test/qr?a=%s&b=%s",
+        "https://example.test/qr?a=%d",
+        "https://example.test/qr?a=%s&b=%d",
+        "https://example.test/qr?a=%s&b=100%",
+    ] {
+        let e = config_error(&format!("totp_qr_url = \"{bad}\""));
+        assert!(e.starts_with("totp_qr_url: "), "{bad}: {e}");
+    }
+}
+
+/// V3: with `allow_irc_totp` on and `enable_totp` off, the load logs one WARN that SET TOTP is not available; with
+/// both on, or `allow_irc_totp` off, none.
+#[tokio::test]
+async fn the_irc_totp_switch_warns_without_enable_totp() {
+    use crate::testkit::{logged, module};
+    let warning = "allow_irc_totp is on but enable_totp is off: SET TOTP is not available";
+    for (config, warns) in [
+        ("allow_irc_totp = true", true),
+        ("allow_irc_totp = true\nenable_totp = true", false),
+        ("", false),
+        ("enable_totp = true", false),
+    ] {
+        assert_eq!(
+            parse(config).unwrap().irc_totp_warning(),
+            warns.then_some(warning),
+            "{config}"
+        );
+        let (mut m, ctx, _log, _net) = module(config);
+        let _ = logged();
+        m.loaded(&ctx, 1_700_000_000_000);
+        let n = logged().iter().filter(|(_, t)| t == warning).count();
+        assert_eq!(n, usize::from(warns), "{config}");
+    }
 }

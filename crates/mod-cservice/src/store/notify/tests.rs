@@ -419,9 +419,26 @@ async fn the_scripts_agree_with_the_install() {
     let p = &db.pool;
     exec(p, &triggers).await;
     assert_eq!(trigger_count(p).await, 12);
+    assert_eq!(
+        mode_width(p).await,
+        Some(CHANNEL_MODE_WIDTH),
+        "widened (V10)"
+    );
     assert_eq!(install(p).await.unwrap(), Install::Current);
     exec(p, &uninstall).await;
     assert_eq!(trigger_count(p).await, 0);
+    assert_eq!(mode_width(p).await, Some(CHANNEL_MODE_WIDTH), "left wide");
+    // The script never narrows: a wider column, or `text`, is left as it is.
+    for (width, expected) in [("VARCHAR(60)", Some(60)), ("text", None)] {
+        exec(
+            p,
+            &format!("ALTER TABLE channels ALTER COLUMN channel_mode TYPE {width}"),
+        )
+        .await;
+        exec(p, &triggers).await;
+        assert_eq!(mode_width(p).await, expected, "{width}");
+        exec(p, &uninstall).await;
+    }
     let schema: Option<String> = sqlx::query_scalar(
         "SELECT nspname::text FROM pg_namespace WHERE nspname = 'rustworld_cservice'",
     )
@@ -513,4 +530,149 @@ async fn a_competing_lock_makes_the_install_give_up() {
     holder.rollback().await.unwrap();
     assert_eq!(trigger_count(p).await, 0, "rolled back");
     assert_eq!(install(p).await.unwrap(), Install::Installed);
+}
+
+/// The width of `channels.channel_mode` (`None`: `text`).
+async fn mode_width(pool: &PgPool) -> Option<i32> {
+    sqlx::query_scalar(
+        "SELECT character_maximum_length::int4 FROM information_schema.columns \
+         WHERE table_name = 'channels' AND column_name = 'channel_mode' AND table_schema = ANY (current_schemas(false))",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// V10: the trigger install leaves `channel_mode` alone; the widening, a step of its own, takes GNUWorld's
+/// `VARCHAR(26)` to [`CHANNEL_MODE_WIDTH`] (52); a second does nothing; a column narrowed again is widened again; one
+/// at 60 or `text` is never narrowed; the schema check passes at any width.
+#[tokio::test]
+async fn the_widening_widens_channel_mode() {
+    let Some(db) = seeded_database("notify_widen").await else {
+        return;
+    };
+    let p = &db.pool;
+    assert_eq!(mode_width(p).await, Some(26), "GNUWorld's schema");
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    assert_eq!(mode_width(p).await, Some(26), "not the install's");
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Widened);
+    assert_eq!(mode_width(p).await, Some(CHANNEL_MODE_WIDTH));
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Current);
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(26)",
+    )
+    .await;
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Widened);
+    assert_eq!(mode_width(p).await, Some(52));
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE VARCHAR(60)",
+    )
+    .await;
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Current);
+    assert_eq!(mode_width(p).await, Some(60));
+    exec(
+        p,
+        "ALTER TABLE channels ALTER COLUMN channel_mode TYPE text",
+    )
+    .await;
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Current);
+    assert_eq!(mode_width(p).await, None);
+    assert_eq!(schema::check(p).await.unwrap(), Ok(()));
+    // The triggers are untouched by the widening.
+    assert_eq!(trigger_count(p).await, 12);
+    assert_eq!(install(p).await.unwrap(), Install::Current);
+}
+
+/// V10: the widening finds `channels` as the install script does (`table_name = 'channels'` on the search path), not
+/// through `users`: a schema first on the path that holds a `users` table but no `channels` does not hide GNUWorld's.
+#[tokio::test]
+async fn the_widening_finds_the_channels_schema() {
+    let Some(db) = seeded_database("notify_widen_schema").await else {
+        return;
+    };
+    exec(
+        &db.pool,
+        "CREATE SCHEMA shadow; CREATE TABLE shadow.users (id int4)",
+    )
+    .await;
+    let opts = (*db.pool.connect_options())
+        .clone()
+        .options([("search_path", "shadow,public")]);
+    let p = &PgPool::connect_lazy_with(opts);
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Widened);
+    assert_eq!(mode_width(&db.pool).await, Some(CHANNEL_MODE_WIDTH));
+    p.close().await;
+}
+
+/// V10: a database user that may install the triggers but does not own `channels`, on a `VARCHAR(26)` database: the
+/// triggers install all the same, and the widening alone is `NoPrivilege` (PostgreSQL's message names the table),
+/// leaving the column at 26.
+#[tokio::test]
+async fn without_ownership_the_triggers_install_and_the_widening_is_refused() {
+    let Some(r) = role("nowiden").await else {
+        return;
+    };
+    let Some(db) = seeded_database("notify_widen_privilege").await else {
+        return;
+    };
+    let p = &db.pool;
+    let db_name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(p)
+        .await
+        .unwrap();
+    exec(
+        p,
+        &format!(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, TRIGGER ON ALL TABLES IN SCHEMA public TO {0}; \
+             GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {0}; \
+             GRANT CREATE ON DATABASE {db_name} TO {0}",
+            r.name
+        ),
+    )
+    .await;
+    let limited = pool_as(p, &r);
+    assert_eq!(mode_width(p).await, Some(26));
+    assert_eq!(install(&limited).await.unwrap(), Install::Installed);
+    assert_eq!(trigger_count(p).await, 12);
+    assert_eq!(mode_width(p).await, Some(26));
+    match widen_channel_mode(&limited).await.unwrap() {
+        Widen::NoPrivilege { message } => {
+            assert!(
+                message.contains("owner") && message.contains("channels"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(mode_width(p).await, Some(26));
+    assert_eq!(trigger_count(p).await, 12, "the triggers stay");
+    assert_eq!(install(&limited).await.unwrap(), Install::Current);
+    limited.close().await;
+}
+
+/// V10: a reader holding `channels` (ACCESS SHARE) does not stop the trigger install, but the widening, which needs
+/// ACCESS EXCLUSIVE, gives up after its lock timeout as `Locked`, leaving the column at 26 and the triggers in place.
+#[tokio::test]
+async fn a_competing_lock_makes_the_widening_give_up() {
+    let Some(db) = seeded_database("notify_widen_locked").await else {
+        return;
+    };
+    let p = &db.pool;
+    let mut holder = p.begin().await.unwrap();
+    sqlx::query("LOCK TABLE channels IN ACCESS SHARE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    assert_eq!(install(p).await.unwrap(), Install::Installed);
+    assert_eq!(trigger_count(p).await, 12);
+    match widen_channel_mode_waiting(p, 300).await.unwrap() {
+        Widen::Locked { message } => assert!(message.contains("lock timeout"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    holder.rollback().await.unwrap();
+    assert_eq!(mode_width(p).await, Some(26));
+    assert_eq!(trigger_count(p).await, 12, "the triggers stay");
+    assert_eq!(widen_channel_mode(p).await.unwrap(), Widen::Widened);
 }

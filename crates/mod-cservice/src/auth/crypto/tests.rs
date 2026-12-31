@@ -206,3 +206,42 @@ fn bounds_are_errors_not_panics() {
     }
     assert!(parse_scram_record(&format!("SCRAM-SHA-256$100000{tail}")).is_ok());
 }
+
+/// RFC 4648 section 10's base32 vectors (upper case, `=` padding past the last whole 5-byte group), as
+/// `oath_base32_encode` gives them; 20 bytes (SET TOTP's key, V4) are 32 characters with no padding.
+#[test]
+fn base32_encode_matches_rfc_4648() {
+    for (plain, encoded) in [
+        ("", ""),
+        ("f", "MY======"),
+        ("fo", "MZXQ===="),
+        ("foo", "MZXW6==="),
+        ("foob", "MZXW6YQ="),
+        ("fooba", "MZXW6YTB"),
+        ("foobar", "MZXW6YTBOI======"),
+    ] {
+        assert_eq!(base32_encode(plain.as_bytes()), encoded, "{plain}");
+    }
+    assert_eq!(
+        base32_encode(b"12345678901234567890"),
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    );
+}
+
+/// `base32_decode` reads back what `base32_encode` writes, for every length up to 41 bytes and every byte value.
+#[test]
+fn base32_round_trips() {
+    let bytes: Vec<u8> = (0..=255u8).collect();
+    for len in 0..=41 {
+        let data: Vec<u8> = bytes
+            .iter()
+            .cycle()
+            .skip(len * 7)
+            .take(len)
+            .copied()
+            .collect();
+        assert_eq!(base32_decode(&base32_encode(&data)), Some(data), "{len}");
+    }
+    let all = base32_encode(&bytes);
+    assert_eq!(base32_decode(&all), Some(bytes));
+}

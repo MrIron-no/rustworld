@@ -668,6 +668,144 @@ async fn without_the_trigger_privilege_the_module_loads() {
     limited.close().await;
 }
 
+/// Records captured with their levels.
+type Records = Arc<std::sync::Mutex<Vec<(Level, String)>>>;
+
+/// The records of `module::cservice::sync` with their levels, logged on this thread while the guard lives.
+fn sync_levels() -> (Records, tracing::subscriber::DefaultGuard) {
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+    struct Message(String);
+    impl Visit for Message {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0 = format!("{value:?}");
+            }
+        }
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "message" {
+                value.clone_into(&mut self.0);
+            }
+        }
+    }
+    struct Levels(Records);
+    impl<S: tracing::Subscriber> Layer<S> for Levels {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if event.metadata().target() == "module::cservice::sync" {
+                let mut message = Message(String::new());
+                event.record(&mut message);
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), message.0));
+            }
+        }
+    }
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::Registry::default().with(Levels(seen.clone()));
+    (seen, tracing::subscriber::set_default(subscriber))
+}
+
+/// V10: a database user that may install the triggers but does not own `channels`, on a `VARCHAR(26)` database: the
+/// triggers are installed (and used), and the widening's refusal is one WARN naming the column, what a narrow one
+/// breaks and the script; no ERROR.
+#[tokio::test]
+async fn without_ownership_of_channels_the_widening_warns() {
+    let Some(r) = role("syncwiden").await else {
+        return;
+    };
+    let Some(db) = seeded_database("sync_widen_privilege").await else {
+        return;
+    };
+    let db_name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(&format!(
+        "GRANT SELECT, INSERT, UPDATE, DELETE, TRIGGER ON ALL TABLES IN SCHEMA public TO {0}; \
+         GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO {0}; \
+         GRANT CREATE ON DATABASE {db_name} TO {0}",
+        r.name
+    ))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let limited = pool_as(&db.pool, &r);
+    let (mut m, ctx, _log, _net) = module("");
+    let (seen, guard) = sync_levels();
+    m.start(&ctx, limited.clone(), None).await.unwrap();
+    drop(guard);
+    assert!(m.triggers_installed());
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|(level, _)| *level != Level::ERROR),
+        "{seen:?}"
+    );
+    let warns: Vec<&String> = seen
+        .iter()
+        .filter(|(level, text)| *level == Level::WARN && text.contains("channel_mode"))
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(warns.len(), 1, "{seen:?}");
+    assert!(
+        warns[0].contains("channels.channel_mode")
+            && warns[0].contains("SET MODE strings over 26 characters will not be stored")
+            && warns[0].contains("docs/mod/cservice-triggers.sql")
+            && warns[0].contains("owner"),
+        "{}",
+        warns[0]
+    );
+    assert!(
+        seen.iter()
+            .any(|(level, text)| *level == Level::INFO && text == "notify triggers installed"),
+        "{seen:?}"
+    );
+    limited.close().await;
+}
+
+/// V10: as the table's owner the start widens `channel_mode`, logging it at INFO; the next start says nothing of it.
+#[tokio::test]
+async fn the_start_widens_channel_mode() {
+    let Some(db) = seeded_database("sync_widen").await else {
+        return;
+    };
+    let width = |p: PgPool| async move {
+        sqlx::query_scalar::<_, Option<i32>>(
+            "SELECT character_maximum_length::int4 FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = 'channels' AND column_name = 'channel_mode'",
+        )
+        .fetch_one(&p)
+        .await
+        .unwrap()
+    };
+    assert_eq!(width(db.pool.clone()).await, Some(26));
+    let (mut m, ctx, _log, _net) = module("");
+    let (seen, guard) = sync_levels();
+    m.start(&ctx, db.pool.clone(), None).await.unwrap();
+    drop(guard);
+    assert_eq!(width(db.pool.clone()).await, Some(52));
+    let widened = |seen: &[(Level, String)]| {
+        seen.iter()
+            .filter(|(level, text)| *level == Level::INFO && text.contains("channel_mode"))
+            .count()
+    };
+    let first = seen.lock().unwrap().clone();
+    assert_eq!(widened(&first), 1, "{first:?}");
+    let (mut m, ctx, _log, _net) = module("");
+    let (seen, guard) = sync_levels();
+    m.start(&ctx, db.pool.clone(), None).await.unwrap();
+    drop(guard);
+    assert_eq!(widened(&seen.lock().unwrap()), 0);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .all(|(level, _)| *level != Level::WARN && *level != Level::ERROR),
+        "no WARN or ERROR"
+    );
+}
+
 /// While the snapshot shows no network yet (no users, no servers), the relay neither reads nor deletes: the notices
 /// wait for the next relay once the network is there.
 #[tokio::test]
